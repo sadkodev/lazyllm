@@ -1,0 +1,29 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LlmRequest {
+    pub prompt: String,
+    pub max_tokens: u32,
+    pub temperature: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LlmResponse {
+    pub content: String,
+    pub usage: Option<serde_json::Value>,
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum LlmError {
+    #[error("Transport error: {0}")]
+    Transport(String),
+
+    #[error("Failed to parse LLM response: {0}")]
+    Parse(String),
+
+    #[error("Provider error: {0}")]
+    Provider(String),
+
+    #[error("Invalid request: {0}")]
+    InvalidRequest(String),
+}
