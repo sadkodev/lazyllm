@@ -6,6 +6,7 @@ pub struct Project {
     pub name: String,
 }
 
+/// A simple struct to store project information
 impl Project {
     pub fn new(name: &str) -> Self {
         Self {
