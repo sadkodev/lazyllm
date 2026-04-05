@@ -8,6 +8,7 @@ use crossterm::event;
 use futures::{FutureExt, StreamExt};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc; 
+use tokio_util::sync::CancellationToken;
 
 use crate::ui::event::AppEvent;
 use crate::{application::ChatService, ui::components::header::{HeaderData, CallStatus}}; 
@@ -20,7 +21,7 @@ use crate::util::wayland_copy;
 
 use super::components::chat::ChatMessageType;
 use super::{
-    components::{ChatArea, Header, InputArea, LayoutManager, StatusBar, View, Mode, ModelPicker, ThinkingBar},
+    components::{ChatArea, Header, InputArea, LayoutManager, StatusBar, View, Mode, ModelPicker, ThinkingBar, ActionMenu, ActionItem},
     handler::{EventHandler, TerminalManager},
 }; 
 
@@ -32,14 +33,16 @@ pub struct Tui {
     status_bar: StatusBar,
     thinking_bar: ThinkingBar,
     model_picker: ModelPicker,
+    action_menu: ActionMenu,
     current_view: View,
     chat_service: Arc<Mutex<ChatService>>, 
     global_config: GlobalConfig, 
     event_sender: mpsc::Sender<AppEvent>,
     event_receiver: mpsc::Receiver<AppEvent>,
-    // --- NUEVOS CAMPOS PARA ACCIONES EN PARALELO ---
+    // --- NUEVOS CAMPOS ---
     explanation_buffer: String,
     is_waiting_explanation: bool,
+    active_cancel_token: Option<CancellationToken>,
 }
 
 impl Tui {
@@ -49,11 +52,18 @@ impl Tui {
         let theme_repo = ThemeRepository::new();
         let theme = theme_repo.load();
 
+        let action_items = vec![
+            ActionItem { label: "Explain".into(), command: "/explain".into(), description: "Analyze and explain selection".into() },
+            ActionItem { label: "Review".into(), command: "/review".into(), description: "Check for bugs or improvements".into() },
+            ActionItem { label: "Copy".into(), command: "/copy".into(), description: "Copy selection to clipboard".into() },
+        ];
+
         Ok(Self {
             terminal_manager: TerminalManager::new()?,
             input_area: InputArea::new(root_path, config.shortcuts.clone(), theme.clone(), config.ui.icons.clone()),
             chat_area: ChatArea::new(theme.clone(), config.ui.icons.clone()),
             model_picker: ModelPicker::new(),
+            action_menu: ActionMenu::new("Selection Actions", action_items),
             thinking_bar: ThinkingBar::new(),
             header: Header {
                 data: HeaderData {
@@ -88,6 +98,7 @@ impl Tui {
             event_receiver,
             explanation_buffer: String::new(),
             is_waiting_explanation: false,
+            active_cancel_token: None,
         })
     }
 
@@ -155,6 +166,9 @@ impl Tui {
                     if popup_type == "model_picker" {
                         LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, chat_width);
                         self.model_picker.render(f, f.area());
+                    } else if popup_type == "action_menu" {
+                        LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, chat_width);
+                        self.action_menu.render(f, f.area(), &self.global_config.ui.icons);
                     } else if popup_type == "search" {
                         LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, chat_width);
                     } else if popup_type == "explanation" {
@@ -176,6 +190,15 @@ impl Tui {
             let mut should_quit = false;
 
             match event {
+                AppEvent::StopSignal => {
+                    if let Some(token) = self.active_cancel_token.take() {
+                        token.cancel();
+                        self.header.data.status = CallStatus::Idle;
+                        self.thinking_bar.is_active = false;
+                        self.chat_area.push_message(ChatMessageType::System, "Request cancelled by user".to_string());
+                    }
+                    return Ok(false);
+                }
                 AppEvent::ParallelActionUpdate(chunk) => {
                     self.explanation_buffer.push_str(&chunk);
                     return Ok(false);
@@ -185,14 +208,18 @@ impl Tui {
                     return Ok(false);
                 }
                 AppEvent::ParallelActionRequest { command, context } => {
-                    if command == "/explain" {
+                    if command == "/explain" || command == "/review" {
                         self.explanation_buffer.clear();
                         self.current_view = View::WithPopup("explanation".to_string());
                         self.is_waiting_explanation = true;
                         
                         let chat_service_clone = Arc::clone(&self.chat_service);
                         let event_sender_clone = self.event_sender.clone();
-                        let prompt = format!("Explain the following code or text concisely:\n\n```\n{}\n```", context);
+                        let prompt = if command == "/explain" {
+                            format!("Explain the following code or text concisely:\n\n```\n{}\n```", context)
+                        } else {
+                            format!("Review this code for bugs, performance issues or improvements:\n\n```\n{}\n```", context)
+                        };
 
                         tokio::spawn(async move {
                             let mut guard = chat_service_clone.lock().await;
@@ -217,7 +244,12 @@ impl Tui {
                     return Ok(false);
                 }
                 AppEvent::Input(key) => {
-                    // --- MANEJO DE BÚSQUEDA (Activo en Popup "search") ---
+                    // Si el modelo está activo, ESC cancela la petición
+                    if self.header.data.status == CallStatus::Active && key.code == event::KeyCode::Esc {
+                        return self.handle_event(AppEvent::StopSignal).await;
+                    }
+
+                    // --- MANEJO DE BÚSQUEDA ---
                     if let View::WithPopup(ref popup) = self.current_view {
                         if popup == "search" {
                             match key.code {
@@ -247,89 +279,66 @@ impl Tui {
                         }
                     }
 
-                    // --- MANEJO DE MODO VISUAL (NAVEGACIÓN POR HISTORIAL) ---
+                    // --- MANEJO DE ACTION MENU ---
+                    if let View::WithPopup(ref popup) = self.current_view {
+                        if popup == "action_menu" {
+                            match key.code {
+                                event::KeyCode::Enter => {
+                                    if let Some(item) = self.action_menu.get_selected() {
+                                        let cmd = item.command.clone();
+                                        let context = self.chat_area.get_selected_text();
+                                        self.current_view = View::Normal;
+                                        if cmd == "/copy" {
+                                            let _ = wayland_copy(&context);
+                                            self.chat_area.exit_visual_mode();
+                                            self.input_area.set_mode(Mode::Normal);
+                                        } else {
+                                            return self.handle_event(AppEvent::ParallelActionRequest { command: cmd, context }).await;
+                                        }
+                                    }
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Esc => { self.current_view = View::Normal; return Ok(false); }
+                                event::KeyCode::Char('j') | event::KeyCode::Down => { self.action_menu.next(); return Ok(false); }
+                                event::KeyCode::Char('k') | event::KeyCode::Up => { self.action_menu.prev(); return Ok(false); }
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    // --- MANEJO DE MODO VISUAL ---
                     if self.input_area.mode() == Mode::Visual {
                         match key.code {
+                            event::KeyCode::Char('q') => {
+                                if self.chat_area.cursor_y.is_some() {
+                                    self.current_view = View::WithPopup("action_menu".to_string());
+                                }
+                                return Ok(false);
+                            }
                             event::KeyCode::Char('/') => {
                                 self.chat_area.search_query = None;
                                 self.input_area.search_buffer = Some(String::new());
                                 self.current_view = View::WithPopup("search".to_string());
                                 return Ok(false);
                             }
-                            event::KeyCode::Char(':') => {
-                                // Activamos el buffer de búsqueda pero para comandos sobre selección
-                                self.input_area.search_buffer = Some(String::new());
-                                self.current_view = View::WithPopup("selection_command".to_string());
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('n') => {
-                                self.chat_area.jump_to_next_match();
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('N') => {
-                                self.chat_area.jump_to_prev_match();
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('k') | event::KeyCode::Up => {
-                                self.chat_area.move_cursor_up();
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('j') | event::KeyCode::Down => {
-                                let total = 1000; // Suficiente para navegación
-                                self.chat_area.move_cursor_down(total);
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('v') => {
-                                self.chat_area.selection_start = self.chat_area.cursor_y;
-                                return Ok(false);
-                            }
+                            event::KeyCode::Char('n') => { self.chat_area.jump_to_next_match(); return Ok(false); }
+                            event::KeyCode::Char('N') => { self.chat_area.jump_to_prev_match(); return Ok(false); }
+                            event::KeyCode::Char('k') | event::KeyCode::Up => { self.chat_area.move_cursor_up(); return Ok(false); }
+                            event::KeyCode::Char('j') | event::KeyCode::Down => { self.chat_area.move_cursor_down(1000); return Ok(false); }
+                            event::KeyCode::Char('v') => { self.chat_area.selection_start = self.chat_area.cursor_y; return Ok(false); }
                             event::KeyCode::Char('y') => {
                                 let text = self.chat_area.get_selected_text();
                                 let _ = wayland_copy(&text);
                                 self.chat_area.exit_visual_mode();
-                                self.chat_area.search_query = None;
                                 self.input_area.set_mode(Mode::Normal);
                                 return Ok(false);
                             }
                             event::KeyCode::Esc => {
                                 self.chat_area.exit_visual_mode();
-                                self.chat_area.search_query = None;
                                 self.input_area.set_mode(Mode::Normal);
                                 return Ok(false);
                             }
                             _ => {}
-                        }
-                    }
-
-                    if let View::WithPopup(ref popup) = self.current_view {
-                        if popup == "selection_command" {
-                            match key.code {
-                                event::KeyCode::Enter => {
-                                    let cmd = self.input_area.search_buffer.clone().unwrap_or_default();
-                                    let context = self.chat_area.get_selected_text();
-                                    self.input_area.search_buffer = None;
-                                    return self.handle_event(AppEvent::ParallelActionRequest { command: cmd, context }).await;
-                                }
-                                event::KeyCode::Esc => {
-                                    self.current_view = View::Normal;
-                                    self.input_area.search_buffer = None;
-                                    return Ok(false);
-                                }
-                                event::KeyCode::Char(c) => {
-                                    let mut cmd = self.input_area.search_buffer.clone().unwrap_or_default();
-                                    cmd.push(c);
-                                    self.input_area.search_buffer = Some(cmd);
-                                    return Ok(false);
-                                }
-                                event::KeyCode::Backspace => {
-                                    if let Some(mut cmd) = self.input_area.search_buffer.clone() {
-                                        cmd.pop();
-                                        self.input_area.search_buffer = if cmd.is_empty() { None } else { Some(cmd) };
-                                    }
-                                    return Ok(false);
-                                }
-                                _ => {}
-                            }
                         }
                     }
 
@@ -340,64 +349,32 @@ impl Tui {
                                 self.input_area.set_mode(Mode::Visual);
                                 return Ok(false);
                             }
-                            // ... (F1, k, j, G etc)
-                            event::KeyCode::F(1) => {
-                                let logs = crate::application::get_logs();
-                                self.current_view = View::Secondary("Debug Logs (Verbose)".to_string(), logs);
-                                return Ok(false);
-                            }
                             event::KeyCode::Char('k') | event::KeyCode::Up => { self.chat_area.scroll_up(); return Ok(false); }
                             event::KeyCode::Char('j') | event::KeyCode::Down => { self.chat_area.scroll_down(); return Ok(false); }
                             event::KeyCode::Char('G') => { self.chat_area.enable_auto_scroll(); return Ok(false); }
+                            event::KeyCode::Char('q') => { should_quit = true; }
                             _ => {}
                         }
                     }
 
                     if self.current_view == View::WithPopup("model_picker".to_string()) {
                         match key.code {
-                            event::KeyCode::Tab | event::KeyCode::Char('l') | event::KeyCode::Right | event::KeyCode::Char('h') | event::KeyCode::Left => {
-                                self.model_picker.is_selecting_model = !self.model_picker.is_selecting_model;
-                                return Ok(false);
-                            }
-                            event::KeyCode::Down | event::KeyCode::Char('j') => {
-                                if self.model_picker.is_selecting_model { self.model_picker.next_model(); }
-                                else { self.model_picker.next_provider(); }
-                                return Ok(false);
-                            }
-                            event::KeyCode::Up | event::KeyCode::Char('k') => {
-                                if self.model_picker.is_selecting_model { self.model_picker.prev_model(); }
-                                else { self.model_picker.prev_provider(); }
-                                return Ok(false);
-                            }
-                            event::KeyCode::Enter => {
-                                if let Some((provider, model_name)) = self.model_picker.get_selected() {
-                                    self.apply_model_change(provider, model_name).await;
-                                    self.current_view = View::Normal;
-                                }
-                                return Ok(false);
-                            }
+                            event::KeyCode::Tab | event::KeyCode::Char('l') | event::KeyCode::Right | event::KeyCode::Char('h') | event::KeyCode::Left => { self.model_picker.is_selecting_model = !self.model_picker.is_selecting_model; return Ok(false); }
+                            event::KeyCode::Down | event::KeyCode::Char('j') => { if self.model_picker.is_selecting_model { self.model_picker.next_model(); } else { self.model_picker.next_provider(); } return Ok(false); }
+                            event::KeyCode::Up | event::KeyCode::Char('k') => { if self.model_picker.is_selecting_model { self.model_picker.prev_model(); } else { self.model_picker.prev_provider(); } return Ok(false); }
+                            event::KeyCode::Enter => { if let Some((provider, model_name)) = self.model_picker.get_selected() { self.apply_model_change(provider, model_name).await; self.current_view = View::Normal; } return Ok(false); }
                             event::KeyCode::Esc => { self.current_view = View::Normal; return Ok(false); }
                             _ => {}
                         }
                     }
 
                     if let CallStatus::Error(ref err_msg) = self.header.data.status {
-                        if key.code == event::KeyCode::Char('d') {
-                            self.current_view = View::Secondary("Debugging Failed Call".to_string(), err_msg.clone());
-                            return Ok(false);
-                        }
-                        if key.code == event::KeyCode::Esc {
-                            self.header.data.status = CallStatus::Idle;
-                            self.thinking_bar.is_active = false;
-                            return Ok(false);
-                        }
+                        if key.code == event::KeyCode::Char('d') { self.current_view = View::Secondary("Debugging Failed Call".to_string(), err_msg.clone()); return Ok(false); }
+                        if key.code == event::KeyCode::Esc { self.header.data.status = CallStatus::Idle; self.thinking_bar.is_active = false; return Ok(false); }
                     }
 
                     if let View::Secondary(_, _) = self.current_view {
-                        if key.code == event::KeyCode::Esc || key.code == event::KeyCode::Enter {
-                            self.current_view = View::Normal;
-                            return Ok(false);
-                        }
+                        if key.code == event::KeyCode::Esc || key.code == event::KeyCode::Enter { self.current_view = View::Normal; return Ok(false); }
                     }
 
                     if let Some(app_event) = self.input_area.on_key(key) {
@@ -418,32 +395,36 @@ impl Tui {
 
                     let chat_service_clone = Arc::clone(&self.chat_service); 
                     let event_sender_clone = self.event_sender.clone();
+                    let cancel_token = CancellationToken::new();
+                    let task_token = cancel_token.clone();
+                    self.active_cancel_token = Some(cancel_token);
 
                     tokio::spawn(async move {
-                        let mut chat_service_guard = chat_service_clone.lock().await; 
-                        match chat_service_guard.send_message_stream(text).await {
-                            Ok(mut stream) => {
-                                let mut accumulated_response = String::new();
-                                while let Some(stream_item) = stream.next().await {
-                                    match stream_item {
-                                        Ok(chunk) => {
-                                            accumulated_response.push_str(&chunk);
-                                            let _ = event_sender_clone.send(AppEvent::LlmResponseChunk(chunk)).await;
+                        tokio::select! {
+                            _ = task_token.cancelled() => {}
+                            _ = async {
+                                let mut chat_service_guard = chat_service_clone.lock().await; 
+                                match chat_service_guard.send_message_stream(text).await {
+                                    Ok(mut stream) => {
+                                        let mut accumulated_response = String::new();
+                                        while let Some(stream_item) = stream.next().await {
+                                            if task_token.is_cancelled() { break; }
+                                            match stream_item {
+                                                Ok(chunk) => {
+                                                    accumulated_response.push_str(&chunk);
+                                                    let _ = event_sender_clone.send(AppEvent::LlmResponseChunk(chunk)).await;
+                                                }
+                                                Err(e) => { let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Stream Error: {}", e))).await; break; }
+                                            }
                                         }
-                                        Err(e) => {
-                                            let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Stream Error: {}", e))).await;
-                                            break;
+                                        if !accumulated_response.is_empty() && !task_token.is_cancelled() {
+                                            let _ = chat_service_guard.finalize_ai_response(accumulated_response).await;
                                         }
+                                        let _ = event_sender_clone.send(AppEvent::LlmResponseEnd { input_tokens: 120, output_tokens: 450 }).await;
                                     }
+                                    Err(e) => { let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Service Error: {}", e))).await; }
                                 }
-                                if !accumulated_response.is_empty() {
-                                    let _ = chat_service_guard.finalize_ai_response(accumulated_response).await;
-                                }
-                                let _ = event_sender_clone.send(AppEvent::LlmResponseEnd { input_tokens: 120, output_tokens: 450 }).await;
-                            }
-                            Err(e) => {
-                                let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Service Error: {}", e))).await;
-                            }
+                            } => {}
                         }
                     });
                 }
@@ -455,9 +436,7 @@ impl Tui {
                         self.model_picker.set_models(ModelProvider::Ollama, models);
                         self.model_picker.set_models(ModelProvider::Gemini, vec!["gemini-1.5-pro".into(), "gemini-1.5-flash".into()]);
                         self.model_picker.set_models(ModelProvider::OpenAI, vec!["gpt-4o".into(), "gpt-3.5-turbo".into()]);
-                    } else {
-                        self.chat_area.append_to_ai_buffer(&chunk); 
-                    }
+                    } else { self.chat_area.append_to_ai_buffer(&chunk); }
                 }
                 AppEvent::LlmResponseEnd { input_tokens, output_tokens } => {
                     self.chat_area.push_message(ChatMessageType::AI, self.chat_area.ai_buffer_content());
@@ -466,6 +445,7 @@ impl Tui {
                     self.status_bar.output_tokens += output_tokens;
                     self.header.data.status = CallStatus::Idle;
                     self.thinking_bar.is_active = false;
+                    self.active_cancel_token = None;
                 }
                 AppEvent::Mouse(mouse) => {
                     match mouse.kind {
@@ -474,11 +454,7 @@ impl Tui {
                         _ => {}
                     }
                 }
-                AppEvent::Error(e) => { 
-                    self.status_bar.hint = format!("Error: {}", e);
-                    self.header.data.status = CallStatus::Error(e);
-                    self.thinking_bar.is_active = false;
-                }
+                AppEvent::Error(e) => { self.status_bar.hint = format!("Error: {}", e); self.header.data.status = CallStatus::Error(e); self.thinking_bar.is_active = false; self.active_cancel_token = None; }
                 AppEvent::Tick => {
                     self.thinking_bar.tick();
                     self.status_bar.pwd = SystemInfo::get_pwd();
@@ -498,11 +474,9 @@ impl Tui {
     async fn apply_model_change(&mut self, provider: ModelProvider, model_name: String) {
         let factory = DefaultLlmProviderFactory::new();
         let provider_name = provider.to_string().to_lowercase();
-        
         if let Ok(prov_config) = self.global_config.get_provider(&provider_name) {
             let mut temp_config = prov_config.clone();
             temp_config.default_model = model_name.clone();
-            
             if let Ok(new_provider) = factory.create_provider(&temp_config) {
                 let chat_service_clone = Arc::clone(&self.chat_service);
                 let mut guard = chat_service_clone.lock().await;
