@@ -14,6 +14,7 @@ pub enum View {
     Settings,
     WithPopup(String),
     Visual,
+    Secondary(String, String), // Title, Content (Explanation)
 }
 
 pub mod bar;
@@ -21,9 +22,15 @@ pub mod chat;
 pub mod header;
 pub mod input;
 pub mod layout;
+pub mod markdown;
+pub mod model_picker;
+pub mod thinking_bar;
 
 pub use bar::StatusBar;
 pub use chat::ChatArea;
 pub use header::Header;
 pub use input::InputArea;
 pub use layout::LayoutManager;
+pub use markdown::MarkdownRenderer;
+pub use model_picker::ModelPicker;
+pub use thinking_bar::ThinkingBar;
