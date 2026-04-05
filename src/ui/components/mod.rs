@@ -17,6 +17,7 @@ pub enum View {
     Secondary(String, String), // Title, Content (Explanation)
 }
 
+pub mod action_menu;
 pub mod bar;
 pub mod chat;
 pub mod header;
@@ -26,6 +27,7 @@ pub mod markdown;
 pub mod model_picker;
 pub mod thinking_bar;
 
+pub use action_menu::{ActionMenu, ActionItem};
 pub use bar::StatusBar;
 pub use chat::ChatArea;
 pub use header::Header;
