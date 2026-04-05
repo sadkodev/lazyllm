@@ -15,6 +15,7 @@ impl EventHandler {
             View::Settings => Self::handle_settings_view(key, current_view),
             View::WithPopup(_) => Self::handle_popup_view(key, current_view),
             View::Visual => Self::handle_visual_view(key, current_view),
+            View::Secondary(_, _) => Self::handle_popup_view(key, current_view),
         }
     }
 
@@ -34,18 +35,10 @@ impl EventHandler {
                     *current_view = View::WithPopup("Info".to_string());
                     return false;
                 }
-                KeyCode::Char('w') => {
-                    input_area.toggle_wrapping();
-                    return false;
-                }
                 _ => {}
             }
         }
-        if input_area.mode() == Mode::Insert {
-            input_area.auto_enable_wrapping(100);
-        }
 
-        input_area.on_key(key);
         false
     }
 

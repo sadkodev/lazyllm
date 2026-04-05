@@ -122,14 +122,12 @@ impl LlmProvider for GeminiProvider {
                         .lines()
                         .filter(|line| !line.trim().is_empty())
                         .filter_map(|line| {
-                            // Handle SSE format: "data: {json}"
-
                             match line.strip_prefix("data: ") {
-                                Some("[DONE]") => None, // End of stream marker
+                                Some("[DONE]") => None, 
                                 Some(json_content) if !json_content.trim().is_empty() => {
                                     Some(json_content)
                                 }
-                                _ => None, // Skip non-data lines or empty content
+                                _ => None, 
                             }
                         })
                         .map(|json_str| {
@@ -157,5 +155,21 @@ impl LlmProvider for GeminiProvider {
                 })
         });
         Ok(Box::pin(stream))
+    }
+
+    async fn generate_status(
+        &self,
+    ) -> Result<crate::application::ports::llm_provider::StatusLLM, LlmError> {
+        Ok(crate::application::ports::llm_provider::StatusLLM::Ready)
+    }
+
+    async fn list_models(&self) -> Result<Vec<String>, LlmError> {
+        // Gemini usually has a fixed list or requires a separate API call.
+        // For simplicity, we return common ones.
+        Ok(vec![
+            "gemini-1.5-pro".to_string(),
+            "gemini-1.5-flash".to_string(),
+            "gemini-pro".to_string(),
+        ])
     }
 }

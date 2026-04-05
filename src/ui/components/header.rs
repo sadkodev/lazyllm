@@ -2,67 +2,112 @@ use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
-    widgets::{Block, Borders, Paragraph},
+    text::{Line, Span},
+    widgets::{Paragraph},
 };
 
-use crate::ui::icons::{ICON_LAZYLLM, ICON_READY};
+use crate::ui::icons::*;
+use crate::domain::theme::Theme;
+use crate::domain::config::IconConfig;
 
+#[derive(Clone)]
 pub struct HeaderData {
-    pub provider: String,
+    pub name: String,
+    pub version: String,
     pub model: String,
-    pub project: crate::util::Project,
+    pub agents_count: usize,
+    pub skills_count: usize,
+    pub mcp_count: usize,
+    pub status: CallStatus,
+    pub spinner_frame: usize, // New: current frame of the animation
+}
+
+#[derive(Clone, PartialEq)]
+pub enum CallStatus {
+    Idle,
+    Active,
+    Error(String),
 }
 
 pub struct Header {
     pub data: HeaderData,
-    pub loading: bool,
+    pub theme: Theme,
+    pub icons: IconConfig,
 }
 
-//TODO: Implement a better status bar
 impl Header {
     pub fn render(&self, f: &mut Frame, area: Rect) {
-        let header_chunks = Layout::default()
+        let accent = Theme::to_ratatui_color(self.theme.colors.accent_secondary);
+        
+        let main_chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Percentage(50),
-                Constraint::Percentage(40),
-                Constraint::Percentage(10),
+                Constraint::Percentage(20), // App Identity
+                Constraint::Percentage(60), // Widgets Panel
+                Constraint::Percentage(20), // Status Panel
             ])
             .split(area);
 
-        let title = Paragraph::new(format!("{}{}", ICON_LAZYLLM, self.data.project.version))
-            .style(
-                Style::default()
-                    .fg(Color::Gray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(self.data.project.name.as_str()),
-            )
-            .alignment(Alignment::Left);
-        f.render_widget(title, header_chunks[0]);
+        // 1. APP IDENTITY
+        let app_title = vec![
+            Line::from(vec![
+                Span::styled(format!(" {} ", ICON_LAZYLLM), Style::default().fg(accent)),
+                Span::styled(&self.data.name, Style::default().add_modifier(Modifier::BOLD)),
+            ]),
+            Line::from(vec![
+                Span::styled(format!("  v{}", self.data.version), Style::default().fg(Color::DarkGray).add_modifier(Modifier::DIM)),
+            ]),
+        ];
+        f.render_widget(Paragraph::new(app_title).alignment(Alignment::Left), main_chunks[0]);
 
-        let provider = Paragraph::new(format!(
-            "P -> {} M -> {}",
-            self.data.provider, self.data.model
-        ))
-        .style(Style::default().fg(Color::Yellow))
-        .block(Block::default().borders(Borders::ALL));
-        f.render_widget(provider, header_chunks[1]);
+        // 2. WIDGETS PANEL (Icon above, small name below)
+        let widget_chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Ratio(1, 4), // Agent
+                Constraint::Ratio(1, 4), // Skill
+                Constraint::Ratio(1, 4), // MCP
+                Constraint::Ratio(1, 4), // Model
+            ])
+            .split(main_chunks[1]);
 
-        let loading = match self.loading {
-            true => Paragraph::new(format!("{} ", ICON_READY))
-                .style(Style::default().fg(Color::Green))
-                .block(Block::default().borders(Borders::ALL).title("Status"))
-                .alignment(Alignment::Center),
-            false => Paragraph::new(format!("{} ", ICON_LAZYLLM))
-                .style(Style::default().fg(Color::Red))
-                .block(Block::default().borders(Borders::ALL).title("Status"))
-                .alignment(Alignment::Center),
+        self.render_widget_cell(f, widget_chunks[0], &self.icons.agent, &format!("{}", self.data.agents_count), "agent");
+        self.render_widget_cell(f, widget_chunks[1], &self.icons.skill, &format!("{}", self.data.skills_count), "skill");
+        self.render_widget_cell(f, widget_chunks[2], &self.icons.mcp, &format!("{}", self.data.mcp_count), "mcp");
+        self.render_widget_cell(f, widget_chunks[3], &self.icons.model, &self.data.model, "model");
+
+        // 3. STATUS PANEL WITH SPINNER
+        let (status_icon, status_text, status_color) = match &self.data.status {
+            CallStatus::Idle => (self.icons.ready.as_str(), "READY", Color::Green),
+            CallStatus::Active => {
+                let frame = SPINNER_FRAMES[self.data.spinner_frame % SPINNER_FRAMES.len()];
+                (frame, "CALLING", Color::Yellow)
+            },
+            CallStatus::Error(_) => (" ", "ERROR", Color::Red),
         };
 
-        f.render_widget(loading, header_chunks[2]);
+        let status_lines = vec![
+            Line::from(vec![
+                Span::styled(format!("{} ", status_icon), Style::default().fg(status_color)),
+                Span::styled(status_text, Style::default().fg(status_color).add_modifier(Modifier::BOLD)),
+            ]),
+            Line::from(vec![
+                Span::styled("status", Style::default().fg(Color::DarkGray).add_modifier(Modifier::DIM)),
+            ]),
+        ];
+        f.render_widget(Paragraph::new(status_lines).alignment(Alignment::Right), main_chunks[2]);
+    }
+
+    fn render_widget_cell(&self, f: &mut Frame, area: Rect, icon: &str, value: &str, label: &str) {
+        let text = vec![
+            Line::from(vec![
+                Span::styled(format!("{} ", icon), Style::default().fg(Color::Gray)),
+                Span::styled(value, Style::default().add_modifier(Modifier::BOLD)),
+            ]),
+            Line::from(vec![
+                Span::styled(format!("/{}", label), Style::default().fg(Color::DarkGray).add_modifier(Modifier::DIM)),
+            ]),
+        ];
+        f.render_widget(Paragraph::new(text).alignment(Alignment::Center), area);
     }
 }

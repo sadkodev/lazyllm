@@ -1,4 +1,5 @@
 use super::message::{Message, MessageRole};
+use super::model::Model; // Added
 use thiserror::Error;
 
 /// Errors related to chat operations.
@@ -15,6 +16,7 @@ pub enum ChatError {
 pub struct Chat {
     id: String,
     messages: Vec<Message>,
+    model: Model, // Added
 }
 
 impl Chat {
@@ -23,6 +25,8 @@ impl Chat {
         Self {
             id: id.into(),
             messages: Vec::new(),
+            // TODO: Provide a default model here or ensure ChatService always sets it
+            model: Model::new("default".to_string(), crate::domain::model::ModelProvider::Ollama).unwrap(), 
         }
     }
 
@@ -84,12 +88,22 @@ impl Chat {
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty()
     }
+
+    // New methods for model management
+    pub fn set_model(&mut self, model: Model) {
+        self.model = model;
+    }
+
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::message::MessageRole;
+    use crate::domain::model::ModelProvider;
 
     #[test]
     fn should_add_and_retrieve_messages() {
@@ -119,5 +133,13 @@ mod tests {
         let mut chat = Chat::new("test");
         let result = chat.remove_message(0);
         assert_eq!(result, Err(ChatError::InvalidMessageIndex));
+    }
+
+    #[test]
+    fn should_set_and_get_model() {
+        let mut chat = Chat::new("test");
+        let model = Model::new("gpt-4", ModelProvider::Gemini).unwrap();
+        chat.set_model(model.clone());
+        assert_eq!(chat.model().name(), "gpt-4");
     }
 }

@@ -11,6 +11,9 @@ pub trait LlmProvider: Send + Sync {
     ) -> Result<Pin<Box<dyn futures::Stream<Item = Result<String, LlmError>> + Send>>, LlmError>;
 
     async fn generate_status(&self) -> Result<StatusLLM, LlmError>;
+
+    /// Lists available models for this provider.
+    async fn list_models(&self) -> Result<Vec<String>, LlmError>;
 }
 
 #[derive(Debug, Clone, PartialEq)]

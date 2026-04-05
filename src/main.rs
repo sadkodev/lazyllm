@@ -1,45 +1,39 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use lazyllm::application::{ChatRepository, ChatService};
-use lazyllm::domain::model::{Model, ModelProvider};
-use lazyllm::infrastructure::llm::ollama::OllamaProvider;
+use lazyllm::application::ChatService;
+use lazyllm::application::ports::chat_repository::ConfigRepository;
+use lazyllm::infrastructure::config::global_config::FileConfigRepository;
+use lazyllm::infrastructure::llm_api::initialize_llm_components;
+use lazyllm::infrastructure::repository::in_memory::InMemoryChatRepository;
 use lazyllm::ui::tui::Tui;
-
-//DEBUG: Implement a simple in-memory chat repository for testing
-struct InMemoryChatRepository;
-
-#[async_trait::async_trait]
-impl ChatRepository for InMemoryChatRepository {
-    async fn save_chat(&self, _chat: &lazyllm::domain::chat::Chat) -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn load_chat(&self, _id: &str) -> Result<Option<lazyllm::domain::chat::Chat>, String> {
-        Ok(None)
-    }
-
-    async fn delete_chat(&self, _id: &str) -> Result<(), String> {
-        Ok(())
-    }
-}
-//DEBUG: End
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let ollama = OllamaProvider::new(
-        "http://localhost:11434".to_string(),
-        "qwen3:4b".to_string(),
-        5,
+    // Config repository now automatically points to ~/.config/lazyllm/config.toml
+    let config_repository = FileConfigRepository::new();
+
+    // Load or create default global config
+    let global_config = config_repository.load()?;
+    global_config.validate()?;
+
+    let (llm_provider, current_model) = initialize_llm_components(&global_config)?;
+
+    // Use the refactored in-memory repository
+    let chat_repository = Box::new(InMemoryChatRepository::new());
+
+    let mut chat_service_instance = ChatService::new(
+        llm_provider,
+        chat_repository,
+        current_model,
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     );
+    
+    chat_service_instance.initialize().await?;
+    let chat_service = Arc::new(tokio::sync::Mutex::new(chat_service_instance));
 
-    let chat_repository = Box::new(InMemoryChatRepository);
-
-    let model = Model::new("qwen3:4b", ModelProvider::Ollama)?;
-
-    let chat_service = Arc::new(ChatService::new(Box::new(ollama), chat_repository, model));
-
-    let tui = Tui::new(chat_service.clone())?;
-    tui.run()?;
+    let tui = Tui::new(chat_service.clone(), &global_config)?;
+    tui.run().await?;
 
     Ok(())
 }
