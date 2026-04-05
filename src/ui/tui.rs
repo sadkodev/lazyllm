@@ -1,16 +1,28 @@
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::future::Future;
 
-use crossterm::event::{self, Event as CEvent};
-use ratatui::Frame;
+use crossterm::event;
+use futures::{FutureExt, StreamExt};
+use tokio::sync::Mutex;
+use tokio::sync::mpsc; 
 
-use crate::{application::ChatService, ui::components::header::HeaderData, util::Project};
+use crate::ui::event::AppEvent;
+use crate::{application::ChatService, ui::components::header::{HeaderData, CallStatus}}; 
+use crate::infrastructure::security::SystemInfo;
+use crate::infrastructure::config::theme_config::ThemeRepository;
+use crate::domain::config::GlobalConfig;
+use crate::domain::model::{Model, ModelProvider};
+use crate::infrastructure::llm::provider_factory::{DefaultLlmProviderFactory, LlmProviderFactory};
+use crate::util::wayland_copy;
 
+use super::components::chat::ChatMessageType;
 use super::{
-    components::{ChatArea, Header, InputArea, LayoutManager, StatusBar, View},
+    components::{ChatArea, Header, InputArea, LayoutManager, StatusBar, View, Mode, ModelPicker, ThinkingBar},
     handler::{EventHandler, TerminalManager},
-};
+}; 
 
 pub struct Tui {
     terminal_manager: TerminalManager,
@@ -18,177 +30,502 @@ pub struct Tui {
     chat_area: ChatArea,
     header: Header,
     status_bar: StatusBar,
+    thinking_bar: ThinkingBar,
+    model_picker: ModelPicker,
     current_view: View,
-    //DEBUG: Remove this field
-    #[allow(dead_code)]
-    chat_service: Arc<ChatService>,
+    chat_service: Arc<Mutex<ChatService>>, 
+    global_config: GlobalConfig, 
+    event_sender: mpsc::Sender<AppEvent>,
+    event_receiver: mpsc::Receiver<AppEvent>,
+    // --- NUEVOS CAMPOS PARA ACCIONES EN PARALELO ---
+    explanation_buffer: String,
+    is_waiting_explanation: bool,
 }
 
 impl Tui {
-    pub fn new(chat_service: Arc<ChatService>) -> io::Result<Self> {
+    pub fn new(chat_service: Arc<Mutex<ChatService>>, config: &GlobalConfig) -> io::Result<Self> {
+        let (event_sender, event_receiver) = mpsc::channel(100);
+        let root_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let theme_repo = ThemeRepository::new();
+        let theme = theme_repo.load();
+
         Ok(Self {
             terminal_manager: TerminalManager::new()?,
-            input_area: InputArea::new(),
-            chat_area: ChatArea::new(),
+            input_area: InputArea::new(root_path, config.shortcuts.clone(), theme.clone(), config.ui.icons.clone()),
+            chat_area: ChatArea::new(theme.clone(), config.ui.icons.clone()),
+            model_picker: ModelPicker::new(),
+            thinking_bar: ThinkingBar::new(),
             header: Header {
                 data: HeaderData {
-                    provider: "ollama".to_string(),
+                    name: "LazyLLM".to_string(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
                     model: "qwen3:4b".to_string(),
-                    project: Project::new("lazyllm"),
+                    agents_count: 1,
+                    skills_count: 1,
+                    mcp_count: 0,
+                    status: CallStatus::Idle,
+                    spinner_frame: 0,
                 },
-                loading: true,
+                theme: theme.clone(),
+                icons: config.ui.icons.clone(),
             },
             status_bar: StatusBar {
-                hint: "i: Insert | h: Help | q: Quit".to_string(),
+                mode: Mode::Normal,
+                hint: String::new(),
+                session_id: uuid::Uuid::new_v4().to_string(),
+                pwd: SystemInfo::get_pwd(),
+                git_branch: SystemInfo::get_git_branch().unwrap_or_default(),
+                input_tokens: 0,
+                output_tokens: 0,
+                theme,
+                config: config.ui.linebar.clone(),
+                icons: config.ui.icons.clone(),
             },
             current_view: View::Normal,
             chat_service,
+            global_config: config.clone(),
+            event_sender,
+            event_receiver,
+            explanation_buffer: String::new(),
+            is_waiting_explanation: false,
         })
     }
 
-    pub fn run(mut self) -> io::Result<()> {
+    pub async fn run(mut self) -> io::Result<()> {
+        let mut reader = crossterm::event::EventStream::new();
+        let mut tick_interval = tokio::time::interval(std::time::Duration::from_millis(100));
+
+        let chat_service_clone = Arc::clone(&self.chat_service);
+        let event_sender_clone = self.event_sender.clone();
+        tokio::spawn(async move {
+            let guard = chat_service_clone.lock().await;
+            let models = guard.get_available_models().await;
+            let _ = event_sender_clone.send(AppEvent::LlmResponseChunk(format!("LOADED_MODELS:{}", models.join(",")))).await;
+        });
+
         loop {
             self.render()?;
 
-            if self.handle_events()? {
-                break;
+            tokio::select! {
+                _ = tick_interval.tick() => {
+                    if self.handle_event(AppEvent::Tick).await? { break; }
+                }
+                event = self.event_receiver.recv() => {
+                    if let Some(event) = event {
+                        if self.handle_event(event).await? { break; }
+                    }
+                }
+                crossterm_event = reader.next().fuse() => {
+                    match crossterm_event {
+                        Some(Ok(event::Event::Key(key_event))) => {
+                            if self.handle_event(AppEvent::Input(key_event)).await? { break; }
+                        },
+                        Some(Ok(event::Event::Paste(text))) => {
+                            if self.handle_event(AppEvent::Paste(text)).await? { break; }
+                        },
+                        Some(Ok(event::Event::Mouse(mouse_event))) => {
+                            if self.handle_event(AppEvent::Mouse(mouse_event)).await? { break; }
+                        },
+                        _ => {}
+                    }
+                }
             }
         }
         self.shutdown()
     }
 
     fn render(&mut self) -> io::Result<()> {
+        let current_view = self.current_view.clone();
+        let input_area = &self.input_area;
+        let chat_area = &mut self.chat_area;
+        let header = &self.header;
+        let status_bar = &self.status_bar;
+        let thinking_bar = &mut self.thinking_bar;
+
         self.terminal_manager.terminal_mut().draw(|f| {
-            Self::render_current_view(
-                f,
-                &self.current_view,
-                &self.input_area,
-                &self.chat_area,
-                &self.header,
-                &self.status_bar,
-            )
+            let chat_width = f.area().width; 
+            match current_view {
+                View::Normal | View::Visual | View::Settings => {
+                    LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, chat_width);
+                }
+                View::Help => {
+                    LayoutManager::render_help_screen(f, Self::get_help_text());
+                }
+                View::WithPopup(popup_type) => {
+                    if popup_type == "model_picker" {
+                        LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, chat_width);
+                        self.model_picker.render(f, f.area());
+                    } else if popup_type == "search" {
+                        LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, chat_width);
+                    } else if popup_type == "explanation" {
+                        LayoutManager::render_secondary_view(f, input_area, chat_area, header, status_bar, thinking_bar, " AI Explanation (Parallel) ", &self.explanation_buffer);
+                    } else {
+                        LayoutManager::render_secondary_view(f, input_area, chat_area, header, status_bar, thinking_bar, "Info", &popup_type);
+                    }
+                }
+                View::Secondary(title, content) => {
+                    LayoutManager::render_secondary_view(f, input_area, chat_area, header, status_bar, thinking_bar, &title, &content);
+                }
+            }
         })?;
         Ok(())
     }
 
-    fn render_current_view(
-        f: &mut Frame,
-        current_view: &View,
-        input_area: &InputArea,
-        chat_area: &ChatArea,
-        header: &Header,
-        status_bar: &StatusBar,
-    ) {
-        match current_view {
-            View::Normal => {
-                LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar);
-            }
-            View::Help => {
-                LayoutManager::render_help_screen(f, Self::get_help_text());
-            }
-            View::Visual => {
-                LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar)
-            }
-            View::WithPopup(popup_type) => LayoutManager::render_with_popup(
-                f,
-                input_area,
-                chat_area,
-                header,
-                status_bar,
-                &format!("Popup: {}", popup_type),
-            ),
+    fn handle_event(&mut self, event: AppEvent) -> Pin<Box<dyn Future<Output = io::Result<bool>> + Send + '_>> {
+        Box::pin(async move {
+            let mut should_quit = false;
 
-            View::Settings => {
-                LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar)
-            }
-        }
-    }
+            match event {
+                AppEvent::ParallelActionUpdate(chunk) => {
+                    self.explanation_buffer.push_str(&chunk);
+                    return Ok(false);
+                }
+                AppEvent::ParallelActionEnd => {
+                    self.is_waiting_explanation = false;
+                    return Ok(false);
+                }
+                AppEvent::ParallelActionRequest { command, context } => {
+                    if command == "/explain" {
+                        self.explanation_buffer.clear();
+                        self.current_view = View::WithPopup("explanation".to_string());
+                        self.is_waiting_explanation = true;
+                        
+                        let chat_service_clone = Arc::clone(&self.chat_service);
+                        let event_sender_clone = self.event_sender.clone();
+                        let prompt = format!("Explain the following code or text concisely:\n\n```\n{}\n```", context);
 
-    // fn render_with_confirmation_modal(
-    //     f: &mut Frame,
-    //     input_area: &InputArea,
-    //     chat_area: &ChatArea,
-    //     header: &Header,
-    //     status_bar: &StatusBar,
-    //     message: &str,
-    // ) {
-    //     // Render base UI
-    //     LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar);
-    //
-    //     // Render confirmation modal on top
-    //     LayoutManager::render_with_popup(f, input_area, chat_area, header, status_bar, message);
-    // }
-    //
-    // fn render_settings_view(
-    //     f: &mut Frame,
-    //     _input_area: &InputArea,
-    //     _chat_area: &ChatArea,
-    //     _header: &Header,
-    //     _status_bar: &StatusBar,
-    // ) {
-    //     use ratatui::{
-    //         style::{Color, Style},
-    //         widgets::{Block, Borders, Paragraph},
-    //     };
-    //
-    //     let settings_text = "Settings\n\n\
-    //         Provider: Ollama\n\
-    //         Model: llama2\n\
-    //         Temperature: 0.7\n\n\
-    //         Press Esc to return";
-    //
-    //     let settings = Paragraph::new(settings_text)
-    //         .block(Block::default().title("Settings").borders(Borders::ALL))
-    //         .style(Style::default().fg(Color::White));
-    //
-    //     f.render_widget(settings, f.area());
-    // }
+                        tokio::spawn(async move {
+                            let mut guard = chat_service_clone.lock().await;
+                            if let Ok(mut stream) = guard.send_message_stream(prompt).await {
+                                while let Some(chunk_res) = stream.next().await {
+                                    if let Ok(chunk) = chunk_res {
+                                        let _ = event_sender_clone.send(AppEvent::ParallelActionUpdate(chunk)).await;
+                                    }
+                                }
+                                let _ = event_sender_clone.send(AppEvent::ParallelActionEnd).await;
+                            }
+                        });
+                    }
+                    return Ok(false);
+                }
+                AppEvent::Paste(text) => {
+                    self.input_area.handle_paste(text);
+                    return Ok(false);
+                }
+                AppEvent::OpenModelPicker => {
+                    self.current_view = View::WithPopup("model_picker".to_string());
+                    return Ok(false);
+                }
+                AppEvent::Input(key) => {
+                    // --- MANEJO DE BÚSQUEDA (Activo en Popup "search") ---
+                    if let View::WithPopup(ref popup) = self.current_view {
+                        if popup == "search" {
+                            match key.code {
+                                event::KeyCode::Enter | event::KeyCode::Esc => {
+                                    self.current_view = View::Normal;
+                                    self.input_area.search_buffer = None;
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Char(c) => {
+                                    let mut query = self.chat_area.search_query.clone().unwrap_or_default();
+                                    query.push(c);
+                                    self.chat_area.set_search_query(Some(query.clone()));
+                                    self.input_area.search_buffer = Some(query);
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Backspace => {
+                                    if let Some(mut query) = self.chat_area.search_query.clone() {
+                                        query.pop();
+                                        let new_q = if query.is_empty() { None } else { Some(query) };
+                                        self.chat_area.set_search_query(new_q.clone());
+                                        self.input_area.search_buffer = new_q;
+                                    }
+                                    return Ok(false);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
 
-    fn handle_events(&mut self) -> io::Result<bool> {
-        if event::poll(Duration::from_millis(100))? {
-            if let CEvent::Key(key) = event::read()? {
-                let should_quit = EventHandler::handle_key_event(
-                    key,
-                    &mut self.input_area,
-                    &mut self.current_view,
-                );
+                    // --- MANEJO DE MODO VISUAL (NAVEGACIÓN POR HISTORIAL) ---
+                    if self.input_area.mode() == Mode::Visual {
+                        match key.code {
+                            event::KeyCode::Char('/') => {
+                                self.chat_area.search_query = None;
+                                self.input_area.search_buffer = Some(String::new());
+                                self.current_view = View::WithPopup("search".to_string());
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char(':') => {
+                                // Activamos el buffer de búsqueda pero para comandos sobre selección
+                                self.input_area.search_buffer = Some(String::new());
+                                self.current_view = View::WithPopup("selection_command".to_string());
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('n') => {
+                                self.chat_area.jump_to_next_match();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('N') => {
+                                self.chat_area.jump_to_prev_match();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('k') | event::KeyCode::Up => {
+                                self.chat_area.move_cursor_up();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('j') | event::KeyCode::Down => {
+                                let total = 1000; // Suficiente para navegación
+                                self.chat_area.move_cursor_down(total);
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('v') => {
+                                self.chat_area.selection_start = self.chat_area.cursor_y;
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('y') => {
+                                let text = self.chat_area.get_selected_text();
+                                let _ = wayland_copy(&text);
+                                self.chat_area.exit_visual_mode();
+                                self.chat_area.search_query = None;
+                                self.input_area.set_mode(Mode::Normal);
+                                return Ok(false);
+                            }
+                            event::KeyCode::Esc => {
+                                self.chat_area.exit_visual_mode();
+                                self.chat_area.search_query = None;
+                                self.input_area.set_mode(Mode::Normal);
+                                return Ok(false);
+                            }
+                            _ => {}
+                        }
+                    }
 
-                self.update_status_bar();
+                    if let View::WithPopup(ref popup) = self.current_view {
+                        if popup == "selection_command" {
+                            match key.code {
+                                event::KeyCode::Enter => {
+                                    let cmd = self.input_area.search_buffer.clone().unwrap_or_default();
+                                    let context = self.chat_area.get_selected_text();
+                                    self.input_area.search_buffer = None;
+                                    return self.handle_event(AppEvent::ParallelActionRequest { command: cmd, context }).await;
+                                }
+                                event::KeyCode::Esc => {
+                                    self.current_view = View::Normal;
+                                    self.input_area.search_buffer = None;
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Char(c) => {
+                                    let mut cmd = self.input_area.search_buffer.clone().unwrap_or_default();
+                                    cmd.push(c);
+                                    self.input_area.search_buffer = Some(cmd);
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Backspace => {
+                                    if let Some(mut cmd) = self.input_area.search_buffer.clone() {
+                                        cmd.pop();
+                                        self.input_area.search_buffer = if cmd.is_empty() { None } else { Some(cmd) };
+                                    }
+                                    return Ok(false);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
 
-                if should_quit {
-                    return Ok(true);
+                    if self.input_area.mode() == Mode::Normal {
+                        match key.code {
+                            event::KeyCode::Char('v') => {
+                                self.chat_area.enter_visual_mode();
+                                self.input_area.set_mode(Mode::Visual);
+                                return Ok(false);
+                            }
+                            // ... (F1, k, j, G etc)
+                            event::KeyCode::F(1) => {
+                                let logs = crate::application::get_logs();
+                                self.current_view = View::Secondary("Debug Logs (Verbose)".to_string(), logs);
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('k') | event::KeyCode::Up => { self.chat_area.scroll_up(); return Ok(false); }
+                            event::KeyCode::Char('j') | event::KeyCode::Down => { self.chat_area.scroll_down(); return Ok(false); }
+                            event::KeyCode::Char('G') => { self.chat_area.enable_auto_scroll(); return Ok(false); }
+                            _ => {}
+                        }
+                    }
+
+                    if self.current_view == View::WithPopup("model_picker".to_string()) {
+                        match key.code {
+                            event::KeyCode::Tab | event::KeyCode::Char('l') | event::KeyCode::Right | event::KeyCode::Char('h') | event::KeyCode::Left => {
+                                self.model_picker.is_selecting_model = !self.model_picker.is_selecting_model;
+                                return Ok(false);
+                            }
+                            event::KeyCode::Down | event::KeyCode::Char('j') => {
+                                if self.model_picker.is_selecting_model { self.model_picker.next_model(); }
+                                else { self.model_picker.next_provider(); }
+                                return Ok(false);
+                            }
+                            event::KeyCode::Up | event::KeyCode::Char('k') => {
+                                if self.model_picker.is_selecting_model { self.model_picker.prev_model(); }
+                                else { self.model_picker.prev_provider(); }
+                                return Ok(false);
+                            }
+                            event::KeyCode::Enter => {
+                                if let Some((provider, model_name)) = self.model_picker.get_selected() {
+                                    self.apply_model_change(provider, model_name).await;
+                                    self.current_view = View::Normal;
+                                }
+                                return Ok(false);
+                            }
+                            event::KeyCode::Esc => { self.current_view = View::Normal; return Ok(false); }
+                            _ => {}
+                        }
+                    }
+
+                    if let CallStatus::Error(ref err_msg) = self.header.data.status {
+                        if key.code == event::KeyCode::Char('d') {
+                            self.current_view = View::Secondary("Debugging Failed Call".to_string(), err_msg.clone());
+                            return Ok(false);
+                        }
+                        if key.code == event::KeyCode::Esc {
+                            self.header.data.status = CallStatus::Idle;
+                            self.thinking_bar.is_active = false;
+                            return Ok(false);
+                        }
+                    }
+
+                    if let View::Secondary(_, _) = self.current_view {
+                        if key.code == event::KeyCode::Esc || key.code == event::KeyCode::Enter {
+                            self.current_view = View::Normal;
+                            return Ok(false);
+                        }
+                    }
+
+                    if let Some(app_event) = self.input_area.on_key(key) {
+                        return self.handle_event(app_event).await;
+                    } else {
+                        should_quit = EventHandler::handle_key_event(key, &mut self.input_area, &mut self.current_view);
+                    }
+                }
+                AppEvent::SendMessage(text) => {
+                    if text == "/clear" { self.chat_area.clear(); return Ok(false); }
+                    if text.is_empty() { return Ok(false); }
+
+                    self.chat_area.push_message(ChatMessageType::User, text.clone());
+                    self.chat_area.clear_ai_buffer(); 
+                    self.chat_area.enable_auto_scroll();
+                    self.header.data.status = CallStatus::Active;
+                    self.thinking_bar.is_active = true;
+
+                    let chat_service_clone = Arc::clone(&self.chat_service); 
+                    let event_sender_clone = self.event_sender.clone();
+
+                    tokio::spawn(async move {
+                        let mut chat_service_guard = chat_service_clone.lock().await; 
+                        match chat_service_guard.send_message_stream(text).await {
+                            Ok(mut stream) => {
+                                let mut accumulated_response = String::new();
+                                while let Some(stream_item) = stream.next().await {
+                                    match stream_item {
+                                        Ok(chunk) => {
+                                            accumulated_response.push_str(&chunk);
+                                            let _ = event_sender_clone.send(AppEvent::LlmResponseChunk(chunk)).await;
+                                        }
+                                        Err(e) => {
+                                            let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Stream Error: {}", e))).await;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if !accumulated_response.is_empty() {
+                                    let _ = chat_service_guard.finalize_ai_response(accumulated_response).await;
+                                }
+                                let _ = event_sender_clone.send(AppEvent::LlmResponseEnd { input_tokens: 120, output_tokens: 450 }).await;
+                            }
+                            Err(e) => {
+                                let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Service Error: {}", e))).await;
+                            }
+                        }
+                    });
+                }
+                AppEvent::LlmResponseChunk(chunk) => { 
+                    if chunk.starts_with("LOADED_MODELS:") {
+                        let models_str = chunk.replace("LOADED_MODELS:", "");
+                        let models: Vec<String> = models_str.split(',').map(|s| s.to_string()).collect();
+                        self.input_area.available_models = models.clone();
+                        self.model_picker.set_models(ModelProvider::Ollama, models);
+                        self.model_picker.set_models(ModelProvider::Gemini, vec!["gemini-1.5-pro".into(), "gemini-1.5-flash".into()]);
+                        self.model_picker.set_models(ModelProvider::OpenAI, vec!["gpt-4o".into(), "gpt-3.5-turbo".into()]);
+                    } else {
+                        self.chat_area.append_to_ai_buffer(&chunk); 
+                    }
+                }
+                AppEvent::LlmResponseEnd { input_tokens, output_tokens } => {
+                    self.chat_area.push_message(ChatMessageType::AI, self.chat_area.ai_buffer_content());
+                    self.chat_area.clear_ai_buffer();
+                    self.status_bar.input_tokens += input_tokens;
+                    self.status_bar.output_tokens += output_tokens;
+                    self.header.data.status = CallStatus::Idle;
+                    self.thinking_bar.is_active = false;
+                }
+                AppEvent::Mouse(mouse) => {
+                    match mouse.kind {
+                        event::MouseEventKind::ScrollUp => self.chat_area.scroll_up(),
+                        event::MouseEventKind::ScrollDown => self.chat_area.scroll_down(),
+                        _ => {}
+                    }
+                }
+                AppEvent::Error(e) => { 
+                    self.status_bar.hint = format!("Error: {}", e);
+                    self.header.data.status = CallStatus::Error(e);
+                    self.thinking_bar.is_active = false;
+                }
+                AppEvent::Tick => {
+                    self.thinking_bar.tick();
+                    self.status_bar.pwd = SystemInfo::get_pwd();
+                    self.status_bar.git_branch = SystemInfo::get_git_branch().unwrap_or_default();
+                    if self.header.data.status == CallStatus::Active {
+                        self.header.data.spinner_frame = (self.header.data.spinner_frame + 1) % 10;
+                        self.chat_area.set_spinner_frame(self.header.data.spinner_frame);
+                    }
                 }
             }
+
+            self.update_status_bar();
+            Ok(should_quit)
+        })
+    }
+
+    async fn apply_model_change(&mut self, provider: ModelProvider, model_name: String) {
+        let factory = DefaultLlmProviderFactory::new();
+        let provider_name = provider.to_string().to_lowercase();
+        
+        if let Ok(prov_config) = self.global_config.get_provider(&provider_name) {
+            let mut temp_config = prov_config.clone();
+            temp_config.default_model = model_name.clone();
+            
+            if let Ok(new_provider) = factory.create_provider(&temp_config) {
+                let chat_service_clone = Arc::clone(&self.chat_service);
+                let mut guard = chat_service_clone.lock().await;
+                guard.set_provider(new_provider);
+                let new_model = Model::new(model_name.clone(), provider.clone()).unwrap();
+                guard.set_model(new_model);
+                self.header.data.model = model_name.clone();
+                self.chat_area.push_message(ChatMessageType::System, format!("Engine Hot-Swapped to {} ({})", model_name, provider));
+            }
         }
-        Ok(false)
     }
 
     fn update_status_bar(&mut self) {
-        let (_mode_text, hint_text) =
-            EventHandler::update_status_hints(&self.input_area, &self.current_view);
+        let (_mode_text, mut hint_text) = EventHandler::update_status_hints(&self.input_area, &self.current_view);
+        if self.current_view == View::WithPopup("model_picker".to_string()) {
+            hint_text = format!("{} | Enter: Select | Esc: Normal", self.input_area.shortcuts.open_model_picker);
+        } else if let CallStatus::Error(_) = self.header.data.status {
+            hint_text = "d: Debug Error | Esc: Clear".to_string();
+        }
         self.status_bar.hint = hint_text;
+        self.status_bar.mode = self.input_area.mode();
     }
 
-    fn get_help_text() -> &'static str {
-        "LazyLLM Help\n\n\
-         Normal Mode:\n\
-         - i: Enter Insert mode\n\
-         - h: Show this help\n\
-         - F1: Show info popup\n\
-         - q: Quit\n\n\
-         Insert Mode:\n\
-         - Type your message\n\
-         - Enter: Send message\n\
-         - Esc: Return to Normal mode\n\n\
-         Visual Mode:\n\
-         - Select text with arrow keys\n\
-         - y: Copy selection\n\
-         - p: Paste\n\
-         - Esc: Return to Normal mode\n\n\
-         Press Esc to return to Normal mode"
-    }
-
-    fn shutdown(self) -> io::Result<()> {
-        self.terminal_manager.shutdown()
-    }
+    fn get_help_text() -> &'static str { "LazyLLM Help\n..." }
+    fn shutdown(self) -> io::Result<()> { self.terminal_manager.shutdown() }
 }
