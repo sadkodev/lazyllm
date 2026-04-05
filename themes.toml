@@ -1,0 +1,25 @@
+[[themes]]
+name = "ocean-dark"
+[themes.colors]
+background = [15, 20, 25]
+foreground = [200, 210, 220]
+accent_primary = [100, 150, 255]
+accent_secondary = [150, 100, 255]
+border = [60, 70, 80]
+success = [100, 255, 150]
+error = [255, 100, 100]
+warning = [255, 200, 100]
+
+[[themes]]
+name = "piponight"
+[themes.colors]
+background = [2, 4, 8]        # #020408 exacto para emulator
+foreground = [154, 165, 206]   # #9AA5CE
+accent_primary = [48, 193, 145] # Palette 2 (#30C191) - Tealy Green
+accent_secondary = [142, 167, 208] # Palette 4 (#8EA7D0) - Blueish
+border = [54, 68, 82]          # Palette 8 (#364452)
+success = [48, 193, 145]       # Palette 2
+error = [240, 113, 120]        # Palette 1 (#F07178)
+warning = [255, 213, 128]      # Palette 3 (#FFD580)
+inactive = [55, 68, 105]       # Palette 5 (#374469)
+highlight = [32, 177, 213]     # Palette 6 (#20b1d5)
