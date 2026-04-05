@@ -4,6 +4,7 @@ pub enum AppEvent {
     Mouse(crossterm::event::MouseEvent),
     LlmResponseChunk(String),
     LlmResponseEnd { input_tokens: u32, output_tokens: u32 },
+    StopSignal,
     SendMessage(String),
     OpenModelPicker,
     ParallelActionRequest { command: String, context: String },
