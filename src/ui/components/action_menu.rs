@@ -1,10 +1,10 @@
+use crate::domain::config::IconConfig;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     widgets::{Block, Borders, Clear, List, ListItem},
 };
-use crate::domain::config::IconConfig;
 
 pub struct ActionItem {
     pub label: String,
@@ -47,23 +47,35 @@ impl ActionMenu {
         let menu_area = self.centered_rect(40, 40, area);
         f.render_widget(Clear, menu_area);
 
-        let items: Vec<ListItem> = self.items.iter().enumerate().map(|(i, item)| {
-            let style = if i == self.selected_idx {
-                Style::default().bg(Color::Rgb(12, 17, 23)).fg(Color::Yellow).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::Gray)
-            };
-            
-            ListItem::new(format!(" {}  {:<10}  •  {}", icons.cursor, item.label, item.description))
-                .style(style)
-        }).collect();
+        let items: Vec<ListItem> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let style = if i == self.selected_idx {
+                    Style::default()
+                        .bg(Color::Rgb(12, 17, 23))
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::Gray)
+                };
 
-        let list = List::new(items)
-            .block(Block::default()
+                ListItem::new(format!(
+                    " {}  {:<10}  •  {}",
+                    icons.cursor, item.label, item.description
+                ))
+                .style(style)
+            })
+            .collect();
+
+        let list = List::new(items).block(
+            Block::default()
                 .borders(Borders::ALL)
                 .title(format!(" {} ", self.title))
                 .border_style(Style::default().fg(Color::Rgb(60, 75, 95)))
-                .style(Style::default().bg(Color::Rgb(2, 4, 8))));
+                .style(Style::default().bg(Color::Rgb(2, 4, 8))),
+        );
 
         f.render_widget(list, menu_area);
     }

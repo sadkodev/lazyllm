@@ -1,3 +1,4 @@
+use rand::Rng;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -5,10 +6,12 @@ use ratatui::{
     text::Span,
     widgets::Paragraph,
 };
-use rand::Rng;
 
 const THINKING_TEXT: &str = "THINKING...";
-const GLYPHS: &[char] = &['▓', '▒', '░', '█', '▄', '▀', '■', '□', '▪', '▫', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const GLYPHS: &[char] = &[
+    '▓', '▒', '░', '█', '▄', '▀', '■', '□', '▪', '▫', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇',
+    '⠏',
+];
 
 #[derive(Default)]
 pub struct ThinkingBar {
@@ -40,11 +43,15 @@ impl ThinkingBar {
         } else {
             "IDLE".to_string()
         };
-        let status_paragraph = Paragraph::new(Span::styled(status, text_style)).alignment(Alignment::Left);
+        let status_paragraph =
+            Paragraph::new(Span::styled(status, text_style)).alignment(Alignment::Left);
         f.render_widget(status_paragraph, chunks[0]);
 
         // Right side: Hints
-        let hints = Span::styled("ESC: Cancel | TAB: Send to Agent", Style::default().fg(Color::DarkGray));
+        let hints = Span::styled(
+            "ESC: Cancel | TAB: Send to Agent",
+            Style::default().fg(Color::DarkGray),
+        );
         let hints_paragraph = Paragraph::new(hints).alignment(Alignment::Right);
         f.render_widget(hints_paragraph, chunks[1]);
     }
@@ -57,12 +64,16 @@ impl ThinkingBar {
 
     fn get_animated_text(&self) -> String {
         let mut rng = rand::thread_rng();
-        THINKING_TEXT.chars().enumerate().map(|(i, c)| {
-            if self.animation_tick.wrapping_sub(i * 2) % 20 < 5 {
-                GLYPHS[rng.gen_range(0..GLYPHS.len())]
-            } else {
-                c
-            }
-        }).collect()
+        THINKING_TEXT
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if self.animation_tick.wrapping_sub(i * 2) % 20 < 5 {
+                    GLYPHS[rng.gen_range(0..GLYPHS.len())]
+                } else {
+                    c
+                }
+            })
+            .collect()
     }
 }

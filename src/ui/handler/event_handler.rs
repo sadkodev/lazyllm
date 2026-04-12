@@ -16,6 +16,7 @@ impl EventHandler {
             View::WithPopup(_) => Self::handle_popup_view(key, current_view),
             View::Visual => Self::handle_visual_view(key, current_view),
             View::Secondary(_, _) => Self::handle_popup_view(key, current_view),
+            View::SessionList => Self::handle_session_list_view(key, current_view),
         }
     }
 
@@ -72,6 +73,14 @@ impl EventHandler {
         false
     }
 
+    fn handle_session_list_view(key: KeyEvent, current_view: &mut View) -> bool {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => *current_view = View::Normal,
+            _ => {}
+        }
+        false
+    }
+
     /// Actualiza el status bar según el estado actual
     pub fn update_status_hints(input_area: &InputArea, current_view: &View) -> (String, String) {
         let mode_text = match input_area.mode() {
@@ -88,6 +97,9 @@ impl EventHandler {
             (View::Normal, Mode::Command) => "Enter: Execute | Esc: Cancel".to_string(),
             (View::Help, _) => "Esc: Back to Normal".to_string(),
             (View::WithPopup(_), _) => "Enter/Esc: Close".to_string(),
+            (View::SessionList, _) => {
+                "↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close".to_string()
+            }
             _ => "".to_string(),
         };
 

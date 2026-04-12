@@ -1,3 +1,6 @@
+use super::MarkdownRenderer;
+use crate::domain::theme::Theme;
+use crate::ui::icons::SPINNER_FRAMES;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -5,9 +8,6 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState},
 };
-use super::MarkdownRenderer;
-use crate::ui::icons::{SPINNER_FRAMES};
-use crate::domain::theme::Theme;
 use regex::Regex;
 
 use crate::domain::config::IconConfig;
@@ -63,13 +63,18 @@ impl ChatArea {
         let mut items = Vec::new();
         let width = area.width.saturating_sub(6);
         let emulator_bg = Color::Rgb(2, 4, 8); // #020408
-        
+
         self.display_lines.clear(); // Limpiamos cache de copia
 
         // Background block for the whole chat area
-        f.render_widget(Block::default().style(Style::default().bg(emulator_bg)), area);
+        f.render_widget(
+            Block::default().style(Style::default().bg(emulator_bg)),
+            area,
+        );
 
-        let regex = self.search_query.as_ref()
+        let regex = self
+            .search_query
+            .as_ref()
             .and_then(|q| Regex::new(&format!("(?i){}", q)).ok());
 
         // Para evitar conflictos de préstamo, clonamos los datos necesarios temporalmente
@@ -81,7 +86,14 @@ impl ChatArea {
         }
 
         if !ai_buffer.is_empty() {
-            self.add_message_to_items(&mut items, &ChatMessageType::AI, &ai_buffer, width, true, &regex);
+            self.add_message_to_items(
+                &mut items,
+                &ChatMessageType::AI,
+                &ai_buffer,
+                width,
+                true,
+                &regex,
+            );
         }
 
         // Actualizar índices de coincidencias después de poblar display_lines
@@ -118,14 +130,18 @@ impl ChatArea {
     }
 
     pub fn jump_to_next_match(&mut self) {
-        if self.match_indices.is_empty() { return; }
+        if self.match_indices.is_empty() {
+            return;
+        }
         self.current_match_idx = (self.current_match_idx + 1) % self.match_indices.len();
         self.cursor_y = Some(self.match_indices[self.current_match_idx]);
         self.auto_scroll = false;
     }
 
     pub fn jump_to_prev_match(&mut self) {
-        if self.match_indices.is_empty() { return; }
+        if self.match_indices.is_empty() {
+            return;
+        }
         if self.current_match_idx == 0 {
             self.current_match_idx = self.match_indices.len() - 1;
         } else {
@@ -157,43 +173,59 @@ impl ChatArea {
     }
 
     fn add_message_to_items<'a>(
-        &mut self, 
-        items: &mut Vec<ListItem<'a>>, 
-        msg_type: &ChatMessageType, 
-        content: &'a str, 
-        width: u16, 
+        &mut self,
+        items: &mut Vec<ListItem<'a>>,
+        msg_type: &ChatMessageType,
+        content: &'a str,
+        width: u16,
         is_streaming: bool,
         regex: &Option<Regex>,
     ) {
         let emulator_bg = Color::Rgb(2, 4, 8); // #020408
         let selection_bg = Color::Rgb(12, 17, 23); // #0c1117 - Color solicitado
         let cursor_bg = Color::Rgb(30, 35, 45); // Color de cursor simple
-        
+
         let (icon, color, block_bg) = match msg_type {
-            ChatMessageType::User => (&self.icons.user, Color::Cyan, emulator_bg), 
+            ChatMessageType::User => (&self.icons.user, Color::Cyan, emulator_bg),
             ChatMessageType::AI => (&self.icons.ai, Color::Green, emulator_bg),
             ChatMessageType::System => (&self.icons.system, Color::Yellow, emulator_bg),
         };
 
         // Header line
         let header_idx = items.len();
-        let mut header_spans = vec![
-            Span::styled(format!(" {} ", icon), Style::default().fg(color).bg(block_bg).add_modifier(Modifier::BOLD)),
-        ];
+        let mut header_spans = vec![Span::styled(
+            format!(" {} ", icon),
+            Style::default()
+                .fg(color)
+                .bg(block_bg)
+                .add_modifier(Modifier::BOLD),
+        )];
 
         if is_streaming {
             let frame = SPINNER_FRAMES[self.spinner_frame % SPINNER_FRAMES.len()];
-            header_spans.push(Span::styled(format!(" {} thinking...", frame), Style::default().fg(Color::Gray).bg(block_bg).add_modifier(Modifier::ITALIC)));
+            header_spans.push(Span::styled(
+                format!(" {} thinking...", frame),
+                Style::default()
+                    .fg(Color::Gray)
+                    .bg(block_bg)
+                    .add_modifier(Modifier::ITALIC),
+            ));
         }
 
         // Apply selection style to header spans if needed
         let is_header_selected = self.is_line_selected(header_idx);
         if is_header_selected {
-            for span in &mut header_spans { span.style = span.style.bg(selection_bg); }
+            for span in &mut header_spans {
+                span.style = span.style.bg(selection_bg);
+            }
         }
 
         items.push(ListItem::new(Line::from(header_spans)).style(Style::default().bg(block_bg)));
-        self.display_lines.push(format!("{} {}", icon, if is_streaming { "thinking..." } else { "" }));
+        self.display_lines.push(format!(
+            "{} {}",
+            icon,
+            if is_streaming { "thinking..." } else { "" }
+        ));
 
         // Message content
         let rendered_lines = self.renderer.parse_text(content, width);
@@ -201,14 +233,17 @@ impl ChatArea {
             let item_idx = items.len();
             let is_selected = self.is_line_selected(item_idx);
             let is_cursor = Some(item_idx) == self.cursor_y;
-            
-            let mut final_spans = vec![Span::styled("    ", Style::default().bg(if is_selected { selection_bg } else { block_bg }))];
+
+            let mut final_spans = vec![Span::styled(
+                "    ",
+                Style::default().bg(if is_selected { selection_bg } else { block_bg }),
+            )];
             let mut clean_text = String::new();
             let mut is_border_line = false;
 
             for span in &line.spans {
                 let span_content = span.content.as_ref();
-                
+
                 // DETECCIÓN DE BORDES: Si la línea empieza con caracteres de caja, la marcamos para ignorar el texto
                 if span_content.starts_with('╭') || span_content.starts_with('╰') {
                     is_border_line = true;
@@ -231,11 +266,17 @@ impl ChatArea {
                     let mut last_idx = 0;
                     for mat in re.find_iter(text) {
                         if mat.start() > last_idx {
-                            final_spans.push(Span::styled(text[last_idx..mat.start()].to_string(), span_style));
+                            final_spans.push(Span::styled(
+                                text[last_idx..mat.start()].to_string(),
+                                span_style,
+                            ));
                         }
                         final_spans.push(Span::styled(
-                            text[mat.start()..mat.end()].to_string(), 
-                            span_style.bg(Color::Rgb(100, 100, 0)).fg(Color::White).add_modifier(Modifier::BOLD)
+                            text[mat.start()..mat.end()].to_string(),
+                            span_style
+                                .bg(Color::Rgb(100, 100, 0))
+                                .fg(Color::White)
+                                .add_modifier(Modifier::BOLD),
                         ));
                         last_idx = mat.end();
                     }
@@ -246,21 +287,33 @@ impl ChatArea {
                     final_spans.push(Span::styled(span.content.to_string(), span_style));
                 }
             }
-            
+
             items.push(ListItem::new(Line::from(final_spans)));
             // Si es una línea de borde decorativo, guardamos un string vacío para no meter basura al clipboard
-            self.display_lines.push(if is_border_line { String::new() } else { clean_text });
+            self.display_lines.push(if is_border_line {
+                String::new()
+            } else {
+                clean_text
+            });
         }
 
         // Divider
         let divider_idx = items.len();
         let is_divider_selected = self.is_line_selected(divider_idx);
         let separator = format!("{:width$}", "", width = width as usize + 6);
-        items.push(ListItem::new(Line::from(vec![
-            Span::styled(separator, Style::default().fg(Color::Rgb(30, 35, 45)).bg(if is_divider_selected { selection_bg } else { block_bg }).add_modifier(Modifier::DIM))
-        ])));
+        items.push(ListItem::new(Line::from(vec![Span::styled(
+            separator,
+            Style::default()
+                .fg(Color::Rgb(30, 35, 45))
+                .bg(if is_divider_selected {
+                    selection_bg
+                } else {
+                    block_bg
+                })
+                .add_modifier(Modifier::DIM),
+        )])));
         self.display_lines.push("---".to_string());
-        
+
         items.push(ListItem::new(Line::from("")).style(Style::default().bg(emulator_bg)));
         self.display_lines.push("".to_string());
     }
@@ -306,13 +359,17 @@ impl ChatArea {
 
     pub fn move_cursor_up(&mut self) {
         if let Some(cy) = self.cursor_y {
-            if cy > 0 { self.cursor_y = Some(cy - 1); }
+            if cy > 0 {
+                self.cursor_y = Some(cy - 1);
+            }
         }
     }
 
     pub fn move_cursor_down(&mut self, total_items: usize) {
         if let Some(cy) = self.cursor_y {
-            if cy + 1 < total_items { self.cursor_y = Some(cy + 1); }
+            if cy + 1 < total_items {
+                self.cursor_y = Some(cy + 1);
+            }
         }
     }
 
@@ -344,9 +401,15 @@ impl ChatArea {
     }
 
     pub fn scroll_up(&mut self) {
-        self.auto_scroll = false; 
+        self.auto_scroll = false;
         let i = match self.list_state.selected() {
-            Some(i) => if i == 0 { 0 } else { i - 1 },
+            Some(i) => {
+                if i == 0 {
+                    0
+                } else {
+                    i - 1
+                }
+            }
             None => 0,
         };
         self.list_state.select(Some(i));

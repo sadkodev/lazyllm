@@ -28,7 +28,9 @@ pub struct ShortcutHandler {
 
 impl ShortcutHandler {
     pub fn new() -> Self {
-        let mut handler = Self { bindings: HashMap::new() };
+        let mut handler = Self {
+            bindings: HashMap::new(),
+        };
         handler.load_default_bindings();
         handler
     }
@@ -47,8 +49,16 @@ impl ShortcutHandler {
     }
 
     fn load_default_bindings(&mut self) {
-        self.bind_key(Mode::Normal, key_event('q', KeyModifiers::NONE), Action::Quit);
-        self.bind_key(Mode::Normal, key_event('i', KeyModifiers::NONE), Action::EnterInsertMode);
+        self.bind_key(
+            Mode::Normal,
+            key_event('q', KeyModifiers::NONE),
+            Action::Quit,
+        );
+        self.bind_key(
+            Mode::Normal,
+            key_event('i', KeyModifiers::NONE),
+            Action::EnterInsertMode,
+        );
         self.bind_key(Mode::Insert, key_event_esc(), Action::EnterNormalMode);
     }
 }

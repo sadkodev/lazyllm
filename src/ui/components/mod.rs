@@ -15,6 +15,7 @@ pub enum View {
     WithPopup(String),
     Visual,
     Secondary(String, String), // Title, Content (Explanation)
+    SessionList,
 }
 
 pub mod action_menu;
@@ -25,9 +26,10 @@ pub mod input;
 pub mod layout;
 pub mod markdown;
 pub mod model_picker;
+pub mod session_picker;
 pub mod thinking_bar;
 
-pub use action_menu::{ActionMenu, ActionItem};
+pub use action_menu::{ActionItem, ActionMenu};
 pub use bar::StatusBar;
 pub use chat::ChatArea;
 pub use header::Header;
@@ -35,4 +37,5 @@ pub use input::InputArea;
 pub use layout::LayoutManager;
 pub use markdown::MarkdownRenderer;
 pub use model_picker::ModelPicker;
+pub use session_picker::SessionPicker;
 pub use thinking_bar::ThinkingBar;

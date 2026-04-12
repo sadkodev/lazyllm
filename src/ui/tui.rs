@@ -1,29 +1,37 @@
+use std::future::Future;
 use std::io;
-use std::sync::Arc;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::future::Future;
+use std::sync::Arc;
 
 use crossterm::event;
 use futures::{FutureExt, StreamExt};
 use tokio::sync::Mutex;
-use tokio::sync::mpsc; 
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::ui::event::AppEvent;
-use crate::{application::ChatService, ui::components::header::{HeaderData, CallStatus}}; 
-use crate::infrastructure::security::SystemInfo;
-use crate::infrastructure::config::theme_config::ThemeRepository;
+use crate::application::session::{SessionManager, SimpleTokenCounter, TruncateStrategy};
 use crate::domain::config::GlobalConfig;
 use crate::domain::model::{Model, ModelProvider};
+use crate::infrastructure::config::theme_config::ThemeRepository;
 use crate::infrastructure::llm::provider_factory::{DefaultLlmProviderFactory, LlmProviderFactory};
+use crate::infrastructure::security::SystemInfo;
+use crate::infrastructure::session::SqliteSessionStorage;
+use crate::ui::event::AppEvent;
 use crate::util::wayland_copy;
+use crate::{
+    application::ChatService,
+    ui::components::header::{CallStatus, HeaderData},
+};
 
 use super::components::chat::ChatMessageType;
 use super::{
-    components::{ChatArea, Header, InputArea, LayoutManager, StatusBar, View, Mode, ModelPicker, ThinkingBar, ActionMenu, ActionItem},
+    components::{
+        ActionItem, ActionMenu, ChatArea, Header, InputArea, LayoutManager, Mode, ModelPicker,
+        SessionPicker, StatusBar, ThinkingBar, View,
+    },
     handler::{EventHandler, TerminalManager},
-}; 
+};
 
 pub struct Tui {
     terminal_manager: TerminalManager,
@@ -35,14 +43,33 @@ pub struct Tui {
     model_picker: ModelPicker,
     action_menu: ActionMenu,
     current_view: View,
-    chat_service: Arc<Mutex<ChatService>>, 
-    global_config: GlobalConfig, 
+    chat_service: Arc<Mutex<ChatService>>,
+    global_config: GlobalConfig,
     event_sender: mpsc::Sender<AppEvent>,
     event_receiver: mpsc::Receiver<AppEvent>,
-    // --- NUEVOS CAMPOS ---
     explanation_buffer: String,
     is_waiting_explanation: bool,
     active_cancel_token: Option<CancellationToken>,
+    session_picker: SessionPicker,
+    session_manager: Option<SessionManager>,
+}
+
+fn generate_session_title(first_message: &str) -> String {
+    let cleaned = first_message
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(50)
+        .collect::<String>();
+    if cleaned.len() == 50 {
+        format!("{}...", cleaned)
+    } else if cleaned.len() > 3 {
+        cleaned
+    } else {
+        format!("Chat {}", chrono::Local::now().format("%m-%d %H:%M"))
+    }
 }
 
 impl Tui {
@@ -53,14 +80,33 @@ impl Tui {
         let theme = theme_repo.load();
 
         let action_items = vec![
-            ActionItem { label: "Explain".into(), command: "/explain".into(), description: "Analyze and explain selection".into() },
-            ActionItem { label: "Review".into(), command: "/review".into(), description: "Check for bugs or improvements".into() },
-            ActionItem { label: "Copy".into(), command: "/copy".into(), description: "Copy selection to clipboard".into() },
+            ActionItem {
+                label: "Explain".into(),
+                command: "/explain".into(),
+                description: "Analyze and explain selection".into(),
+            },
+            ActionItem {
+                label: "Review".into(),
+                command: "/review".into(),
+                description: "Check for bugs or improvements".into(),
+            },
+            ActionItem {
+                label: "Copy".into(),
+                command: "/copy".into(),
+                description: "Copy selection to clipboard".into(),
+            },
         ];
+
+        let session_manager = Self::init_session_manager(config);
 
         Ok(Self {
             terminal_manager: TerminalManager::new()?,
-            input_area: InputArea::new(root_path, config.shortcuts.clone(), theme.clone(), config.ui.icons.clone()),
+            input_area: InputArea::new(
+                root_path,
+                config.shortcuts.clone(),
+                theme.clone(),
+                config.ui.icons.clone(),
+            ),
             chat_area: ChatArea::new(theme.clone(), config.ui.icons.clone()),
             model_picker: ModelPicker::new(),
             action_menu: ActionMenu::new("Selection Actions", action_items),
@@ -99,7 +145,40 @@ impl Tui {
             explanation_buffer: String::new(),
             is_waiting_explanation: false,
             active_cancel_token: None,
+            session_picker: SessionPicker::new(),
+            session_manager,
         })
+    }
+
+    fn init_session_manager(config: &GlobalConfig) -> Option<SessionManager> {
+        let storage = match &config.session.storage_type {
+            crate::domain::config::SessionStorageType::Sqlite => {
+                let db_path = config.session.sqlite_path.clone().unwrap_or_else(|| {
+                    dirs::config_dir()
+                        .unwrap_or_else(|| PathBuf::from("."))
+                        .join("lazyllm")
+                        .join("sessions.db")
+                        .to_string_lossy()
+                        .to_string()
+                });
+                Arc::new(SqliteSessionStorage::new(&db_path).ok()?)
+            }
+            crate::domain::config::SessionStorageType::Postgres => {
+                return None;
+            }
+        };
+
+        let token_counter = Arc::new(SimpleTokenCounter::new());
+        let token_strategy: Arc<dyn crate::domain::session::TokenStrategy> =
+            Arc::new(TruncateStrategy::new());
+
+        let mut manager = SessionManager::new(storage, token_counter, token_strategy);
+        manager = manager
+            .with_max_tokens(config.session.max_context_tokens)
+            .with_auto_compact_threshold(config.session.auto_compact_threshold)
+            .with_auto_compact(config.session.auto_compact);
+
+        Some(manager)
     }
 
     pub async fn run(mut self) -> io::Result<()> {
@@ -111,7 +190,12 @@ impl Tui {
         tokio::spawn(async move {
             let guard = chat_service_clone.lock().await;
             let models = guard.get_available_models().await;
-            let _ = event_sender_clone.send(AppEvent::LlmResponseChunk(format!("LOADED_MODELS:{}", models.join(",")))).await;
+            let _ = event_sender_clone
+                .send(AppEvent::LlmResponseChunk(format!(
+                    "LOADED_MODELS:{}",
+                    models.join(",")
+                )))
+                .await;
         });
 
         loop {
@@ -154,38 +238,126 @@ impl Tui {
         let thinking_bar = &mut self.thinking_bar;
 
         self.terminal_manager.terminal_mut().draw(|f| {
-            let chat_width = f.area().width; 
+            let chat_width = f.area().width;
             match current_view {
                 View::Normal | View::Visual | View::Settings => {
-                    LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, chat_width);
+                    LayoutManager::render_main_ui(
+                        f,
+                        input_area,
+                        chat_area,
+                        header,
+                        status_bar,
+                        thinking_bar,
+                        chat_width,
+                    );
                 }
                 View::Help => {
                     LayoutManager::render_help_screen(f, Self::get_help_text());
                 }
                 View::WithPopup(popup_type) => {
                     if popup_type == "model_picker" {
-                        LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, chat_width);
+                        LayoutManager::render_main_ui(
+                            f,
+                            input_area,
+                            chat_area,
+                            header,
+                            status_bar,
+                            thinking_bar,
+                            chat_width,
+                        );
                         self.model_picker.render(f, f.area());
                     } else if popup_type == "action_menu" {
-                        LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, chat_width);
-                        self.action_menu.render(f, f.area(), &self.global_config.ui.icons);
+                        LayoutManager::render_main_ui(
+                            f,
+                            input_area,
+                            chat_area,
+                            header,
+                            status_bar,
+                            thinking_bar,
+                            chat_width,
+                        );
+                        self.action_menu
+                            .render(f, f.area(), &self.global_config.ui.icons);
                     } else if popup_type == "search" {
-                        LayoutManager::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, chat_width);
+                        LayoutManager::render_main_ui(
+                            f,
+                            input_area,
+                            chat_area,
+                            header,
+                            status_bar,
+                            thinking_bar,
+                            chat_width,
+                        );
                     } else if popup_type == "explanation" {
-                        LayoutManager::render_secondary_view(f, input_area, chat_area, header, status_bar, thinking_bar, " AI Explanation (Parallel) ", &self.explanation_buffer);
+                        LayoutManager::render_secondary_view(
+                            f,
+                            input_area,
+                            chat_area,
+                            header,
+                            status_bar,
+                            thinking_bar,
+                            " AI Explanation (Parallel) ",
+                            &self.explanation_buffer,
+                        );
+                    } else if popup_type == "sessions" {
+                        LayoutManager::render_main_ui(
+                            f,
+                            input_area,
+                            chat_area,
+                            header,
+                            status_bar,
+                            thinking_bar,
+                            chat_width,
+                        );
+                        self.session_picker
+                            .render(f, f.area(), &self.status_bar.theme);
                     } else {
-                        LayoutManager::render_secondary_view(f, input_area, chat_area, header, status_bar, thinking_bar, "Info", &popup_type);
+                        LayoutManager::render_secondary_view(
+                            f,
+                            input_area,
+                            chat_area,
+                            header,
+                            status_bar,
+                            thinking_bar,
+                            "Info",
+                            &popup_type,
+                        );
                     }
                 }
                 View::Secondary(title, content) => {
-                    LayoutManager::render_secondary_view(f, input_area, chat_area, header, status_bar, thinking_bar, &title, &content);
+                    LayoutManager::render_secondary_view(
+                        f,
+                        input_area,
+                        chat_area,
+                        header,
+                        status_bar,
+                        thinking_bar,
+                        &title,
+                        &content,
+                    );
+                }
+                View::SessionList => {
+                    LayoutManager::render_main_ui(
+                        f,
+                        input_area,
+                        chat_area,
+                        header,
+                        status_bar,
+                        thinking_bar,
+                        chat_width,
+                    );
+                    self.session_picker
+                        .render(f, f.area(), &self.status_bar.theme);
                 }
             }
         })?;
         Ok(())
     }
 
-    fn handle_event(&mut self, event: AppEvent) -> Pin<Box<dyn Future<Output = io::Result<bool>> + Send + '_>> {
+    fn handle_event(
+        &mut self,
+        event: AppEvent,
+    ) -> Pin<Box<dyn Future<Output = io::Result<bool>> + Send + '_>> {
         Box::pin(async move {
             let mut should_quit = false;
 
@@ -195,7 +367,10 @@ impl Tui {
                         token.cancel();
                         self.header.data.status = CallStatus::Idle;
                         self.thinking_bar.is_active = false;
-                        self.chat_area.push_message(ChatMessageType::System, "Request cancelled by user".to_string());
+                        self.chat_area.push_message(
+                            ChatMessageType::System,
+                            "Request cancelled by user".to_string(),
+                        );
                     }
                     return Ok(false);
                 }
@@ -212,13 +387,19 @@ impl Tui {
                         self.explanation_buffer.clear();
                         self.current_view = View::WithPopup("explanation".to_string());
                         self.is_waiting_explanation = true;
-                        
+
                         let chat_service_clone = Arc::clone(&self.chat_service);
                         let event_sender_clone = self.event_sender.clone();
                         let prompt = if command == "/explain" {
-                            format!("Explain the following code or text concisely:\n\n```\n{}\n```", context)
+                            format!(
+                                "Explain the following code or text concisely:\n\n```\n{}\n```",
+                                context
+                            )
                         } else {
-                            format!("Review this code for bugs, performance issues or improvements:\n\n```\n{}\n```", context)
+                            format!(
+                                "Review this code for bugs, performance issues or improvements:\n\n```\n{}\n```",
+                                context
+                            )
                         };
 
                         tokio::spawn(async move {
@@ -226,7 +407,9 @@ impl Tui {
                             if let Ok(mut stream) = guard.send_message_stream(prompt).await {
                                 while let Some(chunk_res) = stream.next().await {
                                     if let Ok(chunk) = chunk_res {
-                                        let _ = event_sender_clone.send(AppEvent::ParallelActionUpdate(chunk)).await;
+                                        let _ = event_sender_clone
+                                            .send(AppEvent::ParallelActionUpdate(chunk))
+                                            .await;
                                     }
                                 }
                                 let _ = event_sender_clone.send(AppEvent::ParallelActionEnd).await;
@@ -243,13 +426,88 @@ impl Tui {
                     self.current_view = View::WithPopup("model_picker".to_string());
                     return Ok(false);
                 }
+                AppEvent::OpenSessions => {
+                    self.open_sessions_popup();
+                    return Ok(false);
+                }
+                AppEvent::NewSession => {
+                    self.create_new_session();
+                    return Ok(false);
+                }
+                AppEvent::DeleteSession => {
+                    self.delete_selected_session();
+                    return Ok(false);
+                }
                 AppEvent::Input(key) => {
-                    // Si el modelo está activo, ESC cancela la petición
-                    if self.header.data.status == CallStatus::Active && key.code == event::KeyCode::Esc {
+                    if self.header.data.status == CallStatus::Active
+                        && key.code == event::KeyCode::Esc
+                    {
                         return self.handle_event(AppEvent::StopSignal).await;
                     }
 
-                    // --- MANEJO DE BÚSQUEDA ---
+                    if matches!(self.current_view, View::SessionList) {
+                        match key.code {
+                            event::KeyCode::Down | event::KeyCode::Char('j') => {
+                                self.session_picker.next();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Up | event::KeyCode::Char('k') => {
+                                self.session_picker.prev();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Enter => {
+                                self.switch_to_selected_session().await;
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('n') => {
+                                self.create_new_session();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('d') => {
+                                self.delete_selected_session();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Esc => {
+                                self.current_view = View::Normal;
+                                return Ok(false);
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    if let View::WithPopup(ref popup) = self.current_view {
+                        if popup == "sessions" {
+                            match key.code {
+                                event::KeyCode::Down | event::KeyCode::Char('j') => {
+                                    self.session_picker.next();
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Up | event::KeyCode::Char('k') => {
+                                    self.session_picker.prev();
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Enter => {
+                                    self.switch_to_selected_session().await;
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Char('n') => {
+                                    self.create_new_session();
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Char('d') => {
+                                    self.delete_selected_session();
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Esc => {
+                                    self.current_view = View::Normal;
+                                    return Ok(false);
+                                }
+                                _ => {}
+                            }
+                            return Ok(false);
+                        }
+                    }
+
                     if let View::WithPopup(ref popup) = self.current_view {
                         if popup == "search" {
                             match key.code {
@@ -259,7 +517,8 @@ impl Tui {
                                     return Ok(false);
                                 }
                                 event::KeyCode::Char(c) => {
-                                    let mut query = self.chat_area.search_query.clone().unwrap_or_default();
+                                    let mut query =
+                                        self.chat_area.search_query.clone().unwrap_or_default();
                                     query.push(c);
                                     self.chat_area.set_search_query(Some(query.clone()));
                                     self.input_area.search_buffer = Some(query);
@@ -268,7 +527,8 @@ impl Tui {
                                 event::KeyCode::Backspace => {
                                     if let Some(mut query) = self.chat_area.search_query.clone() {
                                         query.pop();
-                                        let new_q = if query.is_empty() { None } else { Some(query) };
+                                        let new_q =
+                                            if query.is_empty() { None } else { Some(query) };
                                         self.chat_area.set_search_query(new_q.clone());
                                         self.input_area.search_buffer = new_q;
                                     }
@@ -279,7 +539,6 @@ impl Tui {
                         }
                     }
 
-                    // --- MANEJO DE ACTION MENU ---
                     if let View::WithPopup(ref popup) = self.current_view {
                         if popup == "action_menu" {
                             match key.code {
@@ -293,20 +552,33 @@ impl Tui {
                                             self.chat_area.exit_visual_mode();
                                             self.input_area.set_mode(Mode::Normal);
                                         } else {
-                                            return self.handle_event(AppEvent::ParallelActionRequest { command: cmd, context }).await;
+                                            return self
+                                                .handle_event(AppEvent::ParallelActionRequest {
+                                                    command: cmd,
+                                                    context,
+                                                })
+                                                .await;
                                         }
                                     }
                                     return Ok(false);
                                 }
-                                event::KeyCode::Esc => { self.current_view = View::Normal; return Ok(false); }
-                                event::KeyCode::Char('j') | event::KeyCode::Down => { self.action_menu.next(); return Ok(false); }
-                                event::KeyCode::Char('k') | event::KeyCode::Up => { self.action_menu.prev(); return Ok(false); }
+                                event::KeyCode::Esc => {
+                                    self.current_view = View::Normal;
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Char('j') | event::KeyCode::Down => {
+                                    self.action_menu.next();
+                                    return Ok(false);
+                                }
+                                event::KeyCode::Char('k') | event::KeyCode::Up => {
+                                    self.action_menu.prev();
+                                    return Ok(false);
+                                }
                                 _ => {}
                             }
                         }
                     }
 
-                    // --- MANEJO DE MODO VISUAL ---
                     if self.input_area.mode() == Mode::Visual {
                         match key.code {
                             event::KeyCode::Char('q') => {
@@ -321,11 +593,26 @@ impl Tui {
                                 self.current_view = View::WithPopup("search".to_string());
                                 return Ok(false);
                             }
-                            event::KeyCode::Char('n') => { self.chat_area.jump_to_next_match(); return Ok(false); }
-                            event::KeyCode::Char('N') => { self.chat_area.jump_to_prev_match(); return Ok(false); }
-                            event::KeyCode::Char('k') | event::KeyCode::Up => { self.chat_area.move_cursor_up(); return Ok(false); }
-                            event::KeyCode::Char('j') | event::KeyCode::Down => { self.chat_area.move_cursor_down(1000); return Ok(false); }
-                            event::KeyCode::Char('v') => { self.chat_area.selection_start = self.chat_area.cursor_y; return Ok(false); }
+                            event::KeyCode::Char('n') => {
+                                self.chat_area.jump_to_next_match();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('N') => {
+                                self.chat_area.jump_to_prev_match();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('k') | event::KeyCode::Up => {
+                                self.chat_area.move_cursor_up();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('j') | event::KeyCode::Down => {
+                                self.chat_area.move_cursor_down(1000);
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('v') => {
+                                self.chat_area.selection_start = self.chat_area.cursor_y;
+                                return Ok(false);
+                            }
                             event::KeyCode::Char('y') => {
                                 let text = self.chat_area.get_selected_text();
                                 let _ = wayland_copy(&text);
@@ -349,51 +636,136 @@ impl Tui {
                                 self.input_area.set_mode(Mode::Visual);
                                 return Ok(false);
                             }
-                            event::KeyCode::Char('k') | event::KeyCode::Up => { self.chat_area.scroll_up(); return Ok(false); }
-                            event::KeyCode::Char('j') | event::KeyCode::Down => { self.chat_area.scroll_down(); return Ok(false); }
-                            event::KeyCode::Char('G') => { self.chat_area.enable_auto_scroll(); return Ok(false); }
-                            event::KeyCode::Char('q') => { should_quit = true; }
+                            event::KeyCode::Char('k') | event::KeyCode::Up => {
+                                self.chat_area.scroll_up();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('j') | event::KeyCode::Down => {
+                                self.chat_area.scroll_down();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('G') => {
+                                self.chat_area.enable_auto_scroll();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('q') => {
+                                should_quit = true;
+                            }
                             _ => {}
                         }
                     }
 
                     if self.current_view == View::WithPopup("model_picker".to_string()) {
                         match key.code {
-                            event::KeyCode::Tab | event::KeyCode::Char('l') | event::KeyCode::Right | event::KeyCode::Char('h') | event::KeyCode::Left => { self.model_picker.is_selecting_model = !self.model_picker.is_selecting_model; return Ok(false); }
-                            event::KeyCode::Down | event::KeyCode::Char('j') => { if self.model_picker.is_selecting_model { self.model_picker.next_model(); } else { self.model_picker.next_provider(); } return Ok(false); }
-                            event::KeyCode::Up | event::KeyCode::Char('k') => { if self.model_picker.is_selecting_model { self.model_picker.prev_model(); } else { self.model_picker.prev_provider(); } return Ok(false); }
-                            event::KeyCode::Enter => { if let Some((provider, model_name)) = self.model_picker.get_selected() { self.apply_model_change(provider, model_name).await; self.current_view = View::Normal; } return Ok(false); }
-                            event::KeyCode::Esc => { self.current_view = View::Normal; return Ok(false); }
+                            event::KeyCode::Tab
+                            | event::KeyCode::Char('l')
+                            | event::KeyCode::Right
+                            | event::KeyCode::Char('h')
+                            | event::KeyCode::Left => {
+                                self.model_picker.is_selecting_model =
+                                    !self.model_picker.is_selecting_model;
+                                return Ok(false);
+                            }
+                            event::KeyCode::Down | event::KeyCode::Char('j') => {
+                                if self.model_picker.is_selecting_model {
+                                    self.model_picker.next_model();
+                                } else {
+                                    self.model_picker.next_provider();
+                                }
+                                return Ok(false);
+                            }
+                            event::KeyCode::Up | event::KeyCode::Char('k') => {
+                                if self.model_picker.is_selecting_model {
+                                    self.model_picker.prev_model();
+                                } else {
+                                    self.model_picker.prev_provider();
+                                }
+                                return Ok(false);
+                            }
+                            event::KeyCode::Enter => {
+                                if let Some((provider, model_name)) =
+                                    self.model_picker.get_selected()
+                                {
+                                    self.apply_model_change(provider, model_name).await;
+                                    self.current_view = View::Normal;
+                                }
+                                return Ok(false);
+                            }
+                            event::KeyCode::Esc => {
+                                self.current_view = View::Normal;
+                                return Ok(false);
+                            }
                             _ => {}
                         }
                     }
 
                     if let CallStatus::Error(ref err_msg) = self.header.data.status {
-                        if key.code == event::KeyCode::Char('d') { self.current_view = View::Secondary("Debugging Failed Call".to_string(), err_msg.clone()); return Ok(false); }
-                        if key.code == event::KeyCode::Esc { self.header.data.status = CallStatus::Idle; self.thinking_bar.is_active = false; return Ok(false); }
+                        if key.code == event::KeyCode::Char('d') {
+                            self.current_view = View::Secondary(
+                                "Debugging Failed Call".to_string(),
+                                err_msg.clone(),
+                            );
+                            return Ok(false);
+                        }
+                        if key.code == event::KeyCode::Esc {
+                            self.header.data.status = CallStatus::Idle;
+                            self.thinking_bar.is_active = false;
+                            return Ok(false);
+                        }
                     }
 
                     if let View::Secondary(_, _) = self.current_view {
-                        if key.code == event::KeyCode::Esc || key.code == event::KeyCode::Enter { self.current_view = View::Normal; return Ok(false); }
+                        if key.code == event::KeyCode::Esc || key.code == event::KeyCode::Enter {
+                            self.current_view = View::Normal;
+                            return Ok(false);
+                        }
                     }
 
                     if let Some(app_event) = self.input_area.on_key(key) {
                         return self.handle_event(app_event).await;
                     } else {
-                        should_quit = EventHandler::handle_key_event(key, &mut self.input_area, &mut self.current_view);
+                        should_quit = EventHandler::handle_key_event(
+                            key,
+                            &mut self.input_area,
+                            &mut self.current_view,
+                        );
                     }
                 }
                 AppEvent::SendMessage(text) => {
-                    if text == "/clear" { self.chat_area.clear(); return Ok(false); }
-                    if text.is_empty() { return Ok(false); }
+                    if text == "/clear" {
+                        self.chat_area.clear();
+                        self.clear_active_session();
+                        return Ok(false);
+                    }
+                    if text.is_empty() {
+                        return Ok(false);
+                    }
 
-                    self.chat_area.push_message(ChatMessageType::User, text.clone());
-                    self.chat_area.clear_ai_buffer(); 
+                    self.chat_area
+                        .push_message(ChatMessageType::User, text.clone());
+
+                    // Update session title if this is the first message
+                    if let Some(ref mut manager) = self.session_manager {
+                        if let Some(ctx) = manager.get_active_context() {
+                            let has_user_messages = ctx
+                                .messages
+                                .iter()
+                                .any(|m| *m.role() == crate::domain::message::MessageRole::User);
+                            if !has_user_messages {
+                                let title = generate_session_title(&text);
+                                if let Err(e) = manager.update_session_title(title) {
+                                    eprintln!("Failed to update session title: {}", e);
+                                }
+                            }
+                        }
+                    }
+
+                    self.chat_area.clear_ai_buffer();
                     self.chat_area.enable_auto_scroll();
                     self.header.data.status = CallStatus::Active;
                     self.thinking_bar.is_active = true;
 
-                    let chat_service_clone = Arc::clone(&self.chat_service); 
+                    let chat_service_clone = Arc::clone(&self.chat_service);
                     let event_sender_clone = self.event_sender.clone();
                     let cancel_token = CancellationToken::new();
                     let task_token = cancel_token.clone();
@@ -403,7 +775,7 @@ impl Tui {
                         tokio::select! {
                             _ = task_token.cancelled() => {}
                             _ = async {
-                                let mut chat_service_guard = chat_service_clone.lock().await; 
+                                let mut chat_service_guard = chat_service_clone.lock().await;
                                 match chat_service_guard.send_message_stream(text).await {
                                     Ok(mut stream) => {
                                         let mut accumulated_response = String::new();
@@ -428,18 +800,31 @@ impl Tui {
                         }
                     });
                 }
-                AppEvent::LlmResponseChunk(chunk) => { 
+                AppEvent::LlmResponseChunk(chunk) => {
                     if chunk.starts_with("LOADED_MODELS:") {
                         let models_str = chunk.replace("LOADED_MODELS:", "");
-                        let models: Vec<String> = models_str.split(',').map(|s| s.to_string()).collect();
+                        let models: Vec<String> =
+                            models_str.split(',').map(|s| s.to_string()).collect();
                         self.input_area.available_models = models.clone();
                         self.model_picker.set_models(ModelProvider::Ollama, models);
-                        self.model_picker.set_models(ModelProvider::Gemini, vec!["gemini-1.5-pro".into(), "gemini-1.5-flash".into()]);
-                        self.model_picker.set_models(ModelProvider::OpenAI, vec!["gpt-4o".into(), "gpt-3.5-turbo".into()]);
-                    } else { self.chat_area.append_to_ai_buffer(&chunk); }
+                        self.model_picker.set_models(
+                            ModelProvider::Gemini,
+                            vec!["gemini-1.5-pro".into(), "gemini-1.5-flash".into()],
+                        );
+                        self.model_picker.set_models(
+                            ModelProvider::OpenAI,
+                            vec!["gpt-4o".into(), "gpt-3.5-turbo".into()],
+                        );
+                    } else {
+                        self.chat_area.append_to_ai_buffer(&chunk);
+                    }
                 }
-                AppEvent::LlmResponseEnd { input_tokens, output_tokens } => {
-                    self.chat_area.push_message(ChatMessageType::AI, self.chat_area.ai_buffer_content());
+                AppEvent::LlmResponseEnd {
+                    input_tokens,
+                    output_tokens,
+                } => {
+                    self.chat_area
+                        .push_message(ChatMessageType::AI, self.chat_area.ai_buffer_content());
                     self.chat_area.clear_ai_buffer();
                     self.status_bar.input_tokens += input_tokens;
                     self.status_bar.output_tokens += output_tokens;
@@ -447,21 +832,25 @@ impl Tui {
                     self.thinking_bar.is_active = false;
                     self.active_cancel_token = None;
                 }
-                AppEvent::Mouse(mouse) => {
-                    match mouse.kind {
-                        event::MouseEventKind::ScrollUp => self.chat_area.scroll_up(),
-                        event::MouseEventKind::ScrollDown => self.chat_area.scroll_down(),
-                        _ => {}
-                    }
+                AppEvent::Mouse(mouse) => match mouse.kind {
+                    event::MouseEventKind::ScrollUp => self.chat_area.scroll_up(),
+                    event::MouseEventKind::ScrollDown => self.chat_area.scroll_down(),
+                    _ => {}
+                },
+                AppEvent::Error(e) => {
+                    self.status_bar.hint = format!("Error: {}", e);
+                    self.header.data.status = CallStatus::Error(e);
+                    self.thinking_bar.is_active = false;
+                    self.active_cancel_token = None;
                 }
-                AppEvent::Error(e) => { self.status_bar.hint = format!("Error: {}", e); self.header.data.status = CallStatus::Error(e); self.thinking_bar.is_active = false; self.active_cancel_token = None; }
                 AppEvent::Tick => {
                     self.thinking_bar.tick();
                     self.status_bar.pwd = SystemInfo::get_pwd();
                     self.status_bar.git_branch = SystemInfo::get_git_branch().unwrap_or_default();
                     if self.header.data.status == CallStatus::Active {
                         self.header.data.spinner_frame = (self.header.data.spinner_frame + 1) % 10;
-                        self.chat_area.set_spinner_frame(self.header.data.spinner_frame);
+                        self.chat_area
+                            .set_spinner_frame(self.header.data.spinner_frame);
                     }
                 }
             }
@@ -469,6 +858,148 @@ impl Tui {
             self.update_status_bar();
             Ok(should_quit)
         })
+    }
+
+    fn open_sessions_popup(&mut self) {
+        if let Some(ref mut manager) = self.session_manager {
+            match manager.list_sessions() {
+                Ok(sessions) => {
+                    self.session_picker.set_sessions(sessions);
+                    self.current_view = View::WithPopup("sessions".to_string());
+                }
+                Err(e) => {
+                    self.chat_area.push_message(
+                        ChatMessageType::System,
+                        format!("Failed to load sessions: {}", e),
+                    );
+                    self.current_view = View::Normal;
+                }
+            }
+        } else {
+            self.chat_area.push_message(
+                ChatMessageType::System,
+                "Session storage not available".to_string(),
+            );
+        }
+    }
+
+    async fn switch_to_selected_session(&mut self) {
+        if let Some(session) = self.session_picker.get_selected() {
+            if let Some(ref mut manager) = self.session_manager {
+                match manager.load_session(&session.id) {
+                    Ok(loaded_session) => {
+                        self.status_bar.session_id = loaded_session.id.clone();
+                        self.chat_area.clear();
+                        self.chat_area.push_message(
+                            ChatMessageType::System,
+                            format!("Switched to session: {}", loaded_session.title),
+                        );
+
+                        if let Some(ctx) = manager.get_active_context() {
+                            for msg in &ctx.messages {
+                                let msg_type = match msg.role() {
+                                    crate::domain::message::MessageRole::User => {
+                                        ChatMessageType::User
+                                    }
+                                    crate::domain::message::MessageRole::Assistant => {
+                                        ChatMessageType::AI
+                                    }
+                                    crate::domain::message::MessageRole::System => {
+                                        ChatMessageType::System
+                                    }
+                                };
+                                self.chat_area
+                                    .push_message(msg_type, msg.content().to_string());
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.chat_area.push_message(
+                            ChatMessageType::System,
+                            format!("Failed to load session: {}", e),
+                        );
+                    }
+                }
+            }
+        }
+        self.current_view = View::Normal;
+    }
+
+    fn create_new_session(&mut self) {
+        if let Some(ref mut manager) = self.session_manager {
+            let session_id = uuid::Uuid::new_v4().to_string();
+            let title = format!("Session {}", chrono::Local::now().format("%m-%d %H:%M"));
+            let model = self.header.data.model.clone();
+
+            match manager.create_session(session_id.clone(), title.clone(), model) {
+                Ok(session) => {
+                    self.status_bar.session_id = session.id.clone();
+                    self.chat_area.clear();
+                    self.chat_area.push_message(
+                        ChatMessageType::System,
+                        format!("Created new session: {}", title),
+                    );
+                }
+                Err(e) => {
+                    self.chat_area.push_message(
+                        ChatMessageType::System,
+                        format!("Failed to create session: {}", e),
+                    );
+                }
+            }
+        } else {
+            self.chat_area.push_message(
+                ChatMessageType::System,
+                "Session storage not available".to_string(),
+            );
+        }
+    }
+
+    fn delete_selected_session(&mut self) {
+        if let Some(session) = self.session_picker.get_selected() {
+            if let Some(ref manager) = self.session_manager {
+                match manager.delete_session(&session.id) {
+                    Ok(()) => {
+                        self.chat_area.push_message(
+                            ChatMessageType::System,
+                            format!("Deleted session: {}", session.title),
+                        );
+                        if let Ok(sessions) = manager.list_sessions() {
+                            self.session_picker.set_sessions(sessions);
+                        }
+                    }
+                    Err(e) => {
+                        self.chat_area.push_message(
+                            ChatMessageType::System,
+                            format!("Failed to delete session: {}", e),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_checkpoint(&self) {
+        if let Some(ref manager) = self.session_manager {
+            if let Err(e) = manager.save_active_session() {
+                eprintln!("Failed to save session: {}", e);
+            }
+        }
+    }
+
+    fn clear_active_session(&mut self) {
+        if let Some(ref mut manager) = self.session_manager {
+            if let Err(e) = manager.clear_active_session() {
+                self.chat_area.push_message(
+                    ChatMessageType::System,
+                    format!("Failed to clear session: {}", e),
+                );
+            } else {
+                self.chat_area.clear();
+                self.chat_area
+                    .push_message(ChatMessageType::System, "Session cleared".to_string());
+            }
+        }
     }
 
     async fn apply_model_change(&mut self, provider: ModelProvider, model_name: String) {
@@ -484,15 +1015,31 @@ impl Tui {
                 let new_model = Model::new(model_name.clone(), provider.clone()).unwrap();
                 guard.set_model(new_model);
                 self.header.data.model = model_name.clone();
-                self.chat_area.push_message(ChatMessageType::System, format!("Engine Hot-Swapped to {} ({})", model_name, provider));
+                self.chat_area.push_message(
+                    ChatMessageType::System,
+                    format!("Engine Hot-Swapped to {} ({})", model_name, provider),
+                );
+
+                if let Some(ref mut manager) = self.session_manager {
+                    manager.set_session_model(model_name);
+                }
             }
         }
     }
 
     fn update_status_bar(&mut self) {
-        let (_mode_text, mut hint_text) = EventHandler::update_status_hints(&self.input_area, &self.current_view);
+        let (_mode_text, mut hint_text) =
+            EventHandler::update_status_hints(&self.input_area, &self.current_view);
         if self.current_view == View::WithPopup("model_picker".to_string()) {
-            hint_text = format!("{} | Enter: Select | Esc: Normal", self.input_area.shortcuts.open_model_picker);
+            hint_text = format!(
+                "{} | Enter: Select | Esc: Normal",
+                self.input_area.shortcuts.open_model_picker
+            );
+        } else if self.current_view == View::SessionList
+            || self.current_view == View::WithPopup("sessions".to_string())
+        {
+            hint_text =
+                "↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close".to_string();
         } else if let CallStatus::Error(_) = self.header.data.status {
             hint_text = "d: Debug Error | Esc: Clear".to_string();
         }
@@ -500,6 +1047,11 @@ impl Tui {
         self.status_bar.mode = self.input_area.mode();
     }
 
-    fn get_help_text() -> &'static str { "LazyLLM Help\n..." }
-    fn shutdown(self) -> io::Result<()> { self.terminal_manager.shutdown() }
+    fn get_help_text() -> &'static str {
+        "LazyLLM Help\n..."
+    }
+    fn shutdown(self) -> io::Result<()> {
+        self.save_checkpoint();
+        self.terminal_manager.shutdown()
+    }
 }

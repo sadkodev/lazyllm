@@ -1,3 +1,4 @@
+use crate::domain::model::ModelProvider;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -5,7 +6,6 @@ use ratatui::{
     widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
 };
 use std::collections::HashMap;
-use crate::domain::model::ModelProvider;
 
 pub struct ModelPicker {
     pub providers: HashMap<ModelProvider, Vec<String>>,
@@ -19,7 +19,11 @@ impl ModelPicker {
     pub fn new() -> Self {
         Self {
             providers: HashMap::new(),
-            provider_order: vec![ModelProvider::Ollama, ModelProvider::Gemini, ModelProvider::OpenAI],
+            provider_order: vec![
+                ModelProvider::Ollama,
+                ModelProvider::Gemini,
+                ModelProvider::OpenAI,
+            ],
             selected_provider_idx: 0,
             selected_model_idx: 0,
             is_selecting_model: false,
@@ -31,7 +35,9 @@ impl ModelPicker {
     }
 
     pub fn render(&mut self, f: &mut Frame, area: Rect) {
-        if area.height < 10 || area.width < 30 { return; } // SAFETY: Area too small
+        if area.height < 10 || area.width < 30 {
+            return;
+        } // SAFETY: Area too small
 
         let picker_area = self.centered_rect(60, 60, area);
         f.render_widget(Clear, picker_area);
@@ -45,16 +51,26 @@ impl ModelPicker {
             .split(picker_area);
 
         // 1. RENDER PROVIDERS
-        let provider_items: Vec<ListItem> = self.provider_order.iter().enumerate().map(|(i, p)| {
-            let style = if !self.is_selecting_model && i == self.selected_provider_idx {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD).bg(Color::Rgb(30, 30, 30))
-            } else if i == self.selected_provider_idx {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::Gray)
-            };
-            ListItem::new(format!(" > {}", p)).style(style)
-        }).collect();
+        let provider_items: Vec<ListItem> = self
+            .provider_order
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let style = if !self.is_selecting_model && i == self.selected_provider_idx {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                        .bg(Color::Rgb(30, 30, 30))
+                } else if i == self.selected_provider_idx {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::Gray)
+                };
+                ListItem::new(format!(" > {}", p)).style(style)
+            })
+            .collect();
 
         let provider_list = List::new(provider_items)
             .block(Block::default().borders(Borders::ALL).title(" Providers "))
@@ -63,28 +79,46 @@ impl ModelPicker {
 
         // 2. RENDER MODELS
         let current_provider = &self.provider_order[self.selected_provider_idx];
-        let models = self.providers.get(current_provider).cloned().unwrap_or_default();
-        
-        let model_items: Vec<ListItem> = models.iter().enumerate().map(|(i, m)| {
-            let style = if self.is_selecting_model && i == self.selected_model_idx {
-                Style::default().bg(Color::Rgb(40, 40, 80)).fg(Color::White).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::White)
-            };
-            ListItem::new(format!("  {}", m)).style(style)
-        }).collect();
+        let models = self
+            .providers
+            .get(current_provider)
+            .cloned()
+            .unwrap_or_default();
+
+        let model_items: Vec<ListItem> = models
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let style = if self.is_selecting_model && i == self.selected_model_idx {
+                    Style::default()
+                        .bg(Color::Rgb(40, 40, 80))
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                };
+                ListItem::new(format!("  {}", m)).style(style)
+            })
+            .collect();
 
         let model_title = format!(" Models: {} ", current_provider);
-        let model_list = List::new(model_items)
-            .block(Block::default().borders(Borders::ALL).title(model_title));
+        let model_list =
+            List::new(model_items).block(Block::default().borders(Borders::ALL).title(model_title));
         f.render_widget(model_list, chunks[1]);
 
         // 3. FOOTER HINT (SAFETY: Check if there is room below)
         if picker_area.y + picker_area.height < area.height {
-            let footer_hint = Paragraph::new(" Tab / hl: Switch Side | jk: Navigate | Enter: Select | Esc: Close ")
-                .style(Style::default().fg(Color::DarkGray))
-                .alignment(ratatui::layout::Alignment::Center);
-            let footer_area = Rect { x: picker_area.x, y: picker_area.y + picker_area.height, width: picker_area.width, height: 1 };
+            let footer_hint = Paragraph::new(
+                " Tab / hl: Switch Side | jk: Navigate | Enter: Select | Esc: Close ",
+            )
+            .style(Style::default().fg(Color::DarkGray))
+            .alignment(ratatui::layout::Alignment::Center);
+            let footer_area = Rect {
+                x: picker_area.x,
+                y: picker_area.y + picker_area.height,
+                width: picker_area.width,
+                height: 1,
+            };
             f.render_widget(footer_hint, footer_area);
         }
     }
@@ -95,8 +129,11 @@ impl ModelPicker {
     }
 
     pub fn prev_provider(&mut self) {
-        if self.selected_provider_idx == 0 { self.selected_provider_idx = self.provider_order.len() - 1; }
-        else { self.selected_provider_idx -= 1; }
+        if self.selected_provider_idx == 0 {
+            self.selected_provider_idx = self.provider_order.len() - 1;
+        } else {
+            self.selected_provider_idx -= 1;
+        }
         self.selected_model_idx = 0;
     }
 
@@ -113,8 +150,11 @@ impl ModelPicker {
         let current_provider = &self.provider_order[self.selected_provider_idx];
         if let Some(models) = self.providers.get(current_provider) {
             if !models.is_empty() {
-                if self.selected_model_idx == 0 { self.selected_model_idx = models.len() - 1; }
-                else { self.selected_model_idx -= 1; }
+                if self.selected_model_idx == 0 {
+                    self.selected_model_idx = models.len() - 1;
+                } else {
+                    self.selected_model_idx -= 1;
+                }
             }
         }
     }
@@ -122,7 +162,9 @@ impl ModelPicker {
     pub fn get_selected(&self) -> Option<(ModelProvider, String)> {
         let provider = self.provider_order[self.selected_provider_idx].clone();
         let models = self.providers.get(&provider)?;
-        if models.is_empty() { return None; }
+        if models.is_empty() {
+            return None;
+        }
         let model_name = models.get(self.selected_model_idx)?;
         Some((provider, model_name.clone()))
     }

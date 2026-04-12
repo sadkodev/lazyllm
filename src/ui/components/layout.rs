@@ -17,7 +17,7 @@ impl LayoutManager {
         header: &Header,
         status_bar: &StatusBar,
         thinking_bar: &mut ThinkingBar,
-        _chat_width: u16, 
+        _chat_width: u16,
     ) {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -58,21 +58,29 @@ impl LayoutManager {
         title: &str,
         content: &str,
     ) {
-        Self::render_main_ui(f, input_area, chat_area, header, status_bar, thinking_bar, f.area().width);
-        
-        let area = Self::centered_rect(80, 60, f.area()); 
+        Self::render_main_ui(
+            f,
+            input_area,
+            chat_area,
+            header,
+            status_bar,
+            thinking_bar,
+            f.area().width,
+        );
+
+        let area = Self::centered_rect(80, 60, f.area());
         f.render_widget(Clear, area);
-        
+
         let block = Block::default()
             .title(format!(" {} ", title))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::Yellow))
             .style(Style::default().bg(Color::Black));
-            
+
         let paragraph = Paragraph::new(content)
             .block(block)
             .wrap(ratatui::widgets::Wrap { trim: true });
-            
+
         f.render_widget(paragraph, area);
     }
 
@@ -85,7 +93,16 @@ impl LayoutManager {
         thinking_bar: &mut ThinkingBar,
         popup_content: &str,
     ) {
-        Self::render_secondary_view(f, input_area, chat_area, header, status_bar, thinking_bar, "Info", popup_content);
+        Self::render_secondary_view(
+            f,
+            input_area,
+            chat_area,
+            header,
+            status_bar,
+            thinking_bar,
+            "Info",
+            popup_content,
+        );
     }
 
     fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
