@@ -1,0 +1,31 @@
+default_provider = "ollama"
+
+[providers.ollama]
+provider_type = "ollama"
+base_url = "http://localhost:11434"
+default_model = "qwen3:4b"
+models = ["qwen3:4b", "cursor_p:latest"]
+timeout = 30
+
+[ui]
+theme = "piponight"
+vim_mode = true
+show_line_numbers = true
+max_history_display = 100
+
+[ui.linebar]
+show_mode = true
+show_pwd = true
+show_git = true
+show_tokens = true
+show_session_id = true
+
+[chat]
+max_tokens = 2048
+temperature = 0.7
+auto_save = true
+
+[shortcuts]
+open_model_picker = "Shift+Enter"
+send_message = "Enter"
+clear_chat = "Ctrl+l"

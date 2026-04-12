@@ -8,18 +8,30 @@ use lazyllm::infrastructure::llm_api::initialize_llm_components;
 use lazyllm::infrastructure::repository::in_memory::InMemoryChatRepository;
 use lazyllm::ui::tui::Tui;
 
+fn cleanup_terminal() {
+    let _ = crossterm::terminal::disable_raw_mode();
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
+}
+
+fn setup_panic_hook() {
+    std::panic::set_hook(Box::new(|panic_info| {
+        cleanup_terminal();
+        eprintln!("Application panicked: {}", panic_info);
+        std::process::exit(1);
+    }));
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Config repository now automatically points to ~/.config/lazyllm/config.toml
+    setup_panic_hook();
+
     let config_repository = FileConfigRepository::new();
 
-    // Load or create default global config
     let global_config = config_repository.load()?;
     global_config.validate()?;
 
     let (llm_provider, current_model) = initialize_llm_components(&global_config)?;
 
-    // Use the refactored in-memory repository
     let chat_repository = Box::new(InMemoryChatRepository::new());
 
     let mut chat_service_instance = ChatService::new(
@@ -28,7 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         current_model,
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     );
-    
+
     chat_service_instance.initialize().await?;
     let chat_service = Arc::new(tokio::sync::Mutex::new(chat_service_instance));
 

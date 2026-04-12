@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::process::{Command, Stdio};
 use std::io::Write;
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -23,12 +23,21 @@ pub fn wayland_copy(text: &str) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("Failed to spawn wl-copy: {}", e))?;
 
-    let mut stdin = child.stdin.take().ok_or("Failed to open stdin for wl-copy")?;
-    stdin.write_all(text.as_bytes()).map_err(|e| format!("Failed to write to wl-copy: {}", e))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or("Failed to open stdin for wl-copy")?;
+    stdin
+        .write_all(text.as_bytes())
+        .map_err(|e| format!("Failed to write to wl-copy: {}", e))?;
     drop(stdin);
 
     let status = child.wait().map_err(|e| format!("wl-copy failed: {}", e))?;
-    if status.success() { Ok(()) } else { Err("wl-copy exited with error".to_string()) }
+    if status.success() {
+        Ok(())
+    } else {
+        Err("wl-copy exited with error".to_string())
+    }
 }
 
 pub fn wayland_paste() -> Result<String, String> {
