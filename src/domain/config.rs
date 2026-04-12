@@ -11,6 +11,7 @@ pub struct GlobalConfig {
     pub ui: UiConfig,
     pub chat: ChatConfig,
     pub shortcuts: ShortcutConfig,
+    pub session: SessionConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -33,6 +34,39 @@ impl Default for ShortcutConfig {
             open_model_picker: "Shift+Enter".to_string(),
             send_message: "Enter".to_string(),
             clear_chat: "Ctrl+l".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum SessionStorageType {
+    #[serde(rename = "sqlite")]
+    Sqlite,
+    #[serde(rename = "postgres")]
+    Postgres,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionConfig {
+    pub storage_type: SessionStorageType,
+    pub sqlite_path: Option<String>,
+    pub postgres_url: Option<String>,
+    pub max_context_tokens: usize,
+    pub auto_compact_threshold: f32,
+    pub token_strategy: String,
+    pub auto_compact: bool,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            storage_type: SessionStorageType::Sqlite,
+            sqlite_path: None,
+            postgres_url: None,
+            max_context_tokens: 4096,
+            auto_compact_threshold: 0.8,
+            token_strategy: "truncate".to_string(),
+            auto_compact: true,
         }
     }
 }
@@ -92,9 +126,9 @@ impl Default for IconConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LinebarConfig {
-    pub left: Vec<String>,   // List of modules for the left side
-    pub center: Vec<String>, // List of modules for the center
-    pub right: Vec<String>,  // List of modules for the right side
+    pub left: Vec<String>,
+    pub center: Vec<String>,
+    pub right: Vec<String>,
 }
 
 impl Default for LinebarConfig {
@@ -163,6 +197,7 @@ impl Default for GlobalConfig {
                 auto_save: true,
             },
             shortcuts: ShortcutConfig::default(),
+            session: SessionConfig::default(),
         }
     }
 }
@@ -175,7 +210,9 @@ impl GlobalConfig {
         Ok(())
     }
     pub fn get_provider(&self, name: &str) -> Result<&ProviderConfig, ConfigError> {
-        self.providers.get(name).ok_or_else(|| ConfigError::ProviderNotFound(name.to_string()))
+        self.providers
+            .get(name)
+            .ok_or_else(|| ConfigError::ProviderNotFound(name.to_string()))
     }
     pub fn get_default_provider(&self) -> Result<&ProviderConfig, ConfigError> {
         self.get_provider(&self.default_provider)

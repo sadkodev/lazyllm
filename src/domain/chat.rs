@@ -26,7 +26,11 @@ impl Chat {
             id: id.into(),
             messages: Vec::new(),
             // TODO: Provide a default model here or ensure ChatService always sets it
-            model: Model::new("default".to_string(), crate::domain::model::ModelProvider::Ollama).unwrap(), 
+            model: Model::new(
+                "default".to_string(),
+                crate::domain::model::ModelProvider::Ollama,
+            )
+            .unwrap(),
         }
     }
 

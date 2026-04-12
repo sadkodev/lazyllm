@@ -19,7 +19,7 @@ pub enum RiskLevel {
 pub enum SecurityError {
     #[error("Security Violation: Path traversal attempted. Target '{0}' is outside of root '{1}'")]
     PathTraversal(String, String),
-    
+
     #[error("Security Violation: Command blocked due to {0:?} risk level")]
     CommandBlocked(RiskLevel),
 

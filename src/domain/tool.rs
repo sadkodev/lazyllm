@@ -1,7 +1,7 @@
+use crate::domain::security::RiskLevel;
 use async_trait::async_trait;
 use serde_json::Value;
 use std::fmt;
-use crate::domain::security::RiskLevel;
 
 /// Result of a tool execution.
 pub struct ToolResult {
@@ -11,10 +11,16 @@ pub struct ToolResult {
 
 impl ToolResult {
     pub fn success(output: impl Into<String>) -> Self {
-        Self { output: output.into(), is_error: false }
+        Self {
+            output: output.into(),
+            is_error: false,
+        }
     }
     pub fn error(message: impl Into<String>) -> Self {
-        Self { output: message.into(), is_error: true }
+        Self {
+            output: message.into(),
+            is_error: true,
+        }
     }
 }
 
@@ -23,16 +29,16 @@ impl ToolResult {
 pub trait Tool: Send + Sync {
     /// Unique identifier for the tool (e.g., "file_read").
     fn name(&self) -> &str;
-    
+
     /// Human-readable description for the LLM to understand when to use it.
     fn description(&self) -> &str;
-    
+
     /// The risk level associated with this tool.
     fn risk_level(&self) -> RiskLevel;
-    
+
     /// JSON Schema of the expected input.
     fn input_schema(&self) -> Value;
-    
+
     /// Executes the tool with the given JSON input.
     async fn execute(&self, input: Value, root_path: &std::path::Path) -> ToolResult;
 }

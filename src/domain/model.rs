@@ -1,5 +1,5 @@
-use thiserror::Error;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq)]
 pub enum ModelError {
@@ -46,15 +46,30 @@ impl Model {
             max_tokens: None,
         }
     }
-    
+
     pub fn new(name: impl Into<String>, provider: ModelProvider) -> Result<Self, ModelError> {
         let name: String = name.into();
-        if name.trim().is_empty() { return Err(ModelError::EmptyName); }
-        Ok(Self { name, provider, temperature: 0.7, max_tokens: None })
+        if name.trim().is_empty() {
+            return Err(ModelError::EmptyName);
+        }
+        Ok(Self {
+            name,
+            provider,
+            temperature: 0.7,
+            max_tokens: None,
+        })
     }
 
-    pub fn name(&self) -> &str { &self.name }
-    pub fn provider(&self) -> &ModelProvider { &self.provider }
-    pub fn temperature(&self) -> f32 { self.temperature }
-    pub fn max_tokens(&self) -> Option<u32> { self.max_tokens }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn provider(&self) -> &ModelProvider {
+        &self.provider
+    }
+    pub fn temperature(&self) -> f32 {
+        self.temperature
+    }
+    pub fn max_tokens(&self) -> Option<u32> {
+        self.max_tokens
+    }
 }

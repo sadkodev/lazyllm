@@ -44,15 +44,17 @@ impl Theme {
     pub fn to_ratatui_color(rgb: [u8; 3]) -> ratatui::style::Color {
         ratatui::style::Color::Rgb(rgb[0], rgb[1], rgb[2])
     }
-    
+
     pub fn get_inactive(&self) -> ratatui::style::Color {
-        self.colors.inactive
+        self.colors
+            .inactive
             .map(Self::to_ratatui_color)
             .unwrap_or(ratatui::style::Color::DarkGray)
     }
 
     pub fn get_highlight(&self) -> ratatui::style::Color {
-        self.colors.highlight
+        self.colors
+            .highlight
             .map(Self::to_ratatui_color)
             .unwrap_or(Self::to_ratatui_color(self.colors.accent_primary))
     }
