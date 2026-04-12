@@ -1,6 +1,6 @@
-use std::sync::Mutex;
-use once_cell::sync::Lazy;
 use chrono::Local;
+use once_cell::sync::Lazy;
+use std::sync::Mutex;
 
 pub static DEBUG_LOGS: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
@@ -9,7 +9,9 @@ pub fn log_debug(msg: impl Into<String>) {
     let formatted = format!("[{}] {}", timestamp, msg.into());
     if let Ok(mut logs) = DEBUG_LOGS.lock() {
         logs.push(formatted);
-        if logs.len() > 200 { logs.remove(0); } // Keep last 200 logs
+        if logs.len() > 200 {
+            logs.remove(0);
+        } // Keep last 200 logs
     }
 }
 
