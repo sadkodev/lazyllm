@@ -30,7 +30,9 @@ impl Guardian {
             return RiskLevel::High;
         }
 
-        if (cmd.contains("curl") || cmd.contains("wget")) && (cmd.contains("| bash") || cmd.contains("| sh")) {
+        if (cmd.contains("curl") || cmd.contains("wget"))
+            && (cmd.contains("| bash") || cmd.contains("| sh"))
+        {
             return RiskLevel::High;
         }
 
@@ -48,7 +50,16 @@ impl Guardian {
         }
 
         // --- Safe: Read-only ---
-        let safe_prefixes = ["ls ", "cat ", "grep ", "pwd", "echo ", "find ", "git status", "git log"];
+        let safe_prefixes = [
+            "ls ",
+            "cat ",
+            "grep ",
+            "pwd",
+            "echo ",
+            "find ",
+            "git status",
+            "git log",
+        ];
         for prefix in &safe_prefixes {
             if cmd.starts_with(prefix) {
                 return RiskLevel::Safe;
@@ -73,7 +84,10 @@ mod tests {
     fn test_risk_levels() {
         assert_eq!(Guardian::classify_command("ls -la"), RiskLevel::Safe);
         assert_eq!(Guardian::classify_command("rm -rf /"), RiskLevel::Critical);
-        assert_eq!(Guardian::classify_command("sudo apt update"), RiskLevel::High);
+        assert_eq!(
+            Guardian::classify_command("sudo apt update"),
+            RiskLevel::High
+        );
         assert_eq!(Guardian::classify_command("cargo build"), RiskLevel::Low);
     }
 }

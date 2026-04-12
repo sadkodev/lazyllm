@@ -121,14 +121,12 @@ impl LlmProvider for GeminiProvider {
                     let results: Result<Vec<String>, LlmError> = text
                         .lines()
                         .filter(|line| !line.trim().is_empty())
-                        .filter_map(|line| {
-                            match line.strip_prefix("data: ") {
-                                Some("[DONE]") => None, 
-                                Some(json_content) if !json_content.trim().is_empty() => {
-                                    Some(json_content)
-                                }
-                                _ => None, 
+                        .filter_map(|line| match line.strip_prefix("data: ") {
+                            Some("[DONE]") => None,
+                            Some(json_content) if !json_content.trim().is_empty() => {
+                                Some(json_content)
                             }
+                            _ => None,
                         })
                         .map(|json_str| {
                             serde_json::from_str::<GeminiStreamResponse>(json_str)

@@ -1,8 +1,8 @@
-use std::collections::HashMap;
-use async_trait::async_trait;
-use tokio::sync::Mutex;
 use crate::application::ChatRepository;
 use crate::domain::chat::Chat;
+use async_trait::async_trait;
+use std::collections::HashMap;
+use tokio::sync::Mutex;
 
 /// A simple in-memory chat repository for testing and fast prototyping.
 pub struct InMemoryChatRepository {

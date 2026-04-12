@@ -1,4 +1,3 @@
-use std::pin::Pin;
 use crate::application::log_debug;
 use crate::{
     application::ports::llm_provider::LlmProvider,
@@ -8,6 +7,7 @@ use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::pin::Pin;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct OllamaTool {
@@ -76,7 +76,10 @@ impl LlmProvider for OllamaProvider {
         request: &LlmRequest,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<String, LlmError>> + Send>>, LlmError> {
         let url = format!("{}/api/chat", self.base_url);
-        log_debug(format!("Ollama Request -> URL: {}, Model: {}", url, self.model));
+        log_debug(format!(
+            "Ollama Request -> URL: {}, Model: {}",
+            url, self.model
+        ));
 
         let ollama_req = OllamaChatRequest {
             model: self.model.clone(),
@@ -108,7 +111,10 @@ impl LlmProvider for OllamaProvider {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            log_debug(format!("Ollama API Error -> Status: {}, Body: {}", status, body));
+            log_debug(format!(
+                "Ollama API Error -> Status: {}, Body: {}",
+                status, body
+            ));
             return Err(LlmError::Provider(format!(
                 "Ollama returned status {}: {}",
                 status, body
@@ -149,16 +155,24 @@ impl LlmProvider for OllamaProvider {
 
     async fn list_models(&self) -> Result<Vec<String>, LlmError> {
         let url = format!("{}/api/tags", self.base_url);
-        let resp = self.client.get(&url)
+        let resp = self
+            .client
+            .get(&url)
             .send()
             .await
             .map_err(|e| LlmError::Transport(e.to_string()))?;
 
         if !resp.status().is_success() {
-            return Err(LlmError::Provider(format!("Ollama tags failed: {}", resp.status())));
+            return Err(LlmError::Provider(format!(
+                "Ollama tags failed: {}",
+                resp.status()
+            )));
         }
 
-        let tags: OllamaTagsResponse = resp.json().await.map_err(|e| LlmError::Parse(e.to_string()))?;
+        let tags: OllamaTagsResponse = resp
+            .json()
+            .await
+            .map_err(|e| LlmError::Parse(e.to_string()))?;
         Ok(tags.models.into_iter().map(|m| m.name).collect())
     }
 }

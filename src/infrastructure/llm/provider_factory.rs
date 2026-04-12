@@ -53,10 +53,9 @@ impl LlmProviderFactory for DefaultLlmProviderFactory {
                 config.timeout,
             ))),
             "gemini" => {
-                let api_key = config
-                    .api_key
-                    .as_ref()
-                    .ok_or_else(|| ConfigError::Validation("Gemini API key is required".to_string()))?;
+                let api_key = config.api_key.as_ref().ok_or_else(|| {
+                    ConfigError::Validation("Gemini API key is required".to_string())
+                })?;
                 Ok(Box::new(GeminiProvider::new(
                     api_key.clone(),
                     config.default_model.clone(),
