@@ -88,7 +88,7 @@ impl LlmProvider for OllamaProvider {
                 content: request.prompt.clone(),
             }],
             tools: None,
-            think: true,
+            think: false,
             options: Some(OllamaOptions {
                 temperature: Some(request.temperature),
                 num_predict: Some(request.max_tokens),

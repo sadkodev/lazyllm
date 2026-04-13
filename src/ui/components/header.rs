@@ -37,7 +37,7 @@ pub struct Header {
 
 impl Header {
     pub fn render(&self, f: &mut Frame, area: Rect) {
-        let accent = Theme::to_ratatui_color(self.theme.colors.accent_secondary);
+        let accent = Theme::to_ratatui_color(self.theme.colors.foreground);
 
         let main_chunks = Layout::default()
             .direction(Direction::Horizontal)
@@ -50,13 +50,10 @@ impl Header {
 
         // 1. APP IDENTITY
         let app_title = vec![
-            Line::from(vec![
-                Span::styled(format!(" {} ", ICON_AGENT), Style::default().fg(accent)),
-                Span::styled(
-                    &self.data.name,
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
-            ]),
+            Line::from(vec![Span::styled(
+                format!(" {} ", BANNER_1),
+                Style::default().fg(accent),
+            )]),
             Line::from(vec![Span::styled(
                 format!("  v{}", self.data.version),
                 Style::default()

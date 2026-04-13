@@ -1,6 +1,6 @@
 pub const ICON_THINKING: &str = "󱥸 ";
 pub const ICON_READY: &str = " ";
-pub const ICON_USER: &str = " ";
+pub const ICON_USER: &str = " ";
 pub const ICON_AI: &str = "󰽘 ";
 pub const ICON_SYSTEM: &str = " ";
 pub const ICON_LAZYLLM: &str = "󱚝 ";
@@ -29,9 +29,4 @@ pub const BOX_VERTICAL: &str = "│";
 // Spinner Frames
 pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-// Banner
-// pub const BANNER_LOGO_1: &str = "░█░░░█▀█░▀▀█░█░█░█░░░█░░░█▄█";
-// pub const BANNER_LOGO_2: &str = "░█░░░█▀█░▀▀█░█░█░█░░░█░░░█▄█"
-// ░█░░░█▀█░▀▀█░█░█░█░░░█░░░█▄█
-// ░█░░░█▀█░▄▀░░░█░░█░░░█░░░█░█
-// ░▀▀▀░▀░▀░▀▀▀░░▀░░▀▀▀░▀▀▀░▀░▀";
+pub const BANNER_1: &str = "LAZYLLM";
