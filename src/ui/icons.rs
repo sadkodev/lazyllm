@@ -1,11 +1,16 @@
 pub const ICON_THINKING: &str = "󱥸 ";
 pub const ICON_READY: &str = " ";
 pub const ICON_USER: &str = " ";
-pub const ICON_AI: &str = "󰚩 ";
+pub const ICON_AI: &str = "󰽘 ";
 pub const ICON_SYSTEM: &str = " ";
 pub const ICON_LAZYLLM: &str = "󱚝 ";
-pub const ICON_VISUAL: &str = " "; // Icono de ojo para modo visual
-pub const ICON_CURSOR: &str = " "; // Puntero elegante para el historial
+pub const ICON_CURSOR: &str = " ";
+
+pub const ICON_MODULE_GIT: &str = "";
+
+pub const ICON_PROMPT: &str = "";
+pub const ICON_COMMAND: &str = "";
+pub const ICON_VISUAL: &str = " ";
 
 // Widget Icons
 pub const ICON_AGENT: &str = "󰚩 ";

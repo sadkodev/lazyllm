@@ -231,7 +231,7 @@ impl Tui {
 
     fn render(&mut self) -> io::Result<()> {
         let current_view = self.current_view.clone();
-        let input_area = &self.input_area;
+        let input_area = &mut self.input_area;
         let chat_area = &mut self.chat_area;
         let header = &self.header;
         let status_bar = &self.status_bar;
@@ -606,7 +606,7 @@ impl Tui {
                                 return Ok(false);
                             }
                             event::KeyCode::Char('j') | event::KeyCode::Down => {
-                                self.chat_area.move_cursor_down(1000);
+                                self.chat_area.move_cursor_down(self.chat_area.total_items);
                                 return Ok(false);
                             }
                             event::KeyCode::Char('v') => {
@@ -645,7 +645,19 @@ impl Tui {
                                 return Ok(false);
                             }
                             event::KeyCode::Char('G') => {
-                                self.chat_area.enable_auto_scroll();
+                                self.chat_area.scroll_to_bottom();
+                                return Ok(false);
+                            }
+                            event::KeyCode::Char('g') => {
+                                self.chat_area.scroll_to_top();
+                                return Ok(false);
+                            }
+                            event::KeyCode::PageUp => {
+                                self.chat_area.half_page_up();
+                                return Ok(false);
+                            }
+                            event::KeyCode::PageDown => {
+                                self.chat_area.half_page_down();
                                 return Ok(false);
                             }
                             event::KeyCode::Char('q') => {
@@ -736,6 +748,14 @@ impl Tui {
                         self.chat_area.clear();
                         self.clear_active_session();
                         return Ok(false);
+                    }
+                    // :N goto line — jump to line N in visual mode
+                    if let Some(num_str) = text.strip_prefix(':') {
+                        if let Ok(line) = num_str.trim().parse::<usize>() {
+                            self.chat_area.goto_line(line);
+                            self.input_area.set_mode(Mode::Visual);
+                            return Ok(false);
+                        }
                     }
                     if text.is_empty() {
                         return Ok(false);
@@ -833,8 +853,8 @@ impl Tui {
                     self.active_cancel_token = None;
                 }
                 AppEvent::Mouse(mouse) => match mouse.kind {
-                    event::MouseEventKind::ScrollUp => self.chat_area.scroll_up(),
-                    event::MouseEventKind::ScrollDown => self.chat_area.scroll_down(),
+                    event::MouseEventKind::ScrollUp => self.chat_area.scroll_up_lines(3),
+                    event::MouseEventKind::ScrollDown => self.chat_area.scroll_down_lines(3),
                     _ => {}
                 },
                 AppEvent::Error(e) => {

@@ -29,3 +29,16 @@ auto_save = true
 open_model_picker = "Shift+Enter"
 send_message = "Enter"
 clear_chat = "Ctrl+l"
+
+[ui.icons]
+user = "  "
+ai = " 󰚩 "
+system = "  "
+thinking = " 󱥸 "
+ready = "  "
+visual = "  "
+cursor = " "
+agent = " 󰚩 "
+skill = " 󱠩 "
+mcp = " 󱓞 "
+model = "  󰧑 "

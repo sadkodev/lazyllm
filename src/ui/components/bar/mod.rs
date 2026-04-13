@@ -1,3 +1,10 @@
+pub mod git;
+pub mod mode;
+pub mod pwd;
+pub mod runtime;
+pub mod session;
+pub mod tokens;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -9,6 +16,12 @@ use ratatui::{
 use super::Mode;
 use crate::domain::config::{IconConfig, LinebarConfig};
 use crate::domain::theme::Theme;
+
+pub trait BarModule {
+    fn icon(&self) -> &str;
+    fn content(&self) -> String;
+    fn color(&self) -> Color;
+}
 
 pub struct StatusBar {
     pub mode: Mode,
@@ -31,9 +44,9 @@ impl StatusBar {
         let main_chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Percentage(45), // Left
-                Constraint::Percentage(10), // Center
-                Constraint::Percentage(45), // Right
+                Constraint::Percentage(45),
+                Constraint::Percentage(10),
+                Constraint::Percentage(45),
             ])
             .split(area);
 
@@ -52,9 +65,10 @@ impl StatusBar {
             let current = &modules[i];
             let next = modules.get(i + 1);
 
-            if let Some((icon, content, color)) = self.get_module_data(current) {
+            if let Some(module) = self.create_module(current) {
+                let module_color = module.color();
                 let current_bg = if current == "mode" {
-                    color
+                    module_color
                 } else {
                     inactive_bg
                 };
@@ -64,15 +78,14 @@ impl StatusBar {
                     Theme::to_ratatui_color(self.theme.colors.foreground)
                 };
 
-                // 1. Curva inicial (Solo si es el primer elemento del grupo)
                 if i == 0 {
                     spans.push(Span::styled(
-                        "",
+                        "\u{e0b6}",
                         Style::default().fg(current_bg).bg(theme_bg),
                     ));
                 }
 
-                // 2. Icono y Contenido
+                let icon = module.icon();
                 if !icon.is_empty() {
                     spans.push(Span::styled(
                         format!(" {} ", icon),
@@ -80,29 +93,24 @@ impl StatusBar {
                     ));
                 }
                 spans.push(Span::styled(
-                    format!("{} ", content),
+                    format!("{} ", module.content()),
                     Style::default().fg(current_fg).bg(current_bg),
                 ));
 
-                // 3. Separador inteligente 
                 if let Some(next_mod) = next {
-                    // Si hay un siguiente módulo, la curva derecha usa el color del SIGUIENTE como fondo
-                    let (_, _, next_color) =
-                        self.get_module_data(next_mod)
-                            .unwrap_or(("", "".into(), theme_bg));
+                    let next_module = self.create_module(next_mod);
                     let next_bg = if next_mod == "mode" {
-                        next_color
+                        next_module.as_ref().map_or(theme_bg, |m| m.color())
                     } else {
                         inactive_bg
                     };
                     spans.push(Span::styled(
-                        "",
+                        "\u{e0b4}",
                         Style::default().fg(current_bg).bg(next_bg),
                     ));
                 } else {
-                    // Si es el último, cierra contra el fondo de la barra
                     spans.push(Span::styled(
-                        "",
+                        "\u{e0b4}",
                         Style::default().fg(current_bg).bg(theme_bg),
                     ));
                 }
@@ -127,43 +135,14 @@ impl StatusBar {
         );
     }
 
-    fn get_module_data(&self, name: &str) -> Option<(&str, String, Color)> {
-        let accent = Theme::to_ratatui_color(self.theme.colors.accent_primary);
-        let accent_sec = Theme::to_ratatui_color(self.theme.colors.accent_secondary);
-
+    fn create_module(&self, name: &str) -> Option<Box<dyn BarModule>> {
         match name {
-            "mode" => {
-                let color = match self.mode {
-                    Mode::Normal => accent,
-                    Mode::Insert => Theme::to_ratatui_color(self.theme.colors.success),
-                    Mode::Visual => Theme::to_ratatui_color(self.theme.colors.warning),
-                    Mode::Command => Theme::to_ratatui_color(self.theme.colors.error),
-                };
-                let s = match self.mode {
-                    Mode::Normal => "NOR",
-                    Mode::Insert => "INS",
-                    Mode::Visual => "VIS",
-                    Mode::Command => "CMD",
-                };
-                Some(("", s.to_string(), color))
-            }
-            "pwd" => Some((self.icons.ready.as_str(), self.pwd.clone(), accent_sec)),
-            "git" => Some((
-                self.icons.cursor.as_str(),
-                self.git_branch.clone(),
-                self.theme.get_highlight(),
-            )),
-            "tokens" => Some((
-                "",
-                format!("IT:{} OT:{}", self.input_tokens, self.output_tokens),
-                accent_sec,
-            )),
-            "session" => Some((
-                "",
-                format!("ID:{}", &self.session_id[..6]),
-                self.theme.get_inactive(),
-            )),
-            "runtime" => Some((" ", "rust 1.85".to_string(), Color::Rgb(255, 100, 50))),
+            "mode" => Some(Box::new(mode::ModeModule::new(self.mode, self.theme.clone()))),
+            "pwd" => Some(Box::new(pwd::PwdModule::new(self.pwd.clone(), self.icons.clone(), self.theme.clone()))),
+            "git" => Some(Box::new(git::GitModule::new(self.git_branch.clone(), self.icons.clone(), self.theme.clone()))),
+            "tokens" => Some(Box::new(tokens::TokensModule::new(self.input_tokens, self.output_tokens, self.theme.clone()))),
+            "session" => Some(Box::new(session::SessionModule::new(self.session_id.clone(), self.theme.clone()))),
+            "runtime" => Some(Box::new(runtime::RuntimeModule::new())),
             _ => None,
         }
     }

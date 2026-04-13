@@ -7,6 +7,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
 };
 use std::path::PathBuf;
+use unicode_width::UnicodeWidthStr;
 
 use super::Mode;
 use crate::domain::config::ShortcutConfig;
@@ -158,6 +159,8 @@ pub struct InputArea {
     pub search_buffer: Option<String>,
     pub large_paste: Option<String>,
     current_file_query: String,
+    scroll_offset: usize,
+    available_width: u16,
 }
 
 impl InputArea {
@@ -180,15 +183,134 @@ impl InputArea {
             search_buffer: None,
             large_paste: None,
             current_file_query: String::new(),
+            scroll_offset: 0,
+            available_width: 80,
         }
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect) {
+    fn prefix_str(&self) -> String {
+        match self.mode {
+            Mode::Insert => format!(" {} ", self.icons.prompt),
+            Mode::Command => format!(" {} ", self.icons.command),
+            Mode::Visual => format!(" {} ", self.icons.visual),
+            _ => "  ".to_string(),
+        }
+    }
+
+    fn wrap_spans_into_lines(
+        spans: &[Span<'_>],
+        max_width: u16,
+    ) -> Vec<(Vec<Span<'static>>, bool)> {
+        if max_width == 0 {
+            return vec![(spans.iter().cloned().map(|s| s.to_string()).map(Span::from).collect(), false)];
+        }
+
+        let mut lines: Vec<(Vec<Span<'static>>, bool)> = Vec::new();
+        let mut current_line: Vec<Span<'static>> = Vec::new();
+        let mut current_width: u16 = 0;
+
+        for span in spans {
+            let text = span.content.as_ref();
+            let span_width = text.width() as u16;
+            let span_style = span.style;
+
+            if current_width + span_width <= max_width {
+                current_line.push(Span::styled(text.to_string(), span_style));
+                current_width += span_width;
+            } else if current_width == 0 {
+                if span_width <= max_width {
+                    current_line.push(Span::styled(text.to_string(), span_style));
+                    current_width = span_width;
+                } else {
+                    let mut chars_acc = String::new();
+                    let mut w_acc: u16 = 0;
+                    for ch in text.chars() {
+                        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
+                        if w_acc + cw > max_width && w_acc > 0 {
+                            lines.push((vec![Span::styled(chars_acc.clone(), span_style)], false));
+                            chars_acc.clear();
+                            w_acc = 0;
+                        }
+                        chars_acc.push(ch);
+                        w_acc += cw;
+                    }
+                    if !chars_acc.is_empty() {
+                        current_line.push(Span::styled(chars_acc, span_style));
+                        current_width = w_acc;
+                    }
+                }
+            } else {
+                lines.push((current_line.clone(), false));
+                current_line.clear();
+                current_width = 0;
+
+                if span_width <= max_width {
+                    current_line.push(Span::styled(text.to_string(), span_style));
+                    current_width = span_width;
+                } else {
+                    let mut chars_acc = String::new();
+                    let mut w_acc: u16 = 0;
+                    for ch in text.chars() {
+                        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
+                        if w_acc + cw > max_width && w_acc > 0 {
+                            lines.push((vec![Span::styled(chars_acc.clone(), span_style)], false));
+                            chars_acc.clear();
+                            w_acc = 0;
+                        }
+                        chars_acc.push(ch);
+                        w_acc += cw;
+                    }
+                    if !chars_acc.is_empty() {
+                        current_line.push(Span::styled(chars_acc, span_style));
+                        current_width = w_acc;
+                    }
+                }
+            }
+        }
+
+        if !current_line.is_empty() {
+            lines.push((current_line, true));
+        }
+
+        lines
+    }
+
+    fn compute_cursor_visual_pos(
+        &self,
+        prefix_width: u16,
+        available_width: u16,
+    ) -> (u16, u16) {
+        let text = self.buffer.as_str();
+        let cursor_char = self.buffer.cursor;
+
+        let prefix_w = prefix_width as usize;
+        let avail_w = available_width as usize;
+
+        let mut line = 0u16;
+        let mut col = prefix_w;
+
+        for (i, ch) in text.chars().enumerate() {
+            if i == cursor_char {
+                break;
+            }
+            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+            if col + cw > prefix_w + avail_w {
+                line += 1;
+                col = prefix_w + cw;
+            } else {
+                col += cw;
+            }
+        }
+
+        (line, col as u16)
+    }
+
+    pub fn render(&mut self, f: &mut Frame, area: Rect) {
         if area.height < 2 {
             return;
         }
 
-        let input_bg = Color::Rgb(15, 20, 25); // #0f1419
+        let input_bg = Color::Rgb(15, 20, 25);
         let theme_fg = Theme::to_ratatui_color(self.theme.colors.foreground);
         let accent_color = Theme::to_ratatui_color(self.theme.colors.accent_primary);
 
@@ -204,13 +326,10 @@ impl InputArea {
             .border_style(Style::default().fg(border_color))
             .style(Style::default().bg(input_bg));
 
+        let prefix = self.prefix_str();
+        let prefix_width = prefix.width() as u16;
+
         let mut spans = Vec::new();
-        let prefix = match self.mode {
-            Mode::Insert => "  > ".to_string(),
-            Mode::Command => "  : ".to_string(),
-            Mode::Visual => format!(" {} ", self.icons.visual),
-            _ => "    ".to_string(),
-        };
         spans.push(Span::styled(
             prefix,
             Style::default()
@@ -286,16 +405,34 @@ impl InputArea {
             }
         }
 
-        let paragraph = Paragraph::new(vec![Line::from(""), Line::from(spans)]).block(block);
+        let available_width = area.width.saturating_sub(2);
+        self.available_width = available_width;
+        let wrapped = Self::wrap_spans_into_lines(&spans, available_width);
+
+        let max_visible_lines = area.height as usize;
+        let total_lines = wrapped.len();
+        let scroll = self.scroll_offset.min(total_lines.saturating_sub(max_visible_lines));
+        let visible_wrapped: Vec<(Vec<Span<'static>>, bool)> = wrapped
+            .into_iter()
+            .skip(scroll)
+            .take(max_visible_lines)
+            .collect();
+
+        let mut lines: Vec<Line<'_>> = vec![Line::from("")];
+        for (line_spans, _is_last) in visible_wrapped {
+            lines.push(Line::from(line_spans));
+        }
+
+        let paragraph = Paragraph::new(lines).block(block);
         f.render_widget(paragraph, area);
         if !self.suggestions.is_empty() {
             self.render_suggestions(f, area);
         }
 
         if self.search_buffer.is_none() {
-            self.render_cursor(f, area);
+            self.render_cursor(f, area, prefix_width, available_width);
         } else {
-            let cursor_x = area.x + self.search_buffer.as_ref().map_or(0, |s| s.len()) as u16 + 6;
+            let cursor_x = area.x + self.search_buffer.as_ref().map_or(0, |s| s.len()) as u16 + prefix_width;
             if cursor_x < f.area().width {
                 f.set_cursor_position((cursor_x, area.y + 1));
             }
@@ -453,7 +590,7 @@ impl InputArea {
         f.render_widget(list, popup_area);
     }
 
-    fn render_cursor(&self, f: &mut Frame, area: Rect) {
+    fn render_cursor(&self, f: &mut Frame, area: Rect, prefix_width: u16, available_width: u16) {
         if !matches!(
             self.mode,
             Mode::Insert | Mode::Command | Mode::Normal | Mode::Visual
@@ -461,18 +598,20 @@ impl InputArea {
             return;
         }
 
-        // Calculamos el offset extra si hay un paste grande
         let paste_offset = if let Some(ref lp) = self.large_paste {
             let lines = lp.lines().count();
-            // "[PASTE: X lines] " -> longitud de los caracteres + 1
-            format!("[PASTE: {} lines] ", lines).len() as u16
+            format!("[PASTE: {} lines] ", lines).width() as u16
         } else {
             0
         };
 
-        let cursor_x = area.x + self.buffer.cursor as u16 + 4 + paste_offset;
-        let cursor_y = area.y + 1;
-        if cursor_x < f.area().width && cursor_y < f.area().height {
+        let (cursor_line, cursor_col) =
+            self.compute_cursor_visual_pos(prefix_width + paste_offset, available_width);
+
+        let cursor_x = area.x + cursor_col;
+        let cursor_y = area.y + 1 + cursor_line;
+
+        if cursor_x < f.area().width && cursor_y < area.y + area.height {
             f.set_cursor_position((cursor_x, cursor_y));
         }
     }
@@ -543,19 +682,23 @@ impl InputArea {
             KeyCode::Char(c) => {
                 self.buffer.insert(c);
                 self.update_suggestions();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Backspace => {
                 self.buffer.delete();
                 self.update_suggestions();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Left => {
                 self.buffer.move_left();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Right => {
                 self.buffer.move_right();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Esc => {
@@ -582,6 +725,7 @@ impl InputArea {
                     Some(AppEvent::SendMessage(full_text))
                 } else {
                     self.buffer.insert('\n');
+                    self.scroll_to_cursor();
                     None
                 }
             }
@@ -606,30 +750,37 @@ impl InputArea {
             }
             KeyCode::Char('h') | KeyCode::Left => {
                 self.buffer.move_left();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('l') | KeyCode::Right => {
                 self.buffer.move_right();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('w') => {
                 self.buffer.move_word_forward();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('b') => {
                 self.buffer.move_word_backward();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('$') => {
                 self.buffer.move_to_end();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('0') => {
                 self.buffer.move_to_start();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('p') => {
                 self.paste_from_clipboard();
+                self.scroll_to_cursor();
                 None
             }
             _ => None,
@@ -640,26 +791,32 @@ impl InputArea {
         match key.code {
             KeyCode::Char('h') | KeyCode::Left => {
                 self.buffer.move_left();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('l') | KeyCode::Right => {
                 self.buffer.move_right();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('w') => {
                 self.buffer.move_word_forward();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('b') => {
                 self.buffer.move_word_backward();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('$') => {
                 self.buffer.move_to_end();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('0') => {
                 self.buffer.move_to_start();
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('y') => {
@@ -672,6 +829,7 @@ impl InputArea {
             KeyCode::Char('d') | KeyCode::Char('x') => {
                 self.buffer.delete_selection();
                 self.set_mode(Mode::Normal);
+                self.scroll_to_cursor();
                 None
             }
             KeyCode::Char(':') => {
@@ -694,8 +852,25 @@ impl InputArea {
         }
     }
 
+    fn scroll_to_cursor(&mut self) {
+        let prefix = self.prefix_str();
+        let prefix_width = prefix.width() as u16;
+        let available_width = self.available_width;
+        if available_width == 0 {
+            return;
+        }
+        let (cursor_line, _) =
+            self.compute_cursor_visual_pos(prefix_width, available_width);
+        let max_visible = 3usize;
+        if (cursor_line as usize) > self.scroll_offset + max_visible {
+            self.scroll_offset = cursor_line as usize - max_visible;
+        }
+        if (cursor_line as usize) < self.scroll_offset {
+            self.scroll_offset = cursor_line as usize;
+        }
+    }
+
     pub fn handle_paste(&mut self, text: String) {
-        // Sanitización estricta para evitar panics por caracteres de control
         let sanitized: String = text
             .chars()
             .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
@@ -705,12 +880,12 @@ impl InputArea {
         if lines_count > 3 {
             self.large_paste = Some(sanitized);
         } else {
-            // Para pastes pequeños, convertimos saltos de línea en espacios
             let flat_text = sanitized.replace(['\n', '\r'], " ");
             for c in flat_text.chars() {
                 self.buffer.insert(c);
             }
         }
+        self.scroll_to_cursor();
     }
 
     fn paste_from_clipboard(&mut self) {
@@ -729,6 +904,7 @@ impl InputArea {
             }
         }
         self.buffer.clear();
+        self.scroll_offset = 0;
         final_text
     }
 

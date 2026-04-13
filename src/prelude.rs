@@ -5,7 +5,6 @@ pub use crate::error::{LazyError, Result};
 pub use crate::ui::components::{ChatArea, InputArea, Mode, View};
 pub use crate::ui::event::AppEvent;
 
-// Comúnmente usados de std y crates externos
 pub use std::fmt::Display;
 pub use std::str::FromStr;
 pub use std::sync::Arc;

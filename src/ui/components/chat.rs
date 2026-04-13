@@ -28,14 +28,23 @@ pub struct ChatArea {
     spinner_frame: usize,
     pub theme: Theme,
     pub icons: IconConfig,
-    // --- CAMPOS DE NAVEGACIÓN ---
+    scroll_offset: usize,
+    visible_height: usize,
+    pub total_items: usize,
     pub search_query: Option<String>,
     pub cursor_y: Option<usize>,
     pub selection_start: Option<usize>,
-    display_lines: Vec<String>, // Cache para copiar texto real
-    match_indices: Vec<usize>,  // Índices de líneas que coinciden con la búsqueda
+    display_lines: Vec<String>,
+    match_indices: Vec<usize>,
     current_match_idx: usize,
 }
+
+const EMULATOR_BG: Color = Color::Rgb(2, 4, 8);
+const SELECTION_BG: Color = Color::Rgb(30, 40, 70);
+const CURSOR_BG: Color = Color::Rgb(40, 55, 90);
+const HIGHLIGHT_BG: Color = Color::Rgb(25, 35, 65);
+const LINE_NUM_FG: Color = Color::Rgb(70, 80, 110);
+const LINE_NUM_CUR_FG: Color = Color::Rgb(180, 190, 220);
 
 impl ChatArea {
     pub fn new(theme: Theme, icons: IconConfig) -> Self {
@@ -50,6 +59,9 @@ impl ChatArea {
             spinner_frame: 0,
             theme,
             icons,
+            scroll_offset: 0,
+            visible_height: 0,
+            total_items: 0,
             search_query: None,
             cursor_y: None,
             selection_start: None,
@@ -59,16 +71,39 @@ impl ChatArea {
         }
     }
 
+    fn make_line_num_span(&self, idx: usize) -> Span<'static> {
+        if let Some(cy) = self.cursor_y {
+            let line_num = idx + 1;
+            let rel = (idx as isize - cy as isize).unsigned_abs();
+            let is_cursor = idx == cy;
+            let text = if is_cursor {
+                format!("{:>4}", line_num)
+            } else {
+                format!("{:>4}", rel)
+            };
+            let fg = if is_cursor {
+                LINE_NUM_CUR_FG
+            } else {
+                LINE_NUM_FG
+            };
+            Span::styled(
+                format!("{}\u{2502}", text),
+                Style::default().fg(fg).bg(EMULATOR_BG),
+            )
+        } else {
+            Span::styled("", Style::default())
+        }
+    }
+
     pub fn render(&mut self, f: &mut Frame, area: Rect) {
         let mut items = Vec::new();
         let width = area.width.saturating_sub(6);
-        let emulator_bg = Color::Rgb(2, 4, 8); // #020408
 
-        self.display_lines.clear(); // Limpiamos cache de copia
+        self.display_lines.clear();
+        self.visible_height = area.height as usize;
 
-        // Background block for the whole chat area
         f.render_widget(
-            Block::default().style(Style::default().bg(emulator_bg)),
+            Block::default().style(Style::default().bg(EMULATOR_BG)),
             area,
         );
 
@@ -77,7 +112,6 @@ impl ChatArea {
             .as_ref()
             .and_then(|q| Regex::new(&format!("(?i){}", q)).ok());
 
-        // Para evitar conflictos de préstamo, clonamos los datos necesarios temporalmente
         let messages = self.messages.clone();
         let ai_buffer = self.ai_buffer.clone();
 
@@ -96,26 +130,42 @@ impl ChatArea {
             );
         }
 
-        // Actualizar índices de coincidencias después de poblar display_lines
         self.update_match_indices(&regex);
-
-        if self.auto_scroll && !items.is_empty() && self.cursor_y.is_none() {
-            self.list_state.select(Some(items.len().saturating_sub(1)));
-        }
-
-        if let Some(cy) = self.cursor_y {
-            self.list_state.select(Some(cy));
-        }
-
-        let mut list = List::new(items)
-            .block(Block::default().borders(Borders::NONE))
-            .highlight_style(Style::default().bg(emulator_bg));
+        self.total_items = items.len();
 
         if self.cursor_y.is_some() {
-            list = list.highlight_symbol(&self.icons.cursor);
-        }
+            if let Some(cy) = self.cursor_y {
+                self.list_state.select(Some(cy));
+            }
 
-        f.render_stateful_widget(list, area, &mut self.list_state);
+            let list = List::new(items)
+                .block(Block::default().borders(Borders::NONE))
+                .highlight_style(
+                    Style::default()
+                        .bg(HIGHLIGHT_BG)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .highlight_symbol(&self.icons.cursor);
+
+            f.render_stateful_widget(list, area, &mut self.list_state);
+        } else {
+            if self.auto_scroll {
+                self.scroll_offset = self.total_items.saturating_sub(self.visible_height);
+            } else {
+                self.scroll_offset = self
+                    .scroll_offset
+                    .min(self.total_items.saturating_sub(self.visible_height));
+            }
+
+            let start = self.scroll_offset;
+            let visible_count = self.visible_height.min(items.len().saturating_sub(start));
+            let visible_items: Vec<ListItem> =
+                items.into_iter().skip(start).take(visible_count).collect();
+
+            let list = List::new(visible_items).block(Block::default().borders(Borders::NONE));
+
+            f.render_widget(list, area);
+        }
     }
 
     fn update_match_indices(&mut self, regex: &Option<Regex>) {
@@ -154,7 +204,6 @@ impl ChatArea {
     pub fn set_search_query(&mut self, query: Option<String>) {
         self.search_query = query;
         self.current_match_idx = 0;
-        // Al cambiar la query, saltamos a la primera coincidencia si existe
         if let Some(q) = &self.search_query {
             if let Ok(re) = Regex::new(&format!("(?i){}", q)) {
                 let mut first_match = None;
@@ -181,25 +230,25 @@ impl ChatArea {
         is_streaming: bool,
         regex: &Option<Regex>,
     ) {
-        let emulator_bg = Color::Rgb(2, 4, 8); // #020408
-        let selection_bg = Color::Rgb(12, 17, 23); // #0c1117 - Color solicitado
-        let cursor_bg = Color::Rgb(30, 35, 45); // Color de cursor simple
-
         let (icon, color, block_bg) = match msg_type {
-            ChatMessageType::User => (&self.icons.user, Color::Cyan, emulator_bg),
-            ChatMessageType::AI => (&self.icons.ai, Color::Green, emulator_bg),
-            ChatMessageType::System => (&self.icons.system, Color::Yellow, emulator_bg),
+            ChatMessageType::User => (&self.icons.user, Color::Cyan, EMULATOR_BG),
+            ChatMessageType::AI => (&self.icons.ai, Color::Green, EMULATOR_BG),
+            ChatMessageType::System => (&self.icons.system, Color::Yellow, EMULATOR_BG),
         };
 
-        // Header line
         let header_idx = items.len();
-        let mut header_spans = vec![Span::styled(
+        let mut header_spans = if self.cursor_y.is_some() {
+            vec![self.make_line_num_span(header_idx)]
+        } else {
+            vec![]
+        };
+        header_spans.push(Span::styled(
             format!(" {} ", icon),
             Style::default()
                 .fg(color)
                 .bg(block_bg)
                 .add_modifier(Modifier::BOLD),
-        )];
+        ));
 
         if is_streaming {
             let frame = SPINNER_FRAMES[self.spinner_frame % SPINNER_FRAMES.len()];
@@ -212,11 +261,10 @@ impl ChatArea {
             ));
         }
 
-        // Apply selection style to header spans if needed
         let is_header_selected = self.is_line_selected(header_idx);
         if is_header_selected {
             for span in &mut header_spans {
-                span.style = span.style.bg(selection_bg);
+                span.style = span.style.bg(SELECTION_BG);
             }
         }
 
@@ -227,38 +275,40 @@ impl ChatArea {
             if is_streaming { "thinking..." } else { "" }
         ));
 
-        // Message content
         let rendered_lines = self.renderer.parse_text(content, width);
         for line in rendered_lines {
             let item_idx = items.len();
             let is_selected = self.is_line_selected(item_idx);
             let is_cursor = Some(item_idx) == self.cursor_y;
 
-            let mut final_spans = vec![Span::styled(
+            let mut final_spans = if self.cursor_y.is_some() {
+                vec![self.make_line_num_span(item_idx)]
+            } else {
+                vec![]
+            };
+            final_spans.push(Span::styled(
                 "    ",
-                Style::default().bg(if is_selected { selection_bg } else { block_bg }),
-            )];
+                Style::default().bg(if is_selected { SELECTION_BG } else { block_bg }),
+            ));
             let mut clean_text = String::new();
             let mut is_border_line = false;
 
             for span in &line.spans {
                 let span_content = span.content.as_ref();
 
-                // DETECCIÓN DE BORDES: Si la línea empieza con caracteres de caja, la marcamos para ignorar el texto
-                if span_content.starts_with('╭') || span_content.starts_with('╰') {
+                if span_content.starts_with('\u{256d}') || span_content.starts_with('\u{2570}') {
                     is_border_line = true;
                 }
 
-                // FILTRADO DE CONTENIDO: Solo añadimos al clean_text si no es un decorador lateral
-                if !is_border_line && span_content != "│ " && span_content != " │" {
+                if !is_border_line && span_content != "\u{2502} " && span_content != " \u{2502}" {
                     clean_text.push_str(span_content);
                 }
 
                 let mut span_style = span.style;
                 if is_selected {
-                    span_style = span_style.bg(selection_bg);
+                    span_style = span_style.bg(SELECTION_BG);
                 } else if is_cursor {
-                    span_style = span_style.bg(cursor_bg);
+                    span_style = span_style.bg(CURSOR_BG);
                 }
 
                 if let Some(re) = regex {
@@ -289,7 +339,6 @@ impl ChatArea {
             }
 
             items.push(ListItem::new(Line::from(final_spans)));
-            // Si es una línea de borde decorativo, guardamos un string vacío para no meter basura al clipboard
             self.display_lines.push(if is_border_line {
                 String::new()
             } else {
@@ -297,24 +346,38 @@ impl ChatArea {
             });
         }
 
-        // Divider
         let divider_idx = items.len();
         let is_divider_selected = self.is_line_selected(divider_idx);
         let separator = format!("{:width$}", "", width = width as usize + 6);
-        items.push(ListItem::new(Line::from(vec![Span::styled(
+
+        let mut divider_spans = if self.cursor_y.is_some() {
+            vec![self.make_line_num_span(divider_idx)]
+        } else {
+            vec![]
+        };
+        divider_spans.push(Span::styled(
             separator,
             Style::default()
                 .fg(Color::Rgb(30, 35, 45))
                 .bg(if is_divider_selected {
-                    selection_bg
+                    SELECTION_BG
                 } else {
                     block_bg
                 })
                 .add_modifier(Modifier::DIM),
-        )])));
+        ));
+        items.push(ListItem::new(Line::from(divider_spans)));
         self.display_lines.push("---".to_string());
 
-        items.push(ListItem::new(Line::from("")).style(Style::default().bg(emulator_bg)));
+        // Blank line
+        let blank_idx = items.len();
+        let mut blank_spans = if self.cursor_y.is_some() {
+            vec![self.make_line_num_span(blank_idx)]
+        } else {
+            vec![]
+        };
+        blank_spans.push(Span::styled("", Style::default().bg(EMULATOR_BG)));
+        items.push(ListItem::new(Line::from(blank_spans)).style(Style::default().bg(EMULATOR_BG)));
         self.display_lines.push("".to_string());
     }
 
@@ -346,15 +409,24 @@ impl ChatArea {
 
     pub fn enter_visual_mode(&mut self) {
         if self.cursor_y.is_none() {
-            self.cursor_y = Some(self.display_lines.len().saturating_sub(1));
+            let cursor_pos = if self.scroll_offset < self.total_items {
+                let pos = self.scroll_offset + self.visible_height.saturating_sub(1);
+                pos.min(self.total_items.saturating_sub(1))
+            } else {
+                self.total_items.saturating_sub(1)
+            };
+            self.cursor_y = Some(cursor_pos);
             self.auto_scroll = false;
         }
     }
 
     pub fn exit_visual_mode(&mut self) {
+        if let Some(cy) = self.cursor_y {
+            self.scroll_offset = cy.saturating_sub(self.visible_height.saturating_sub(1) / 2);
+        }
         self.cursor_y = None;
         self.selection_start = None;
-        self.auto_scroll = true;
+        self.auto_scroll = false;
     }
 
     pub fn move_cursor_up(&mut self) {
@@ -367,10 +439,22 @@ impl ChatArea {
 
     pub fn move_cursor_down(&mut self, total_items: usize) {
         if let Some(cy) = self.cursor_y {
-            if cy + 1 < total_items {
+            if cy + 1 < total_items.max(self.total_items) {
                 self.cursor_y = Some(cy + 1);
             }
         }
+    }
+
+    pub fn goto_line(&mut self, line: usize) {
+        if self.total_items == 0 {
+            return;
+        }
+        let idx = line
+            .saturating_sub(1)
+            .min(self.total_items.saturating_sub(1));
+        self.cursor_y = Some(idx);
+        self.selection_start = None;
+        self.auto_scroll = false;
     }
 
     pub fn set_spinner_frame(&mut self, frame: usize) {
@@ -386,6 +470,7 @@ impl ChatArea {
         self.messages.clear();
         self.ai_buffer.clear();
         self.list_state.select(None);
+        self.scroll_offset = 0;
     }
 
     pub fn append_to_ai_buffer(&mut self, text: &str) {
@@ -400,27 +485,40 @@ impl ChatArea {
         self.ai_buffer.clone()
     }
 
-    pub fn scroll_up(&mut self) {
+    pub fn scroll_up_lines(&mut self, n: usize) {
         self.auto_scroll = false;
-        let i = match self.list_state.selected() {
-            Some(i) => {
-                if i == 0 {
-                    0
-                } else {
-                    i - 1
-                }
-            }
-            None => 0,
-        };
-        self.list_state.select(Some(i));
+        self.scroll_offset = self.scroll_offset.saturating_sub(n);
+    }
+
+    pub fn scroll_down_lines(&mut self, n: usize) {
+        self.auto_scroll = false;
+        let max_offset = self.total_items.saturating_sub(self.visible_height);
+        self.scroll_offset = (self.scroll_offset + n).min(max_offset);
+    }
+
+    pub fn scroll_to_top(&mut self) {
+        self.auto_scroll = false;
+        self.scroll_offset = 0;
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.auto_scroll = true;
+    }
+
+    pub fn half_page_up(&mut self) {
+        self.scroll_up_lines(self.visible_height / 2);
+    }
+
+    pub fn half_page_down(&mut self) {
+        self.scroll_down_lines(self.visible_height / 2);
+    }
+
+    pub fn scroll_up(&mut self) {
+        self.scroll_up_lines(1);
     }
 
     pub fn scroll_down(&mut self) {
-        let i = match self.list_state.selected() {
-            Some(i) => i + 1,
-            None => 0,
-        };
-        self.list_state.select(Some(i));
+        self.scroll_down_lines(1);
     }
 
     pub fn enable_auto_scroll(&mut self) {

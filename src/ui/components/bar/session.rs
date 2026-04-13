@@ -1,0 +1,34 @@
+use ratatui::style::Color;
+
+use super::BarModule;
+use crate::domain::theme::Theme;
+
+pub struct SessionModule {
+    session_id: String,
+    theme: Theme,
+}
+
+impl SessionModule {
+    pub fn new(session_id: String, theme: Theme) -> Self {
+        let display_id = if session_id.len() >= 6 {
+            &session_id[..6]
+        } else {
+            &session_id
+        };
+        Self { session_id: display_id.to_string(), theme }
+    }
+}
+
+impl BarModule for SessionModule {
+    fn icon(&self) -> &str {
+        ""
+    }
+
+    fn content(&self) -> String {
+        format!("ID:{}", self.session_id)
+    }
+
+    fn color(&self) -> Color {
+        self.theme.get_inactive()
+    }
+}

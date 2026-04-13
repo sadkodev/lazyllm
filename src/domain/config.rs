@@ -2,7 +2,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
 
-use crate::domain::model::ModelProvider;
+use crate::{
+    domain::model::ModelProvider,
+    ui::icons::{
+        ICON_AGENT, ICON_AI, ICON_COMMAND, ICON_CURSOR, ICON_MCP, ICON_MODEL, ICON_MODULE_GIT,
+        ICON_PROMPT, ICON_READY, ICON_SKILL, ICON_SYSTEM, ICON_THINKING, ICON_USER, ICON_VISUAL,
+    },
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GlobalConfig {
@@ -99,27 +105,33 @@ pub struct IconConfig {
     pub thinking: String,
     pub ready: String,
     pub visual: String,
+    pub prompt: String,
+    pub command: String,
     pub cursor: String,
     pub agent: String,
     pub skill: String,
     pub mcp: String,
     pub model: String,
+    pub git: String,
 }
 
 impl Default for IconConfig {
     fn default() -> Self {
         Self {
-            user: " ".to_string(),
-            ai: "󰚩 ".to_string(),
-            system: " ".to_string(),
-            thinking: "󱥸 ".to_string(),
-            ready: " ".to_string(),
-            visual: " ".to_string(),
-            cursor: " ".to_string(),
-            agent: "󰚩 ".to_string(),
-            skill: "󱠩 ".to_string(),
-            mcp: "󱓞 ".to_string(),
-            model: "󰧑 ".to_string(),
+            user: ICON_USER.to_string(),
+            ai: ICON_AI.to_string(),
+            system: ICON_SYSTEM.to_string(),
+            thinking: ICON_THINKING.to_string(),
+            ready: ICON_READY.to_string(),
+            visual: ICON_VISUAL.to_string(),
+            prompt: ICON_PROMPT.to_string(),
+            command: ICON_COMMAND.to_string(),
+            cursor: ICON_CURSOR.to_string(),
+            agent: ICON_AGENT.to_string(),
+            skill: ICON_SKILL.to_string(),
+            mcp: ICON_MCP.to_string(),
+            model: ICON_MODEL.to_string(),
+            git: ICON_MODULE_GIT.to_string(),
         }
     }
 }

@@ -12,7 +12,7 @@ pub struct LayoutManager;
 impl LayoutManager {
     pub fn render_main_ui(
         f: &mut Frame,
-        input_area: &InputArea,
+        input_area: &mut InputArea,
         chat_area: &mut ChatArea,
         header: &Header,
         status_bar: &StatusBar,
@@ -50,7 +50,7 @@ impl LayoutManager {
 
     pub fn render_secondary_view(
         f: &mut Frame,
-        input_area: &InputArea,
+        input_area: &mut InputArea,
         chat_area: &mut ChatArea,
         header: &Header,
         status_bar: &StatusBar,
@@ -86,7 +86,7 @@ impl LayoutManager {
 
     pub fn render_with_popup(
         f: &mut Frame,
-        input_area: &InputArea,
+        input_area: &mut InputArea,
         chat_area: &mut ChatArea,
         header: &Header,
         status_bar: &StatusBar,
