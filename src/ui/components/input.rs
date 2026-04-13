@@ -163,6 +163,7 @@ pub struct InputArea {
     available_width: u16,
     available_height: u16,
     content_lines: usize,
+    desired_col: Option<u16>,
 }
 
 impl InputArea {
@@ -189,6 +190,7 @@ impl InputArea {
             available_width: 80,
             available_height: 3,
             content_lines: 1,
+            desired_col: None,
         }
     }
 
@@ -298,14 +300,15 @@ impl InputArea {
         let prefix_w = prefix_width as usize;
 
         let mut line = 0u16;
-        let mut col = prefix_w;
+        let mut col = prefix_w as u16;
 
         for (i, ch) in text.chars().enumerate() {
-            if i == cursor_char {
-                break;
-            }
-            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1) as usize;
-            if col + cw > avail_w {
+            if i == cursor_char { break; }
+            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1) as u16;
+            if ch == '\n' {
+                line += 1;
+                col = prefix_w as u16;
+            } else if col + cw > avail_w as u16 {
                 line += 1;
                 col = cw;
             } else {
@@ -313,8 +316,78 @@ impl InputArea {
             }
         }
 
-        (line, col as u16)
+        if col == avail_w as u16 && cursor_char == text.len() {
+            line += 1;
+            col = 0;
+        }
+
+        (line, col)
     }
+
+    fn visual_line_starts(&self, prefix_width: usize, available_width: usize) -> Vec<usize> {
+        let text = self.buffer.as_str();
+        let mut starts = vec![0];
+        let mut col = prefix_width;
+
+        for (i, ch) in text.chars().enumerate() {
+            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+            if ch == '\n' {
+                starts.push(i + 1);
+                col = prefix_width;
+            } else if col + cw > available_width {
+                starts.push(i);
+                col = cw;
+            } else {
+                col += cw;
+            }
+        }
+        starts
+    }
+
+    fn move_cursor_vertical(&mut self, direction: i8) {
+        let prefix_width = self.prefix_str().width();
+        let available_width = self.available_width as usize;
+        if available_width == 0 { return; }
+
+        let (cur_line, cur_col) = self.compute_cursor_visual_pos(
+            prefix_width as u16, available_width as u16
+        );
+        let line_starts = self.visual_line_starts(prefix_width, available_width);
+        let total_lines = line_starts.len();
+        if total_lines <= 1 { return; }
+
+        let target_col = self.desired_col.unwrap_or(cur_col) as usize;
+        self.desired_col = Some(target_col as u16);
+
+        let target_line = match direction {
+            -1 if cur_line > 0 => cur_line - 1,
+            1 if (cur_line as usize) < total_lines - 1 => cur_line + 1,
+            _ => return,
+        };
+
+        let start = line_starts[target_line as usize];
+        let end = line_starts.get(target_line as usize + 1)
+            .copied()
+            .unwrap_or(self.buffer.as_str().len());
+
+        let text = self.buffer.as_str();
+        let prefix_w = if target_line == 0 { prefix_width } else { 0 };
+        let mut col = prefix_w;
+        let mut cursor = start;
+
+        for (i, ch) in text.chars().enumerate().skip(start) {
+            if i >= end || ch == '\n' { break; }
+            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+            if col + cw > target_col + prefix_w { break; }
+            col += cw;
+            cursor = i + 1;
+        }
+
+        self.buffer.cursor = cursor;
+        self.scroll_to_cursor();
+    }
+
+
 
     pub fn render(&mut self, f: &mut Frame, area: Rect) {
         if area.height < 2 {
@@ -448,8 +521,10 @@ impl InputArea {
         if self.search_buffer.is_none() {
             self.render_cursor(f, area, prefix_width, available_width);
         } else {
-            let cursor_x =
-                area.x + self.search_buffer.as_ref().map_or(0, |s| s.len()) as u16 + prefix_width + 1;
+            let cursor_x = area.x
+                + self.search_buffer.as_ref().map_or(0, |s| s.len()) as u16
+                + prefix_width
+                + 1;
             if cursor_x < f.area().width {
                 f.set_cursor_position((cursor_x, area.y));
             }
@@ -707,24 +782,36 @@ impl InputArea {
         match key.code {
             KeyCode::Char(c) => {
                 self.buffer.insert(c);
+                self.desired_col = None;
                 self.update_suggestions();
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Backspace => {
                 self.buffer.delete();
+                self.desired_col = None;
                 self.update_suggestions();
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Left => {
                 self.buffer.move_left();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Right => {
                 self.buffer.move_right();
+                self.desired_col = None;
                 self.scroll_to_cursor();
+                None
+            }
+            KeyCode::Up => {
+                self.move_cursor_vertical(-1);
+                None
+            }
+            KeyCode::Down => {
+                self.move_cursor_vertical(1);
                 None
             }
             KeyCode::Esc => {
@@ -751,10 +838,12 @@ impl InputArea {
                     Some(AppEvent::SendMessage(full_text))
                 } else {
                     self.buffer.insert('\n');
+                    self.desired_col = None;
                     self.scroll_to_cursor();
                     None
                 }
             }
+
             _ => None,
         }
     }
@@ -776,31 +865,37 @@ impl InputArea {
             }
             KeyCode::Char('h') | KeyCode::Left => {
                 self.buffer.move_left();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('l') | KeyCode::Right => {
                 self.buffer.move_right();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('w') => {
                 self.buffer.move_word_forward();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('b') => {
                 self.buffer.move_word_backward();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('$') => {
                 self.buffer.move_to_end();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('0') => {
                 self.buffer.move_to_start();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
@@ -809,40 +904,63 @@ impl InputArea {
                 self.scroll_to_cursor();
                 None
             }
+            KeyCode::Up => {
+                self.move_cursor_vertical(-1);
+                None
+            }
+            KeyCode::Down => {
+                self.move_cursor_vertical(1);
+                None
+            }
             _ => None,
         }
     }
+
 
     fn handle_visual_key(&mut self, key: KeyEvent) -> Option<AppEvent> {
         match key.code {
             KeyCode::Char('h') | KeyCode::Left => {
                 self.buffer.move_left();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('l') | KeyCode::Right => {
                 self.buffer.move_right();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('w') => {
                 self.buffer.move_word_forward();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('b') => {
                 self.buffer.move_word_backward();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('$') => {
                 self.buffer.move_to_end();
+                self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char('0') => {
                 self.buffer.move_to_start();
+                self.desired_col = None;
                 self.scroll_to_cursor();
+                None
+            }
+            KeyCode::Up => {
+                self.move_cursor_vertical(-1);
+                None
+            }
+            KeyCode::Down => {
+                self.move_cursor_vertical(1);
                 None
             }
             KeyCode::Char('y') => {
@@ -878,6 +996,7 @@ impl InputArea {
         }
     }
 
+
     fn scroll_to_cursor(&mut self) {
         let prefix = self.prefix_str();
         let prefix_width = prefix.width() as u16;
@@ -886,7 +1005,7 @@ impl InputArea {
             return;
         }
         let (cursor_line, _) = self.compute_cursor_visual_pos(prefix_width, available_width);
-        let max_visible = 3usize;
+        let max_visible = self.available_height.saturating_sub(1) as usize;
         if (cursor_line as usize) > self.scroll_offset + max_visible {
             self.scroll_offset = cursor_line as usize - max_visible;
         }

@@ -5,6 +5,7 @@ pub enum Mode {
     Insert,
     Visual,
     Command,
+    Watch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +17,7 @@ pub enum View {
     Visual,
     Secondary(String, String), // Title, Content (Explanation)
     SessionList,
+    Watch,
 }
 
 pub mod action_menu;

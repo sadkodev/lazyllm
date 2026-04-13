@@ -51,7 +51,7 @@ impl Header {
         // 1. APP IDENTITY
         let app_title = vec![
             Line::from(vec![
-                Span::styled(format!(" {} ", ICON_LAZYLLM), Style::default().fg(accent)),
+                Span::styled(format!(" {} ", ICON_AGENT), Style::default().fg(accent)),
                 Span::styled(
                     &self.data.name,
                     Style::default().add_modifier(Modifier::BOLD),

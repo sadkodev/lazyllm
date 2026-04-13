@@ -349,6 +349,17 @@ impl Tui {
                     self.session_picker
                         .render(f, f.area(), &self.status_bar.theme);
                 }
+                View::Watch => {
+                    LayoutManager::render_main_ui(
+                        f,
+                        input_area,
+                        chat_area,
+                        header,
+                        status_bar,
+                        thinking_bar,
+                        chat_width,
+                    );
+                }
             }
         })?;
         Ok(())

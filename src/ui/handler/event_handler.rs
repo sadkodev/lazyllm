@@ -17,6 +17,7 @@ impl EventHandler {
             View::Visual => Self::handle_visual_view(key, current_view),
             View::Secondary(_, _) => Self::handle_popup_view(key, current_view),
             View::SessionList => Self::handle_session_list_view(key, current_view),
+            View::Watch => Self::handle_session_list_view(key, current_view),
         }
     }
 
