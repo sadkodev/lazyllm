@@ -161,6 +161,8 @@ pub struct InputArea {
     current_file_query: String,
     scroll_offset: usize,
     available_width: u16,
+    available_height: u16,
+    content_lines: usize,
 }
 
 impl InputArea {
@@ -185,7 +187,13 @@ impl InputArea {
             current_file_query: String::new(),
             scroll_offset: 0,
             available_width: 80,
+            available_height: 3,
+            content_lines: 1,
         }
+    }
+
+    pub fn desired_height(&self) -> u16 {
+        (self.content_lines as u16).saturating_add(1).clamp(3, 10)
     }
 
     fn prefix_str(&self) -> String {
@@ -202,7 +210,15 @@ impl InputArea {
         max_width: u16,
     ) -> Vec<(Vec<Span<'static>>, bool)> {
         if max_width == 0 {
-            return vec![(spans.iter().cloned().map(|s| s.to_string()).map(Span::from).collect(), false)];
+            return vec![(
+                spans
+                    .iter()
+                    .cloned()
+                    .map(|s| s.to_string())
+                    .map(Span::from)
+                    .collect(),
+                false,
+            )];
         }
 
         let mut lines: Vec<(Vec<Span<'static>>, bool)> = Vec::new();
@@ -275,16 +291,11 @@ impl InputArea {
         lines
     }
 
-    fn compute_cursor_visual_pos(
-        &self,
-        prefix_width: u16,
-        available_width: u16,
-    ) -> (u16, u16) {
+    fn compute_cursor_visual_pos(&self, prefix_width: u16, available_width: u16) -> (u16, u16) {
         let text = self.buffer.as_str();
         let cursor_char = self.buffer.cursor;
-
-        let prefix_w = prefix_width as usize;
         let avail_w = available_width as usize;
+        let prefix_w = prefix_width as usize;
 
         let mut line = 0u16;
         let mut col = prefix_w;
@@ -293,10 +304,10 @@ impl InputArea {
             if i == cursor_char {
                 break;
             }
-            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
-            if col + cw > prefix_w + avail_w {
+            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1) as usize;
+            if col + cw > avail_w {
                 line += 1;
-                col = prefix_w + cw;
+                col = cw;
             } else {
                 col += cw;
             }
@@ -319,6 +330,7 @@ impl InputArea {
             Mode::Insert => Theme::to_ratatui_color(self.theme.colors.success),
             Mode::Visual => Theme::to_ratatui_color(self.theme.colors.warning),
             Mode::Command => Theme::to_ratatui_color(self.theme.colors.error),
+            Mode::Watch => Theme::to_ratatui_color(self.theme.colors.accent_primary),
         };
 
         let block = Block::default()
@@ -407,21 +419,25 @@ impl InputArea {
 
         let available_width = area.width.saturating_sub(2);
         self.available_width = available_width;
+        self.available_height = area.height;
         let wrapped = Self::wrap_spans_into_lines(&spans, available_width);
+        self.content_lines = wrapped.len();
 
-        let max_visible_lines = area.height as usize;
+        let inner_height = area.height.saturating_sub(1) as usize;
         let total_lines = wrapped.len();
-        let scroll = self.scroll_offset.min(total_lines.saturating_sub(max_visible_lines));
+        let scroll = self
+            .scroll_offset
+            .min(total_lines.saturating_sub(inner_height));
         let visible_wrapped: Vec<(Vec<Span<'static>>, bool)> = wrapped
             .into_iter()
             .skip(scroll)
-            .take(max_visible_lines)
+            .take(inner_height)
             .collect();
 
-        let mut lines: Vec<Line<'_>> = vec![Line::from("")];
-        for (line_spans, _is_last) in visible_wrapped {
-            lines.push(Line::from(line_spans));
-        }
+        let lines: Vec<Line<'_>> = visible_wrapped
+            .into_iter()
+            .map(|(line_spans, _is_last)| Line::from(line_spans))
+            .collect();
 
         let paragraph = Paragraph::new(lines).block(block);
         f.render_widget(paragraph, area);
@@ -432,9 +448,10 @@ impl InputArea {
         if self.search_buffer.is_none() {
             self.render_cursor(f, area, prefix_width, available_width);
         } else {
-            let cursor_x = area.x + self.search_buffer.as_ref().map_or(0, |s| s.len()) as u16 + prefix_width;
+            let cursor_x =
+                area.x + self.search_buffer.as_ref().map_or(0, |s| s.len()) as u16 + prefix_width + 1;
             if cursor_x < f.area().width {
-                f.set_cursor_position((cursor_x, area.y + 1));
+                f.set_cursor_position((cursor_x, area.y));
             }
         }
     }
@@ -556,7 +573,11 @@ impl InputArea {
                     spans.push(Span::styled(desc.to_string(), desc_style));
                 }
 
-                let bg = if is_selected { selection_bg } else { emulator_bg };
+                let bg = if is_selected {
+                    selection_bg
+                } else {
+                    emulator_bg
+                };
                 spans.push(Span::styled(" ".to_string(), Style::default().bg(bg)));
 
                 ListItem::new(Line::from(spans))
@@ -608,8 +629,13 @@ impl InputArea {
         let (cursor_line, cursor_col) =
             self.compute_cursor_visual_pos(prefix_width + paste_offset, available_width);
 
+        let visual_row = cursor_line as usize - self.scroll_offset;
+        if visual_row >= area.height.saturating_sub(1) as usize {
+            return;
+        }
+
         let cursor_x = area.x + cursor_col;
-        let cursor_y = area.y + 1 + cursor_line;
+        let cursor_y = area.y + visual_row as u16;
 
         if cursor_x < f.area().width && cursor_y < area.y + area.height {
             f.set_cursor_position((cursor_x, cursor_y));
@@ -653,7 +679,7 @@ impl InputArea {
         }
         match self.mode {
             Mode::Insert | Mode::Command => self.handle_insert_key(key),
-            Mode::Normal => self.handle_normal_key(key),
+            Mode::Normal | Mode::Watch => self.handle_normal_key(key),
             Mode::Visual => self.handle_visual_key(key),
         }
     }
@@ -859,8 +885,7 @@ impl InputArea {
         if available_width == 0 {
             return;
         }
-        let (cursor_line, _) =
-            self.compute_cursor_visual_pos(prefix_width, available_width);
+        let (cursor_line, _) = self.compute_cursor_visual_pos(prefix_width, available_width);
         let max_visible = 3usize;
         if (cursor_line as usize) > self.scroll_offset + max_visible {
             self.scroll_offset = cursor_line as usize - max_visible;

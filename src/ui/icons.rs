@@ -18,5 +18,13 @@ pub const ICON_SKILL: &str = "󱠩 ";
 pub const ICON_MCP: &str = "󱓞 ";
 pub const ICON_MODEL: &str = "󰧑 ";
 
+// Box Drawing - Rounded corners
+pub const BOX_TOP_LEFT: &str = "╭";
+pub const BOX_TOP_RIGHT: &str = "╮";
+pub const BOX_BOTTOM_LEFT: &str = "╰";
+pub const BOX_BOTTOM_RIGHT: &str = "╯";
+pub const BOX_HORIZONTAL: &str = "─";
+pub const BOX_VERTICAL: &str = "│";
+
 // Spinner Frames
 pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];

@@ -88,6 +88,7 @@ impl EventHandler {
             Mode::Insert => "-- INSERT --".to_string(),
             Mode::Visual => "-- VISUAL --".to_string(),
             Mode::Command => "-- COMMAND --".to_string(),
+            Mode::Watch => "-- WATCH --".to_string(),
         };
 
         let hint_text = match (current_view, input_area.mode()) {

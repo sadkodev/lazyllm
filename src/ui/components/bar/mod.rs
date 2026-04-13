@@ -137,11 +137,29 @@ impl StatusBar {
 
     fn create_module(&self, name: &str) -> Option<Box<dyn BarModule>> {
         match name {
-            "mode" => Some(Box::new(mode::ModeModule::new(self.mode, self.theme.clone()))),
-            "pwd" => Some(Box::new(pwd::PwdModule::new(self.pwd.clone(), self.icons.clone(), self.theme.clone()))),
-            "git" => Some(Box::new(git::GitModule::new(self.git_branch.clone(), self.icons.clone(), self.theme.clone()))),
-            "tokens" => Some(Box::new(tokens::TokensModule::new(self.input_tokens, self.output_tokens, self.theme.clone()))),
-            "session" => Some(Box::new(session::SessionModule::new(self.session_id.clone(), self.theme.clone()))),
+            "mode" => Some(Box::new(mode::ModeModule::new(
+                self.mode,
+                self.theme.clone(),
+            ))),
+            "pwd" => Some(Box::new(pwd::PwdModule::new(
+                self.pwd.clone(),
+                self.icons.clone(),
+                self.theme.clone(),
+            ))),
+            "git" => Some(Box::new(git::GitModule::new(
+                self.git_branch.clone(),
+                self.icons.clone(),
+                self.theme.clone(),
+            ))),
+            "tokens" => Some(Box::new(tokens::TokensModule::new(
+                self.input_tokens,
+                self.output_tokens,
+                self.theme.clone(),
+            ))),
+            "session" => Some(Box::new(session::SessionModule::new(
+                self.session_id.clone(),
+                self.theme.clone(),
+            ))),
             "runtime" => Some(Box::new(runtime::RuntimeModule::new())),
             _ => None,
         }

@@ -26,6 +26,7 @@ impl BarModule for ModeModule {
             Mode::Insert => "INSERT".to_string(),
             Mode::Visual => "VISUAL".to_string(),
             Mode::Command => "COMMAND".to_string(),
+            Mode::Watch => "WATCH".to_string(),
         }
     }
 
@@ -35,6 +36,7 @@ impl BarModule for ModeModule {
             Mode::Insert => Theme::to_ratatui_color(self.theme.colors.success),
             Mode::Visual => Theme::to_ratatui_color(self.theme.colors.warning),
             Mode::Command => Theme::to_ratatui_color(self.theme.colors.error),
+            Mode::Watch => Theme::to_ratatui_color(self.theme.colors.accent_primary),
         }
     }
 }

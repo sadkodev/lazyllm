@@ -25,7 +25,7 @@ impl LayoutManager {
                 Constraint::Length(3), // Header
                 Constraint::Min(1),    // Chat
                 Constraint::Length(1), // Thinking Bar
-                Constraint::Length(3), // Input
+                Constraint::Length(input_area.desired_height()), // Input
                 Constraint::Length(1), // Status Bar
             ])
             .split(f.area());
