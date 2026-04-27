@@ -1,13 +1,15 @@
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use thiserror::Error;
 use tokio::fs;
 
 use crate::{
     application::ports::llm_provider::LlmProvider,
-    domain::{chat::Chat, message::MessageRole, model::Model},
+    domain::{chat::Chat, message::MessageRole, model::Model, tool::Tool},
     infrastructure::security::Sandbox,
 };
 
@@ -41,6 +43,8 @@ pub struct ChatService {
     active_chat_id: Option<String>,
     chats: HashMap<String, Chat>,
     root_path: PathBuf,
+    master_prompt: Option<String>,
+    tools: Vec<Arc<dyn Tool>>,
 }
 
 impl ChatService {
@@ -58,7 +62,17 @@ impl ChatService {
             active_chat_id: None,
             chats: HashMap::new(),
             root_path,
+            master_prompt: None,
+            tools: Vec::new(),
         }
+    }
+
+    pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
+        self.tools.push(tool);
+    }
+
+    pub fn set_master_prompt(&mut self, prompt: String) {
+        self.master_prompt = Some(prompt);
     }
 
     /// Replaces the active LLM provider (hot-swap).
@@ -178,57 +192,92 @@ impl ChatService {
         self.chats.keys().cloned().collect()
     }
 
-    fn build_conversation_prompt(&self, chat: &Chat) -> String {
-        if chat.messages().is_empty() {
-            return String::new();
+    fn build_conversation_messages(&self, chat: &Chat) -> Vec<crate::domain::llm::LlmMessage> {
+        let mut messages = Vec::new();
+        let mut system_content = String::new();
+
+        // 1. Core Identity & Tools (The Basics)
+        if let Some(ref master) = self.master_prompt {
+            system_content.push_str(&format!("{}\n\n", master));
         }
 
-        chat.messages()
-            .iter()
-            .map(|msg| match msg.role() {
-                MessageRole::User => format!("Human: {}", msg.content()),
-                MessageRole::Assistant => format!("Assistant: {}", msg.content()),
-                MessageRole::System => format!("System: {}", msg.content()),
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        if !self.tools.is_empty() {
+            system_content.push_str("## TOOLS:\n");
+            for tool in &self.tools {
+                system_content.push_str(&format!("- {}: {}\n", tool.name(), tool.description()));
+            }
+            system_content.push_str("\nFormat: ```tool_call {\"name\": \"...\", \"input\": {...}} ```\n\n");
+        }
+
+        // 2. The Absolute Truth (Moved here for better focus)
+        let env_state = crate::infrastructure::security::SystemInfo::get_full_environment();
+        system_content.push_str(&format!("## CURRENT ENVIRONMENT (GROUND TRUTH):\n{}\n", env_state));
+        system_content.push_str("Use this data to answer directly. Never say 'I am checking'.\n");
+
+        messages.push(crate::domain::llm::LlmMessage {
+            role: MessageRole::System,
+            content: system_content,
+        });
+
+        // 3. History (Limited)
+        let max_history = 10;
+        let history = chat.messages();
+        let skip = if history.len() > max_history {
+            history.len() - max_history
+        } else {
+            0
+        };
+
+        for msg in history.iter().skip(skip) {
+            messages.push(crate::domain::llm::LlmMessage {
+                role: msg.role().clone(),
+                content: msg.content().to_string(),
+            });
+        }
+
+        messages
     }
 
-    /// Sends a user message and gets LLM response stream for the active chat.
+    /// Sends a user or system message and gets LLM response stream.
     pub async fn send_message_stream(
         &mut self,
         content: impl Into<String>,
+        role: MessageRole,
     ) -> Result<
         std::pin::Pin<Box<dyn Stream<Item = Result<String, ChatServiceError>> + Send>>,
         ChatServiceError,
     > {
         let original_content = content.into();
-        let processed_content = self.process_mentions(&original_content).await;
-
+        
         let active_id_clone = self
             .active_chat_id
             .as_ref()
             .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
             .clone();
+        
         let mut active_chat = self
             .chats
             .remove(&active_id_clone)
             .ok_or_else(|| ChatServiceError::ChatNotFound(active_id_clone.clone()))?;
 
         active_chat
-            .add_message(MessageRole::User, &original_content)
+            .add_message(role.clone(), &original_content)
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
 
-        let mut history_prompt = self.build_conversation_prompt(&active_chat);
+        let mut messages = self.build_conversation_messages(&active_chat);
 
-        // Re-inject the enriched prompt with file context for the current turn
-        if let Some(last_human_idx) = history_prompt.rfind("Human: ") {
-            history_prompt.truncate(last_human_idx);
-            history_prompt.push_str(&format!("Human: {}", processed_content));
+        // If it was a user message, enrichment with mentions is only for that role
+        if role == MessageRole::User {
+            let processed_content = self.process_mentions(&original_content).await;
+            if let Some(last) = messages.last_mut() {
+                if last.role == MessageRole::User {
+                    last.content = processed_content;
+                }
+            }
         }
 
         let request = crate::domain::llm::LlmRequest {
-            prompt: history_prompt,
+            messages,
             max_tokens: active_chat.model().max_tokens().unwrap_or(2048),
             temperature: active_chat.model().temperature(),
         };
@@ -247,6 +296,82 @@ impl ChatService {
                 Err(e) => Err(ChatServiceError::ProviderError(e.to_string())),
             },
         )))
+    }
+
+    pub async fn handle_tool_calls(&mut self, text: &str) -> Option<String> {
+        let mut results = Vec::new();
+        
+        // Handle potential escaping of backticks in some models
+        let clean_text = text.replace("\\`\\`\\`", "```");
+        let text = &clean_text;
+
+        // Patterns to look for: ```tool_call or ```json or just ```
+        let tags = ["```tool_call", "```json", "```"];
+        
+        let mut current_pos = 0;
+        while let Some(start_match) = self.find_any_start_tag(text, current_pos, &tags) {
+            let (start_tag, start_idx) = start_match;
+            let absolute_start = start_idx + start_tag.len();
+            
+            // Look for closing ``` or end of string
+            let end_idx = text[absolute_start..].find("```").unwrap_or(text[absolute_start..].len());
+            let raw_json = text[absolute_start..absolute_start + end_idx].trim();
+            
+            if !raw_json.is_empty() {
+                // AGGRESSIVE CLEANING: Find the first '{' and the last '}'
+                let json_start = raw_json.find('{');
+                let json_end = raw_json.rfind('}');
+                
+                if let (Some(s), Some(e)) = (json_start, json_end) {
+                    let clean_json = &raw_json[s..=e];
+                    match serde_json::from_str::<Value>(clean_json) {
+                        Ok(call) => {
+                            if let (Some(name), Some(input)) = (call.get("name").and_then(|v| v.as_str()), call.get("input")) {
+                                if let Some(tool) = self.tools.iter().find(|t| t.name() == name) {
+                                    let result = tool.execute(input.clone(), &self.root_path).await;
+                                    results.push(format!("Tool Result ({}):\n{}", name, result.output));
+                                } else {
+                                    results.push(format!("Error: Tool '{}' not found", name));
+                                }
+                            }
+                        },
+                        Err(e) => {
+                            if start_tag == "```tool_call" || clean_json.contains("\"name\":") {
+                                results.push(format!("Error parsing tool JSON: {}\nContent: {}", e, clean_json));
+                            }
+                        }
+                    }
+                }
+            }
+            
+            current_pos = absolute_start + end_idx + 3;
+            if current_pos >= text.len() { break; }
+        }
+
+        if results.is_empty() {
+            None
+        } else {
+            Some(results.join("\n\n"))
+        }
+    }
+
+    fn find_any_start_tag(&self, text: &str, offset: usize, tags: &[&str]) -> Option<(&'static str, usize)> {
+        let mut best_match: Option<(&str, usize)> = None;
+        
+        for tag in tags {
+            if let Some(idx) = text[offset..].find(tag) {
+                let absolute_idx = offset + idx;
+                if best_match.is_none() || absolute_idx < best_match.unwrap().1 {
+                    best_match = Some((tag, absolute_idx));
+                }
+            }
+        }
+        
+        best_match.map(|(t, i)| (match t {
+            "```tool_call" => "```tool_call",
+            "```json" => "```json",
+            _ => "```",
+        }, i))
     }
 
     pub async fn finalize_ai_response(
