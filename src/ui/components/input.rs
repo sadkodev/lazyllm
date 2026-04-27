@@ -718,6 +718,16 @@ impl InputArea {
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Option<AppEvent> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.modifiers.contains(KeyModifiers::ALT) {
+            let content = if self.mode == Mode::Visual {
+                self.buffer.get_selected_text()
+            } else {
+                let text = self.buffer.as_str();
+                if text.is_empty() { None } else { Some(text) }
+            };
+            return Some(AppEvent::OpenShellPopup(content));
+        }
+
         if self.is_shortcut(&key, &self.shortcuts.open_model_picker) {
             let text = self.buffer.as_str();
             if text.trim().starts_with("/model") {

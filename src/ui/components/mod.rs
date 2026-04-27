@@ -18,6 +18,7 @@ pub enum View {
     Secondary(String, String), // Title, Content (Explanation)
     SessionList,
     Watch,
+    Shell(String), // Shell Output View
 }
 
 pub mod action_menu;

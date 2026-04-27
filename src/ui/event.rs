@@ -19,6 +19,7 @@ pub enum AppEvent {
     },
     ParallelActionUpdate(String),
     ParallelActionEnd,
+    OpenShellPopup(Option<String>),
     Error(String),
     Tick,
 }

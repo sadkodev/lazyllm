@@ -18,6 +18,20 @@ impl EventHandler {
             View::Secondary(_, _) => Self::handle_popup_view(key, current_view),
             View::SessionList => Self::handle_session_list_view(key, current_view),
             View::Watch => Self::handle_session_list_view(key, current_view),
+            View::Shell(_) => {
+                match key.code {
+                    KeyCode::Esc => {
+                        *current_view = View::Normal;
+                        return false;
+                    }
+                    KeyCode::Enter => {
+                        // We return true to signal the TUI to process the shell content
+                        return false; 
+                    }
+                    _ => {}
+                }
+                false
+            }
         }
     }
 
