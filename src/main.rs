@@ -42,6 +42,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     chat_service_instance.initialize().await?;
+
+    // Register Tools
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileReadTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileWriteTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileDeleteTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::SystemInfoTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileMapTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::RunCommandTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::EnvironmentTool));
+
     let chat_service = Arc::new(tokio::sync::Mutex::new(chat_service_instance));
 
     let tui = Tui::new(chat_service.clone(), &global_config)?;
