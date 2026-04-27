@@ -11,8 +11,14 @@ pub struct ToolResult {
 
 impl ToolResult {
     pub fn success(output: impl Into<String>) -> Self {
+        let mut out = output.into();
+        let max_len = 10000; // Limit to 10k chars for safety
+        if out.len() > max_len {
+            out.truncate(max_len);
+            out.push_str("\n\n[TRUNCATED: Output too long...]");
+        }
         Self {
-            output: output.into(),
+            output: out,
             is_error: false,
         }
     }
