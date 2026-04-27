@@ -12,12 +12,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize)]
 struct GeminiRequest {
     contents: Vec<GeminiContent>,
+    #[serde(rename = "systemInstruction", skip_serializing_if = "Option::is_none")]
+    system_instruction: Option<GeminiContent>,
     #[serde(rename = "generationConfig")]
     generation_config: GeminiGenerationConfig,
 }
 
 #[derive(Debug, Serialize)]
 struct GeminiContent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
     parts: Vec<GeminiPart>,
 }
 
@@ -83,12 +87,38 @@ impl LlmProvider for GeminiProvider {
             self.model, self.api_key
         );
 
+        let mut system_parts = Vec::new();
+        let mut contents = Vec::new();
+
+        for msg in &request.messages {
+            match msg.role {
+                crate::domain::message::MessageRole::System => {
+                    system_parts.push(GeminiPart { text: msg.content.clone() });
+                }
+                crate::domain::message::MessageRole::User => {
+                    contents.push(GeminiContent {
+                        role: Some("user".to_string()),
+                        parts: vec![GeminiPart { text: msg.content.clone() }],
+                    });
+                }
+                crate::domain::message::MessageRole::Assistant => {
+                    contents.push(GeminiContent {
+                        role: Some("model".to_string()),
+                        parts: vec![GeminiPart { text: msg.content.clone() }],
+                    });
+                }
+            }
+        }
+
+        let system_instruction = if system_parts.is_empty() {
+            None
+        } else {
+            Some(GeminiContent { role: None, parts: system_parts })
+        };
+
         let gemini_req = GeminiRequest {
-            contents: vec![GeminiContent {
-                parts: vec![GeminiPart {
-                    text: request.prompt.clone(),
-                }],
-            }],
+            contents,
+            system_instruction,
             generation_config: GeminiGenerationConfig {
                 temperature: request.temperature,
                 max_output_tokens: request.max_tokens,
@@ -162,8 +192,6 @@ impl LlmProvider for GeminiProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<String>, LlmError> {
-        // Gemini usually has a fixed list or requires a separate API call.
-        // For simplicity, we return common ones.
         Ok(vec![
             "gemini-1.5-pro".to_string(),
             "gemini-1.5-flash".to_string(),
