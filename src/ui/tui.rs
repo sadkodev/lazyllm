@@ -52,6 +52,7 @@ pub struct Tui {
     active_cancel_token: Option<CancellationToken>,
     session_picker: SessionPicker,
     session_manager: Option<SessionManager>,
+    last_tool_output: String,
 }
 
 fn generate_session_title(first_message: &str) -> String {
@@ -147,6 +148,7 @@ impl Tui {
             active_cancel_token: None,
             session_picker: SessionPicker::new(),
             session_manager,
+            last_tool_output: String::new(),
         })
     }
 
@@ -181,9 +183,72 @@ impl Tui {
         Some(manager)
     }
 
+    fn load_master_prompt() -> String {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let master_path = std::path::PathBuf::from(home)
+            .join(".config/lazyllm/agent/MASTER.md");
+        
+        std::fs::read_to_string(master_path).unwrap_or_else(|_| {
+            "# Master Prompt\nYou are LazyLLM, a specialized software engineering assistant.".to_string()
+        })
+    }
+
+    async fn initialize_session(&mut self) {
+        if let Some(ref mut manager) = self.session_manager {
+            match manager.list_sessions() {
+                Ok(sessions) if !sessions.is_empty() => {
+                    // Load the most recently updated session
+                    let mut sorted_sessions = sessions;
+                    sorted_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                    let latest = &sorted_sessions[0];
+                    
+                    match manager.load_session(&latest.id) {
+                        Ok(loaded_session) => {
+                            self.status_bar.session_id = loaded_session.id.clone();
+                            if let Some(ctx) = manager.get_active_context() {
+                                // Sync ChatService
+                                let chat_service_clone = Arc::clone(&self.chat_service);
+                                let mut chat_service_guard = chat_service_clone.lock().await;
+                                let _ = chat_service_guard.create_new_chat_session(loaded_session.id.clone()).await;
+                                let _ = chat_service_guard.set_active_chat(loaded_session.id.clone());
+                                if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
+                                    chat.clear();
+                                    for msg in &ctx.messages {
+                                        let _ = chat.add_message(msg.role().clone(), msg.content());
+                                    }
+                                }
+
+                                for msg in &ctx.messages {
+                                    let msg_type = match msg.role() {
+                                        crate::domain::message::MessageRole::User => ChatMessageType::User,
+                                        crate::domain::message::MessageRole::Assistant => ChatMessageType::AI,
+                                        crate::domain::message::MessageRole::System => ChatMessageType::System,
+                                    };
+                                    self.chat_area.push_message(msg_type, msg.content().to_string());
+                                }
+                            }
+                        }
+                        Err(_) => self.create_new_session().await,
+                    }
+                }
+                _ => self.create_new_session().await,
+            }
+        }
+    }
+
     pub async fn run(mut self) -> io::Result<()> {
         let mut reader = crossterm::event::EventStream::new();
         let mut tick_interval = tokio::time::interval(std::time::Duration::from_millis(100));
+
+        // Initialize first session
+        self.initialize_session().await;
+
+        // Load master prompt
+        let master_prompt = Self::load_master_prompt();
+        {
+            let mut guard = self.chat_service.lock().await;
+            guard.set_master_prompt(master_prompt);
+        }
 
         let chat_service_clone = Arc::clone(&self.chat_service);
         let event_sender_clone = self.event_sender.clone();
@@ -349,6 +414,18 @@ impl Tui {
                     self.session_picker
                         .render(f, f.area(), &self.status_bar.theme);
                 }
+                View::Shell(content) => {
+                    LayoutManager::render_secondary_view(
+                        f,
+                        input_area,
+                        chat_area,
+                        header,
+                        status_bar,
+                        thinking_bar,
+                        " Interactive Shell Output (ESC to close) ",
+                        &content,
+                    );
+                }
                 View::Watch => {
                     LayoutManager::render_main_ui(
                         f,
@@ -415,7 +492,7 @@ impl Tui {
 
                         tokio::spawn(async move {
                             let mut guard = chat_service_clone.lock().await;
-                            if let Ok(mut stream) = guard.send_message_stream(prompt).await {
+                            if let Ok(mut stream) = guard.send_message_stream(prompt, crate::domain::message::MessageRole::User).await {
                                 while let Some(chunk_res) = stream.next().await {
                                     if let Ok(chunk) = chunk_res {
                                         let _ = event_sender_clone
@@ -442,7 +519,7 @@ impl Tui {
                     return Ok(false);
                 }
                 AppEvent::NewSession => {
-                    self.create_new_session();
+                    self.create_new_session().await;
                     return Ok(false);
                 }
                 AppEvent::DeleteSession => {
@@ -471,7 +548,7 @@ impl Tui {
                                 return Ok(false);
                             }
                             event::KeyCode::Char('n') => {
-                                self.create_new_session();
+                                self.create_new_session().await;
                                 return Ok(false);
                             }
                             event::KeyCode::Char('d') => {
@@ -502,7 +579,7 @@ impl Tui {
                                     return Ok(false);
                                 }
                                 event::KeyCode::Char('n') => {
-                                    self.create_new_session();
+                                    self.create_new_session().await;
                                     return Ok(false);
                                 }
                                 event::KeyCode::Char('d') => {
@@ -722,6 +799,14 @@ impl Tui {
                         }
                     }
 
+                    if let View::Shell(ref content) = self.current_view {
+                        if key.code == event::KeyCode::Enter {
+                            let content_to_send = content.clone();
+                            self.current_view = View::Normal;
+                            return self.handle_event(AppEvent::SendMessage(format!("[USER_APPROVED_STDOUT] {}", content_to_send))).await;
+                        }
+                    }
+
                     if let CallStatus::Error(ref err_msg) = self.header.data.status {
                         if key.code == event::KeyCode::Char('d') {
                             self.current_view = View::Secondary(
@@ -760,37 +845,46 @@ impl Tui {
                         self.clear_active_session();
                         return Ok(false);
                     }
-                    // :N goto line — jump to line N in visual mode
-                    if let Some(num_str) = text.strip_prefix(':') {
-                        if let Ok(line) = num_str.trim().parse::<usize>() {
-                            self.chat_area.goto_line(line);
-                            self.input_area.set_mode(Mode::Visual);
-                            return Ok(false);
-                        }
-                    }
                     if text.is_empty() {
                         return Ok(false);
                     }
 
-                    self.chat_area
-                        .push_message(ChatMessageType::User, text.clone());
+                    let (role, display_type, clean_text, should_trigger_llm) = if let Some(stripped) = text.strip_prefix("[TOOL_OUTPUT] ") {
+                        self.last_tool_output = stripped.to_string();
+                        (crate::domain::message::MessageRole::System, ChatMessageType::System, stripped.to_string(), true)
+                    } else if let Some(stripped) = text.strip_prefix("[TOOL_ERROR] ") {
+                        self.last_tool_output = stripped.to_string();
+                        (crate::domain::message::MessageRole::System, ChatMessageType::System, stripped.to_string(), false)
+                    } else if let Some(stripped) = text.strip_prefix("[USER_APPROVED_STDOUT] ") {
+                        self.last_tool_output = stripped.to_string();
+                        (crate::domain::message::MessageRole::System, ChatMessageType::System, stripped.to_string(), true)
+                    } else {
+                        (crate::domain::message::MessageRole::User, ChatMessageType::User, text.clone(), true)
+                    };
 
-                    // Update session title if this is the first message
-                    if let Some(ref mut manager) = self.session_manager {
-                        if let Some(ctx) = manager.get_active_context() {
-                            let has_user_messages = ctx
-                                .messages
-                                .iter()
-                                .any(|m| *m.role() == crate::domain::message::MessageRole::User);
-                            if !has_user_messages {
-                                let title = generate_session_title(&text);
-                                if let Err(e) = manager.update_session_title(title) {
-                                    eprintln!("Failed to update session title: {}", e);
-                                }
-                            }
+                    if !should_trigger_llm {
+                        if let Some(ref mut manager) = self.session_manager {
+                            let _ = manager.add_message(role, clean_text.clone());
                         }
+                        self.chat_area.push_message(display_type, clean_text);
+                        self.header.data.status = CallStatus::Idle;
+                        self.thinking_bar.is_active = false;
+                        return Ok(false);
                     }
 
+                    if let Some(ref mut manager) = self.session_manager {
+                        let _ = manager.add_message(role.clone(), clean_text.clone());
+                    }
+
+                    // For visual display, truncate long tool outputs to 15 lines
+                    let display_text = if role == crate::domain::message::MessageRole::System && clean_text.lines().count() > 15 {
+                        let truncated: String = clean_text.lines().take(15).collect::<Vec<_>>().join("\n");
+                        format!("{}\n\n[... Truncated for display. Press Ctrl+Alt to see full output ...]", truncated)
+                    } else {
+                        clean_text.clone()
+                    };
+
+                    self.chat_area.push_message(display_type, display_text);
                     self.chat_area.clear_ai_buffer();
                     self.chat_area.enable_auto_scroll();
                     self.header.data.status = CallStatus::Active;
@@ -802,12 +896,15 @@ impl Tui {
                     let task_token = cancel_token.clone();
                     self.active_cancel_token = Some(cancel_token);
 
+                    let prompt_to_send = clean_text;
+                    let role_to_send = role;
+
                     tokio::spawn(async move {
                         tokio::select! {
                             _ = task_token.cancelled() => {}
                             _ = async {
                                 let mut chat_service_guard = chat_service_clone.lock().await;
-                                match chat_service_guard.send_message_stream(text).await {
+                                match chat_service_guard.send_message_stream(prompt_to_send, role_to_send).await {
                                     Ok(mut stream) => {
                                         let mut accumulated_response = String::new();
                                         while let Some(stream_item) = stream.next().await {
@@ -823,7 +920,7 @@ impl Tui {
                                         if !accumulated_response.is_empty() && !task_token.is_cancelled() {
                                             let _ = chat_service_guard.finalize_ai_response(accumulated_response).await;
                                         }
-                                        let _ = event_sender_clone.send(AppEvent::LlmResponseEnd { input_tokens: 120, output_tokens: 450 }).await;
+                                        let _ = event_sender_clone.send(AppEvent::LlmResponseEnd { input_tokens: 0, output_tokens: 0 }).await;
                                     }
                                     Err(e) => { let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Service Error: {}", e))).await; }
                                 }
@@ -831,6 +928,7 @@ impl Tui {
                         }
                     });
                 }
+
                 AppEvent::LlmResponseChunk(chunk) => {
                     if chunk.starts_with("LOADED_MODELS:") {
                         let models_str = chunk.replace("LOADED_MODELS:", "");
@@ -854,20 +952,50 @@ impl Tui {
                     input_tokens,
                     output_tokens,
                 } => {
+                    let ai_content = self.chat_area.ai_buffer_content();
+                    
+                    // Add AI message to session manager for persistence
+                    if let Some(ref mut manager) = self.session_manager {
+                        let _ = manager.add_message(crate::domain::message::MessageRole::Assistant, ai_content.clone());
+                    }
+
                     self.chat_area
-                        .push_message(ChatMessageType::AI, self.chat_area.ai_buffer_content());
+                        .push_message(ChatMessageType::AI, ai_content.clone());
                     self.chat_area.clear_ai_buffer();
                     self.status_bar.input_tokens += input_tokens;
                     self.status_bar.output_tokens += output_tokens;
                     self.header.data.status = CallStatus::Idle;
                     self.thinking_bar.is_active = false;
                     self.active_cancel_token = None;
+
+                    // Handle Tool Calls
+                    let chat_service_clone = Arc::clone(&self.chat_service);
+                    let event_sender_clone = self.event_sender.clone();
+                    let tool_input = ai_content.clone();
+                    
+                    tokio::spawn(async move {
+                        let mut guard = chat_service_clone.lock().await;
+                        if let Some(tool_results) = guard.handle_tool_calls(&tool_input).await {
+                            let is_error = tool_results.contains("Error");
+                            
+                            // Feedback visual y envío de vuelta
+                            let prefix = if is_error { "[TOOL_ERROR]" } else { "[TOOL_OUTPUT]" };
+                            let message = format!("{} Here is the result of your tool call. Use this data to answer the user: {}", prefix, tool_results);
+                            
+                            let _ = event_sender_clone.send(AppEvent::SendMessage(message)).await;
+                        }
+                    });
                 }
                 AppEvent::Mouse(mouse) => match mouse.kind {
                     event::MouseEventKind::ScrollUp => self.chat_area.scroll_up_lines(3),
                     event::MouseEventKind::ScrollDown => self.chat_area.scroll_down_lines(3),
                     _ => {}
                 },
+                AppEvent::OpenShellPopup(content) => {
+                    let final_content = content.unwrap_or_else(|| self.last_tool_output.clone());
+                    self.current_view = View::Shell(final_content);
+                    return Ok(false);
+                }
                 AppEvent::Error(e) => {
                     self.status_bar.hint = format!("Error: {}", e);
                     self.header.data.status = CallStatus::Error(e);
@@ -927,6 +1055,21 @@ impl Tui {
                         );
 
                         if let Some(ctx) = manager.get_active_context() {
+                            // Synchronize ChatService history
+                            let chat_service_clone = Arc::clone(&self.chat_service);
+                            let mut chat_service_guard = chat_service_clone.lock().await;
+                            
+                            // Ensure chat exists in service and set as active
+                            let _ = chat_service_guard.create_new_chat_session(loaded_session.id.clone()).await;
+                            let _ = chat_service_guard.set_active_chat(loaded_session.id.clone());
+                            
+                            if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
+                                chat.clear();
+                                for msg in &ctx.messages {
+                                    let _ = chat.add_message(msg.role().clone(), msg.content());
+                                }
+                            }
+
                             for msg in &ctx.messages {
                                 let msg_type = match msg.role() {
                                     crate::domain::message::MessageRole::User => {
@@ -956,7 +1099,7 @@ impl Tui {
         self.current_view = View::Normal;
     }
 
-    fn create_new_session(&mut self) {
+    async fn create_new_session(&mut self) {
         if let Some(ref mut manager) = self.session_manager {
             let session_id = uuid::Uuid::new_v4().to_string();
             let title = format!("Session {}", chrono::Local::now().format("%m-%d %H:%M"));
@@ -970,6 +1113,15 @@ impl Tui {
                         ChatMessageType::System,
                         format!("Created new session: {}", title),
                     );
+
+                    // Sync ChatService
+                    let chat_service_clone = Arc::clone(&self.chat_service);
+                    let mut chat_service_guard = chat_service_clone.lock().await;
+                    let _ = chat_service_guard.create_new_chat_session(session.id.clone()).await;
+                    let _ = chat_service_guard.set_active_chat(session.id.clone());
+                    if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
+                        chat.clear();
+                    }
                 }
                 Err(e) => {
                     self.chat_area.push_message(
