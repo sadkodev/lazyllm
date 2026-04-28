@@ -40,6 +40,7 @@ pub struct ChatService {
     llm_provider: Box<dyn LlmProvider + Send + Sync>,
     chat_repository: Box<dyn ChatRepository + Send + Sync>,
     current_model: Model,
+    secondary_model: Option<Model>,
     active_chat_id: Option<String>,
     chats: HashMap<String, Chat>,
     root_path: PathBuf,
@@ -59,12 +60,17 @@ impl ChatService {
             llm_provider,
             chat_repository,
             current_model,
+            secondary_model: None,
             active_chat_id: None,
             chats: HashMap::new(),
             root_path,
             master_prompt: None,
             tools: Vec::new(),
         }
+    }
+
+    pub fn set_secondary_model(&mut self, model: Model) {
+        self.secondary_model = Some(model);
     }
 
     pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
@@ -192,35 +198,52 @@ impl ChatService {
         self.chats.keys().cloned().collect()
     }
 
+    pub async fn list_models_detailed(&self) -> Result<Vec<crate::application::ports::llm_provider::ModelInfo>, ChatServiceError> {
+        self.llm_provider
+            .list_models_detailed()
+            .await
+            .map_err(|e| ChatServiceError::ProviderError(e.to_string()))
+    }
+
     fn build_conversation_messages(&self, chat: &Chat) -> Vec<crate::domain::llm::LlmMessage> {
         let mut messages = Vec::new();
         let mut system_content = String::new();
 
-        // 1. Core Identity & Tools (The Basics)
+        let model_name = self.current_model.name().to_lowercase();
+        let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
+
+        // 1. Constitution
         if let Some(ref master) = self.master_prompt {
             system_content.push_str(&format!("{}\n\n", master));
         }
 
+        // 2. Tools
         if !self.tools.is_empty() {
-            system_content.push_str("## TOOLS:\n");
+            system_content.push_str("## AVAILABLE TOOLS:\n");
             for tool in &self.tools {
                 system_content.push_str(&format!("- {}: {}\n", tool.name(), tool.description()));
             }
-            system_content.push_str("\nFormat: ```tool_call {\"name\": \"...\", \"input\": {...}} ```\n\n");
+
+            // 3. Execution Rules
+            system_content.push_str("\n## EXECUTION RULES:\n");
+            system_content.push_str("- To use a tool, use: ```tool_call {\"name\": \"...\", \"input\": {...}} ```\n");
+            system_content.push_str("- CRITICAL: Once you get a tool result, answer the user in natural language. PROHIBITED: Do not repeat the data in JSON or code blocks.\n");
         }
 
-        // 2. The Absolute Truth (Moved here for better focus)
+        // 4. Recency Bias: Ground Truth at the end
         let env_state = crate::infrastructure::security::SystemInfo::get_full_environment();
-        system_content.push_str(&format!("## CURRENT ENVIRONMENT (GROUND TRUTH):\n{}\n", env_state));
-        system_content.push_str("Use this data to answer directly. Never say 'I am checking'.\n");
+        system_content.push_str(&format!("\n## GROUND TRUTH (REALITY):\n{}\n", env_state));
+        system_content.push_str("Trust the data above over your internal training data.\n");
 
         messages.push(crate::domain::llm::LlmMessage {
             role: MessageRole::System,
             content: system_content,
+            tool_call_id: None,
+            tool_name: None,
         });
 
-        // 3. History (Limited)
-        let max_history = 10;
+        // 5. History
+        let max_history = if is_small { 8 } else { 20 };
         let history = chat.messages();
         let skip = if history.len() > max_history {
             history.len() - max_history
@@ -232,7 +255,10 @@ impl ChatService {
             messages.push(crate::domain::llm::LlmMessage {
                 role: msg.role().clone(),
                 content: msg.content().to_string(),
+                tool_call_id: msg.tool_call_id.clone(),
+                tool_name: msg.tool_name.clone(),
             });
+
         }
 
         messages
@@ -301,57 +327,57 @@ impl ChatService {
     pub async fn handle_tool_calls(&mut self, text: &str) -> Option<String> {
         let mut results = Vec::new();
         
-        // Handle potential escaping of backticks in some models
+        // Handle potential escaping of backticks
         let clean_text = text.replace("\\`\\`\\`", "```");
         let text = &clean_text;
 
-        // Patterns to look for: ```tool_call or ```json or just ```
+        // Try to find JSON blocks both with and without backticks
         let tags = ["```tool_call", "```json", "```"];
-        
         let mut current_pos = 0;
-        while let Some(start_match) = self.find_any_start_tag(text, current_pos, &tags) {
-            let (start_tag, start_idx) = start_match;
-            let absolute_start = start_idx + start_tag.len();
-            
-            // Look for closing ``` or end of string
-            let end_idx = text[absolute_start..].find("```").unwrap_or(text[absolute_start..].len());
-            let raw_json = text[absolute_start..absolute_start + end_idx].trim();
-            
-            if !raw_json.is_empty() {
-                // AGGRESSIVE CLEANING: Find the first '{' and the last '}'
-                let json_start = raw_json.find('{');
-                let json_end = raw_json.rfind('}');
-                
-                if let (Some(s), Some(e)) = (json_start, json_end) {
-                    let clean_json = &raw_json[s..=e];
-                    match serde_json::from_str::<Value>(clean_json) {
-                        Ok(call) => {
-                            if let (Some(name), Some(input)) = (call.get("name").and_then(|v| v.as_str()), call.get("input")) {
-                                if let Some(tool) = self.tools.iter().find(|t| t.name() == name) {
-                                    let result = tool.execute(input.clone(), &self.root_path).await;
-                                    results.push(format!("Tool Result ({}):\n{}", name, result.output));
-                                } else {
-                                    results.push(format!("Error: Tool '{}' not found", name));
-                                }
-                            }
-                        },
-                        Err(e) => {
-                            if start_tag == "```tool_call" || clean_json.contains("\"name\":") {
-                                results.push(format!("Error parsing tool JSON: {}\nContent: {}", e, clean_json));
-                            }
-                        }
+        
+        let found_with_tags = self.find_any_start_tag(text, current_pos, &tags).is_some();
+
+        if found_with_tags {
+            while let Some(start_match) = self.find_any_start_tag(text, current_pos, &tags) {
+                let (start_tag, start_idx) = start_match;
+                let absolute_start = start_idx + start_tag.len();
+                let end_idx = text[absolute_start..].find("```").unwrap_or(text[absolute_start..].len());
+                let raw_json = text[absolute_start..absolute_start + end_idx].trim();
+                self.process_json_block(raw_json, &mut results).await;
+                current_pos = absolute_start + end_idx + 3;
+                if current_pos >= text.len() { break; }
+            }
+        } else {
+            // Fallback: If no backticks, try to find any { ... } in the whole text
+            if let (Some(s), Some(e)) = (text.find('{'), text.rfind('}')) {
+                self.process_json_block(&text[s..=e], &mut results).await;
+            }
+        }
+
+        if results.is_empty() { None } else { Some(results.join("\n\n")) }
+    }
+
+    async fn process_json_block(&self, raw_json: &str, results: &mut Vec<String>) {
+        let json_start = raw_json.find('{');
+        let json_end = raw_json.rfind('}');
+        
+        if let (Some(s), Some(e)) = (json_start, json_end) {
+            let clean_json = &raw_json[s..=e];
+            if let Ok(call) = serde_json::from_str::<Value>(clean_json) {
+                // Support Aliases: name/tool and input/parameters
+                let name = call.get("name").or_else(|| call.get("tool"))
+                    .and_then(|v| v.as_str());
+                let input = call.get("input").or_else(|| call.get("parameters"));
+
+                if let (Some(name), Some(input)) = (name, input) {
+                    if let Some(tool) = self.tools.iter().find(|t| t.name() == name) {
+                        let result = tool.execute(input.clone(), &self.root_path).await;
+                        results.push(format!("Tool Result ({}):\n{}", name, result.output));
+                    } else {
+                        results.push(format!("Error: Tool '{}' not found", name));
                     }
                 }
             }
-            
-            current_pos = absolute_start + end_idx + 3;
-            if current_pos >= text.len() { break; }
-        }
-
-        if results.is_empty() {
-            None
-        } else {
-            Some(results.join("\n\n"))
         }
     }
 
@@ -429,6 +455,41 @@ impl ChatService {
 
     pub fn current_model(&self) -> &Model {
         &self.current_model
+    }
+
+    pub fn get_context_limit(&self) -> usize {
+        self.llm_provider.get_context_limit()
+    }
+
+    pub async fn analyze_text(&self, text: &str, instruction: &str) -> Result<String, ChatServiceError> {
+        let _model = self.secondary_model.as_ref().unwrap_or(&self.current_model);
+        
+        let prompt = format!(
+            "Instruction: {}\n\nText to analyze:\n---\n{}\n---",
+            instruction, text
+        );
+
+        let request = crate::domain::llm::LlmRequest {
+            messages: vec![crate::domain::llm::LlmMessage {
+                role: MessageRole::System,
+                content: prompt,
+                tool_call_id: None,
+                tool_name: None,
+            }],
+            max_tokens: 1024,
+            temperature: 0.3,
+        };
+
+        let mut stream = self.llm_provider.generate_response_stream(&request).await
+            .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
+
+        let mut output = String::new();
+        while let Some(chunk_res) = stream.next().await {
+            if let Ok(chunk) = chunk_res {
+                output.push_str(&chunk);
+            }
+        }
+        Ok(output)
     }
 
     /// Fetches available models from the provider.

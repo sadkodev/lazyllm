@@ -1,77 +1,52 @@
+use async_trait::async_trait;
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
-use crate::{
-    application::ports::llm_provider::LlmProvider,
-    domain::llm::{LlmError, LlmRequest},
-};
-use async_trait::async_trait;
-use futures::{Stream, StreamExt};
-use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use crate::application::ports::llm_provider::{LlmProvider, StatusLLM, ModelInfo};
+use crate::domain::llm::{LlmError, LlmRequest};
 
-#[derive(Debug, Serialize)]
-struct GeminiRequest {
-    contents: Vec<GeminiContent>,
-    #[serde(rename = "systemInstruction", skip_serializing_if = "Option::is_none")]
-    system_instruction: Option<GeminiContent>,
-    #[serde(rename = "generationConfig")]
-    generation_config: GeminiGenerationConfig,
+pub struct GeminiProvider {
+    api_key: String,
+    model: String,
+    client: reqwest::Client,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
+struct GeminiRequest {
+    contents: Vec<GeminiContent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_instruction: Option<GeminiContent>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct GeminiContent {
     #[serde(skip_serializing_if = "Option::is_none")]
     role: Option<String>,
     parts: Vec<GeminiPart>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize, Deserialize)]
 struct GeminiPart {
     text: String,
 }
 
-#[derive(Debug, Serialize)]
-struct GeminiGenerationConfig {
-    temperature: f32,
-    #[serde(rename = "maxOutputTokens")]
-    max_output_tokens: u32,
+#[derive(Deserialize)]
+struct GeminiResponse {
+    candidates: Vec<GeminiCandidate>,
 }
 
-#[derive(Debug, Deserialize)]
-struct GeminiStreamResponse {
-    candidates: Option<Vec<GeminiCandidate>>,
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct GeminiCandidate {
-    content: Option<GeminiResponseContent>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GeminiResponseContent {
-    parts: Vec<GeminiResponsePart>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GeminiResponsePart {
-    text: Option<String>,
-}
-
-pub struct GeminiProvider {
-    client: Client,
-    api_key: String,
-    model: String,
-    timeout_secs: u64,
+    content: GeminiContent,
 }
 
 impl GeminiProvider {
-    /// Creates a new Gemini provider with the specified API key and model.
-    pub fn new(api_key: String, model: String, timeout_secs: u64) -> Self {
+    pub fn new(api_key: String, model: String) -> Self {
         Self {
-            client: Client::new(),
             api_key,
             model,
-            timeout_secs,
+            client: reqwest::Client::new(),
         }
     }
 }
@@ -81,7 +56,7 @@ impl LlmProvider for GeminiProvider {
     async fn generate_response_stream(
         &self,
         request: &LlmRequest,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<String, LlmError>> + Send>>, LlmError> {
+    ) -> Result<Pin<Box<dyn futures::Stream<Item = Result<String, LlmError>> + Send>>, LlmError> {
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?key={}",
             self.model, self.api_key
@@ -99,6 +74,13 @@ impl LlmProvider for GeminiProvider {
                     contents.push(GeminiContent {
                         role: Some("user".to_string()),
                         parts: vec![GeminiPart { text: msg.content.clone() }],
+                    });
+                }
+                crate::domain::message::MessageRole::Tool => {
+                    let content = format!("[TOOL_RESULT: {}]\n{}", msg.tool_name.as_deref().unwrap_or("tool"), msg.content);
+                    contents.push(GeminiContent {
+                        role: Some("user".to_string()),
+                        parts: vec![GeminiPart { text: content }],
                     });
                 }
                 crate::domain::message::MessageRole::Assistant => {
@@ -119,83 +101,76 @@ impl LlmProvider for GeminiProvider {
         let gemini_req = GeminiRequest {
             contents,
             system_instruction,
-            generation_config: GeminiGenerationConfig {
-                temperature: request.temperature,
-                max_output_tokens: request.max_tokens,
-            },
         };
 
         let resp = self
             .client
             .post(&url)
             .json(&gemini_req)
-            .timeout(std::time::Duration::from_secs(self.timeout_secs))
             .send()
             .await
             .map_err(|e| LlmError::Transport(e.to_string()))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let err_text = resp.text().await.unwrap_or_default();
             return Err(LlmError::Provider(format!(
-                "Gemini returned status {}: {}",
-                status, body
+                "Gemini error ({}): {}",
+                status,
+                err_text
             )));
         }
 
-        let stream = resp.bytes_stream().map(|chunk_result| {
-            chunk_result
-                .map_err(|e| LlmError::Transport(e.to_string()))
-                .and_then(|chunk| {
-                    let text = String::from_utf8_lossy(&chunk);
-                    let results: Result<Vec<String>, LlmError> = text
-                        .lines()
-                        .filter(|line| !line.trim().is_empty())
-                        .filter_map(|line| match line.strip_prefix("data: ") {
-                            Some("[DONE]") => None,
-                            Some(json_content) if !json_content.trim().is_empty() => {
-                                Some(json_content)
+        let stream = resp.bytes_stream().map(|item| {
+            match item {
+                Ok(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    if let Ok(responses) = serde_json::from_str::<Vec<GeminiResponse>>(&text) {
+                        let mut content = String::new();
+                        for r in responses {
+                            for cand in r.candidates {
+                                for part in cand.content.parts {
+                                    content.push_str(&part.text);
+                                }
                             }
-                            _ => None,
-                        })
-                        .map(|json_str| {
-                            serde_json::from_str::<GeminiStreamResponse>(json_str)
-                                .map_err(|e| {
-                                    LlmError::Parse(format!("Failed to parse chunk: {}", e))
-                                })
-                                .and_then(|response| {
-                                    response
-                                        .candidates
-                                        .and_then(|candidates| candidates.into_iter().next())
-                                        .and_then(|candidate| candidate.content)
-                                        .and_then(|content| content.parts.into_iter().next())
-                                        .and_then(|part| part.text)
-                                        .ok_or_else(|| {
-                                            LlmError::Parse(
-                                                "No text content in response".to_string(),
-                                            )
-                                        })
-                                })
-                        })
-                        .collect();
-
-                    results.map(|chunks| chunks.join(""))
-                })
+                        }
+                        Ok(content)
+                    } else {
+                        Ok(String::new())
+                    }
+                }
+                Err(e) => Err(LlmError::Transport(e.to_string())),
+            }
         });
+
         Ok(Box::pin(stream))
     }
 
-    async fn generate_status(
-        &self,
-    ) -> Result<crate::application::ports::llm_provider::StatusLLM, LlmError> {
-        Ok(crate::application::ports::llm_provider::StatusLLM::Ready)
+    async fn generate_status(&self) -> Result<StatusLLM, LlmError> {
+        Ok(StatusLLM::Ready)
     }
 
     async fn list_models(&self) -> Result<Vec<String>, LlmError> {
         Ok(vec![
-            "gemini-1.5-pro".to_string(),
             "gemini-1.5-flash".to_string(),
-            "gemini-pro".to_string(),
+            "gemini-1.5-pro".to_string(),
+            "gemini-2.0-flash-exp".to_string(),
         ])
+    }
+
+    async fn list_models_detailed(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        Ok(vec![
+            ModelInfo { name: "gemini-1.5-flash".to_string(), context_length: Some(1000000) },
+            ModelInfo { name: "gemini-1.5-pro".to_string(), context_length: Some(2000000) },
+            ModelInfo { name: "gemini-2.0-flash-exp".to_string(), context_length: Some(1000000) },
+        ])
+    }
+
+    fn get_context_limit(&self) -> usize {
+        if self.model.contains("pro") {
+            2000000
+        } else {
+            1000000
+        }
     }
 }

@@ -1,0 +1,1312 @@
+
+  
+dame un tree de los archivos importantes de este proyecto.
+---
+
+󰽘  
+
+{                                                                                                                                               
+  "name": "map_file",                                                                                                                           
+  "input": {                                                                                                                                    
+    "max_depth": 3                                                                                                                              
+  }                                                                                                                                             
+}                                                                                                                                               
+
+---
+
+  
+Tool Result (map_file):
+.gitignore
+docs /
+ assets /
+ wrong_screenshot.png
+ modules /
+ domain.md
+ ui.md
+ application.md
+ util.md
+ infrastructure.md
+ guides /
+ configuration.md
+ getting_started.md
+ api /
+ domain_entities.md
+ chat_service.md
+ architecture /
+ overview.md
+ mermaid.md
+ index.md
+ design.md /
+ .gitignore
+ tsconfig.base.json
+ docs /
+ .git /
+ turbo.json
+ README.md
+ .agents /
+ .github /
+ LICENSE
+ package.json
+ CONTRIBUTING.md
+ packages /
+ node_modules /
+ skills-lock.json
+ bun.lock
+ examples /
+.git /
+ ORIG_HEAD
+ objects /
+ 4a /
+ 92 /
+ pack /
+ 52 /
+ 58 /
+ b9 /
+ bd /
+ 1a /
+ 38 /
+ 50 /
+ 2c /
+ 5b /
+ fd /
+ f7 /
+ ab /
+ f6 /
+ 56 /
+ ec /
+ 36 /
+ a2 /
+ 3c /
+ 3d /
+ 4f /
+ 07 /
+ d9 /
+ c9 /
+ 5c /
+ 22 /
+ 5a /
+ ff /
+ 0e /
+ 6f /
+ fe /
+ ef /
+ 48 /
+ 20 /
+ 34 /
+ 57 /
+ 5f /
+ ce /
+ 55 /
+ 09 /
+ 0d /
+ 7d /
+ 6d /
+ 40 /
+ 9c /
+ 45 /
+ 51 /
+ 77 /
+ 7c /
+ 63 /
+ 27 /
+ 59 /
+ 11 /
+ a1 /
+ e6 /
+ af /
+ 4b /
+ 7b /
+ ee /
+ 4c /
+ 18 /
+ b1 /
+ fa /
+ e2 /
+ f3 /
+ 1e /
+ 1f /
+ 1d /
+ 08 /
+ 3e /
+ 4e /
+ 97 /
+ d5 /
+ 0b /
+ c2 /
+ 0c /
+ eb /
+ 6a /
+ 5d /
+ 3b /
+ 12 /
+ f8 /
+ 42 /
+ 66 /
+ d7 /
+ 00 /
+ 8c /
+ f4 /
+ e8 /
+ a7 /
+ 5e /
+ 7e /
+ aa /
+ 0a /
+ 90 /
+ 2d /
+ 65 /
+ 0f /
+ 25 /
+ 32 /
+ 03 /
+ 70 /
+ 79 /
+ c1 /
+ c7 /
+ ba /
+ 3f /
+ dc /
+ c4 /
+ 26 /
+ 60 /
+ 86 /
+ b7 /
+ 21 /
+ 91 /
+ 80 /
+ 39 /
+ 62 /
+ 2b /
+ 72 /
+ 30 /
+ 74 /
+ 14 /
+ d3 /
+ ed /
+ 9b /
+ 19 /
+ 8d /
+ 04 /
+ f1 /
+ 33 /
+ 43 /
+ 89 /
+ bc /
+ 88 /
+ 8a /
+ d0 /
+ db /
+ 29 /
+ fb /
+ 68 /
+ c0 /
+ 2f /
+ 82 /
+ d2 /
+ 01 /
+ d8 /
+ a8 /
+ a0 /
+ 17 /
+ 41 /
+ 2a /
+ 1b /
+ d1 /
+ cb /
+ e1 /
+ f0 /
+ 35 /
+ 87 /
+ d6 /
+ 8b /
+ 81 /
+ b0 /
+ info /
+ 73 /
+ 23 /
+ dd /
+ 31 /
+ df /
+ 9a /
+ c8 /
+ ad /
+ 46 /
+ 69 /
+ 4d /
+ 8f /
+ e4 /
+ b4 /
+ 9e /
+ ac /
+ c3 /
+ e7 /
+ 16 /
+ 84 /
+ 9d /
+ de /
+ cc /
+ 71 /
+ da /
+ index
+ opencode
+ HEAD
+ config
+ packed-refs
+ refs /
+ remotes /
+ tags /
+ heads /
+ logs /
+ HEAD
+ refs /
+ FETCH_HEAD
+ hooks /
+ pre-receive.sample
+ pre-commit.sample
+ update.sample
+ pre-push.sample
+ post-update.sample
+ pre-applypatch.sample
+ sendemail-validate.sample
+ pre-merge-commit.sample
+ pre-rebase.sample
+ prepare-commit-msg.sample
+ push-to-checkout.sample
+ fsmonitor-watchman.sample
+ commit-msg.sample
+ applypatch-msg.sample
+ info /
+ exclude
+ COMMIT_EDITMSG
+ description
+Cargo.toml
+README.md
+themes.toml
+LICENSE
+Cargo.lock
+conductor /
+ markdown-spaces-fix.md
+lazyllm.toml
+CONTRIBUTING.md
+GEMINI.md
+target /
+ flycheck0 /
+ stdout
+ stderr
+ release /
+ build /
+ lazyllm
+ .fingerprint /
+ lazyllm.d
+ liblazyllm.d
+ liblazyllm.rlib
+ .cargo-lock
+ incremental /
+ deps /
+ examples /
+ CACHEDIR.TAG
+ .rustc_info.json
+ debug /
+ build /
+ lazyllm
+ .fingerprint /
+ lazyllm.d
+ liblazyllm.d
+ liblazyllm.rlib
+ .cargo-lock
+ incremental /
+ deps /
+ examples /
+src /
+ prelude.rs
+ main.rs
+ util.rs
+ application /
+ ports /
+ mod.rs
+ debug_logger.rs
+ session /
+ use_cases /
+ ui /
+ tui.rs
+ mod.rs
+ components /
+ event.rs
+ handler /
+ icons.rs
+ lib.rs
+ domain /
+ context.rs
+ mod.rs
+ tool.rs
+ session.rs
+ shortcut.rs
+ message.rs
+ theme.rs
+ config.rs
+ model.rs
+ chat.rs
+ rag.rs
+ security.rs
+ llm.rs
+ infrastructure /
+ context /
+ llm /
+ config /
+ mod.rs
+ session /
+ repository /
+ llm_api.rs
+ security /
+ tools /
+ error.rs
+examples /
+---
+
+󰽘  
+
+{                                                                                                                                               
+  "name": "map_file",                                                                                                                           
+  "input": {                                                                                                                                    
+    "max_depth": 3                                                                                                                              
+  }                                                                                                                                             
+}                                                                                                                                               
+
+---
+
+  
+Tool Result (map_file):
+.gitignore
+docs /
+ assets /
+ wrong_screenshot.png
+ modules /
+ domain.md
+ ui.md
+ application.md
+ util.md
+ infrastructure.md
+ guides /
+ configuration.md
+ getting_started.md
+ api /
+ domain_entities.md
+ chat_service.md
+ architecture /
+ overview.md
+ mermaid.md
+ index.md
+ design.md /
+ .gitignore
+ tsconfig.base.json
+ docs /
+ .git /
+ turbo.json
+ README.md
+ .agents /
+ .github /
+ LICENSE
+ package.json
+ CONTRIBUTING.md
+ packages /
+ node_modules /
+ skills-lock.json
+ bun.lock
+ examples /
+.git /
+ ORIG_HEAD
+ objects /
+ 4a /
+ 92 /
+ pack /
+ 52 /
+ 58 /
+ b9 /
+ bd /
+ 1a /
+ 38 /
+ 50 /
+ 2c /
+ 5b /
+ fd /
+ f7 /
+ ab /
+ f6 /
+ 56 /
+ ec /
+ 36 /
+ a2 /
+ 3c /
+ 3d /
+ 4f /
+ 07 /
+ d9 /
+ c9 /
+ 5c /
+ 22 /
+ 5a /
+ ff /
+ 0e /
+ 6f /
+ fe /
+ ef /
+ 48 /
+ 20 /
+ 34 /
+ 57 /
+ 5f /
+ ce /
+ 55 /
+ 09 /
+ 0d /
+ 7d /
+ 6d /
+ 40 /
+ 9c /
+ 45 /
+ 51 /
+ 77 /
+ 7c /
+ 63 /
+ 27 /
+ 59 /
+ 11 /
+ a1 /
+ e6 /
+ af /
+ 4b /
+ 7b /
+ ee /
+ 4c /
+ 18 /
+ b1 /
+ fa /
+ e2 /
+ f3 /
+ 1e /
+ 1f /
+ 1d /
+ 08 /
+ 3e /
+ 4e /
+ 97 /
+ d5 /
+ 0b /
+ c2 /
+ 0c /
+ eb /
+ 6a /
+ 5d /
+ 3b /
+ 12 /
+ f8 /
+ 42 /
+ 66 /
+ d7 /
+ 00 /
+ 8c /
+ f4 /
+ e8 /
+ a7 /
+ 5e /
+ 7e /
+ aa /
+ 0a /
+ 90 /
+ 2d /
+ 65 /
+ 0f /
+ 25 /
+ 32 /
+ 03 /
+ 70 /
+ 79 /
+ c1 /
+ c7 /
+ ba /
+ 3f /
+ dc /
+ c4 /
+ 26 /
+ 60 /
+ 86 /
+ b7 /
+ 21 /
+ 91 /
+ 80 /
+ 39 /
+ 62 /
+ 2b /
+ 72 /
+ 30 /
+ 74 /
+ 14 /
+ d3 /
+ ed /
+ 9b /
+ 19 /
+ 8d /
+ 04 /
+ f1 /
+ 33 /
+ 43 /
+ 89 /
+ bc /
+ 88 /
+ 8a /
+ d0 /
+ db /
+ 29 /
+ fb /
+ 68 /
+ c0 /
+ 2f /
+ 82 /
+ d2 /
+ 01 /
+ d8 /
+ a8 /
+ a0 /
+ 17 /
+ 41 /
+ 2a /
+ 1b /
+ d1 /
+ cb /
+ e1 /
+ f0 /
+ 35 /
+ 87 /
+ d6 /
+ 8b /
+ 81 /
+ b0 /
+ info /
+ 73 /
+ 23 /
+ dd /
+ 31 /
+ df /
+ 9a /
+ c8 /
+ ad /
+ 46 /
+ 69 /
+ 4d /
+ 8f /
+ e4 /
+ b4 /
+ 9e /
+ ac /
+ c3 /
+ e7 /
+ 16 /
+ 84 /
+ 9d /
+ de /
+ cc /
+ 71 /
+ da /
+ index
+ opencode
+ HEAD
+ config
+ packed-refs
+ refs /
+ remotes /
+ tags /
+ heads /
+ logs /
+ HEAD
+ refs /
+ FETCH_HEAD
+ hooks /
+ pre-receive.sample
+ pre-commit.sample
+ update.sample
+ pre-push.sample
+ post-update.sample
+ pre-applypatch.sample
+ sendemail-validate.sample
+ pre-merge-commit.sample
+ pre-rebase.sample
+ prepare-commit-msg.sample
+ push-to-checkout.sample
+ fsmonitor-watchman.sample
+ commit-msg.sample
+ applypatch-msg.sample
+ info /
+ exclude
+ COMMIT_EDITMSG
+ description
+Cargo.toml
+README.md
+themes.toml
+LICENSE
+Cargo.lock
+conductor /
+ markdown-spaces-fix.md
+lazyllm.toml
+CONTRIBUTING.md
+GEMINI.md
+target /
+ flycheck0 /
+ stdout
+ stderr
+ release /
+ build /
+ lazyllm
+ .fingerprint /
+ lazyllm.d
+ liblazyllm.d
+ liblazyllm.rlib
+ .cargo-lock
+ incremental /
+ deps /
+ examples /
+ CACHEDIR.TAG
+ .rustc_info.json
+ debug /
+ build /
+ lazyllm
+ .fingerprint /
+ lazyllm.d
+ liblazyllm.d
+ liblazyllm.rlib
+ .cargo-lock
+ incremental /
+ deps /
+ examples /
+src /
+ prelude.rs
+ main.rs
+ util.rs
+ application /
+ ports /
+ mod.rs
+ debug_logger.rs
+ session /
+ use_cases /
+ ui /
+ tui.rs
+ mod.rs
+ components /
+ event.rs
+ handler /
+ icons.rs
+ lib.rs
+ domain /
+ context.rs
+ mod.rs
+ tool.rs
+ session.rs
+ shortcut.rs
+ message.rs
+ theme.rs
+ config.rs
+ model.rs
+ chat.rs
+ rag.rs
+ security.rs
+ llm.rs
+ infrastructure /
+ context /
+ llm /
+ config /
+ mod.rs
+ session /
+ repository /
+ llm_api.rs
+ security /
+ tools /
+ error.rs
+examples /
+---
+
+󰽘  
+
+{                                                                                                                                               
+  "name": "map_file",                                                                                                                           
+  "input": {                                                                                                                                    
+    "max_depth": 3                                                                                                                              
+  }                                                                                                                                             
+}                                                                                                                                               
+
+---
+
+  
+Tool Result (map_file):
+.gitignore
+docs /
+ assets /
+ wrong_screenshot.png
+ modules /
+ domain.md
+ ui.md
+ application.md
+ util.md
+ infrastructure.md
+ guides /
+ configuration.md
+ getting_started.md
+ api /
+ domain_entities.md
+ chat_service.md
+ architecture /
+ overview.md
+ mermaid.md
+ index.md
+ design.md /
+ .gitignore
+ tsconfig.base.json
+ docs /
+ .git /
+ turbo.json
+ README.md
+ .agents /
+ .github /
+ LICENSE
+ package.json
+ CONTRIBUTING.md
+ packages /
+ node_modules /
+ skills-lock.json
+ bun.lock
+ examples /
+.git /
+ ORIG_HEAD
+ objects /
+ 4a /
+ 92 /
+ pack /
+ 52 /
+ 58 /
+ b9 /
+ bd /
+ 1a /
+ 38 /
+ 50 /
+ 2c /
+ 5b /
+ fd /
+ f7 /
+ ab /
+ f6 /
+ 56 /
+ ec /
+ 36 /
+ a2 /
+ 3c /
+ 3d /
+ 4f /
+ 07 /
+ d9 /
+ c9 /
+ 5c /
+ 22 /
+ 5a /
+ ff /
+ 0e /
+ 6f /
+ fe /
+ ef /
+ 48 /
+ 20 /
+ 34 /
+ 57 /
+ 5f /
+ ce /
+ 55 /
+ 09 /
+ 0d /
+ 7d /
+ 6d /
+ 40 /
+ 9c /
+ 45 /
+ 51 /
+ 77 /
+ 7c /
+ 63 /
+ 27 /
+ 59 /
+ 11 /
+ a1 /
+ e6 /
+ af /
+ 4b /
+ 7b /
+ ee /
+ 4c /
+ 18 /
+ b1 /
+ fa /
+ e2 /
+ f3 /
+ 1e /
+ 1f /
+ 1d /
+ 08 /
+ 3e /
+ 4e /
+ 97 /
+ d5 /
+ 0b /
+ c2 /
+ 0c /
+ eb /
+ 6a /
+ 5d /
+ 3b /
+ 12 /
+ f8 /
+ 42 /
+ 66 /
+ d7 /
+ 00 /
+ 8c /
+ f4 /
+ e8 /
+ a7 /
+ 5e /
+ 7e /
+ aa /
+ 0a /
+ 90 /
+ 2d /
+ 65 /
+ 0f /
+ 25 /
+ 32 /
+ 03 /
+ 70 /
+ 79 /
+ c1 /
+ c7 /
+ ba /
+ 3f /
+ dc /
+ c4 /
+ 26 /
+ 60 /
+ 86 /
+ b7 /
+ 21 /
+ 91 /
+ 80 /
+ 39 /
+ 62 /
+ 2b /
+ 72 /
+ 30 /
+ 74 /
+ 14 /
+ d3 /
+ ed /
+ 9b /
+ 19 /
+ 8d /
+ 04 /
+ f1 /
+ 33 /
+ 43 /
+ 89 /
+ bc /
+ 88 /
+ 8a /
+ d0 /
+ db /
+ 29 /
+ fb /
+ 68 /
+ c0 /
+ 2f /
+ 82 /
+ d2 /
+ 01 /
+ d8 /
+ a8 /
+ a0 /
+ 17 /
+ 41 /
+ 2a /
+ 1b /
+ d1 /
+ cb /
+ e1 /
+ f0 /
+ 35 /
+ 87 /
+ d6 /
+ 8b /
+ 81 /
+ b0 /
+ info /
+ 73 /
+ 23 /
+ dd /
+ 31 /
+ df /
+ 9a /
+ c8 /
+ ad /
+ 46 /
+ 69 /
+ 4d /
+ 8f /
+ e4 /
+ b4 /
+ 9e /
+ ac /
+ c3 /
+ e7 /
+ 16 /
+ 84 /
+ 9d /
+ de /
+ cc /
+ 71 /
+ da /
+ index
+ opencode
+ HEAD
+ config
+ packed-refs
+ refs /
+ remotes /
+ tags /
+ heads /
+ logs /
+ HEAD
+ refs /
+ FETCH_HEAD
+ hooks /
+ pre-receive.sample
+ pre-commit.sample
+ update.sample
+ pre-push.sample
+ post-update.sample
+ pre-applypatch.sample
+ sendemail-validate.sample
+ pre-merge-commit.sample
+ pre-rebase.sample
+ prepare-commit-msg.sample
+ push-to-checkout.sample
+ fsmonitor-watchman.sample
+ commit-msg.sample
+ applypatch-msg.sample
+ info /
+ exclude
+ COMMIT_EDITMSG
+ description
+Cargo.toml
+README.md
+themes.toml
+LICENSE
+Cargo.lock
+conductor /
+ markdown-spaces-fix.md
+lazyllm.toml
+CONTRIBUTING.md
+GEMINI.md
+target /
+ flycheck0 /
+ stdout
+ stderr
+ release /
+ build /
+ lazyllm
+ .fingerprint /
+ lazyllm.d
+ liblazyllm.d
+ liblazyllm.rlib
+ .cargo-lock
+ incremental /
+ deps /
+ examples /
+ CACHEDIR.TAG
+ .rustc_info.json
+ debug /
+ build /
+ lazyllm
+ .fingerprint /
+ lazyllm.d
+ liblazyllm.d
+ liblazyllm.rlib
+ .cargo-lock
+ incremental /
+ deps /
+ examples /
+src /
+ prelude.rs
+ main.rs
+ util.rs
+ application /
+ ports /
+ mod.rs
+ debug_logger.rs
+ session /
+ use_cases /
+ ui /
+ tui.rs
+ mod.rs
+ components /
+ event.rs
+ handler /
+ icons.rs
+ lib.rs
+ domain /
+ context.rs
+ mod.rs
+ tool.rs
+ session.rs
+ shortcut.rs
+ message.rs
+ theme.rs
+ config.rs
+ model.rs
+ chat.rs
+ rag.rs
+ security.rs
+ llm.rs
+ infrastructure /
+ context /
+ llm /
+ config /
+ mod.rs
+ session /
+ repository /
+ llm_api.rs
+ security /
+ tools /
+ error.rs
+examples /
+---
+
+󰽘  
+</think>
+
+Based on the detailed file structure you've provided, it looks like you're working with a Rust project that follows a typical modular structure, 
+likely for a CLI or GUI application. Here's a breakdown of the key components and what they might represent:
+
+---
+
+### Root Directory Structure
+
+.                                                                                                                                               
+├── .gitignore                                                                                                                                  
+├── Cargo.toml                                                                                                                                  
+├── Cargo.lock                                                                                                                                  
+├── README.md                                                                                                                                   
+├── themes.toml                                                                                                                                 
+├── lazyllm.toml                                                                                                                                
+├── CONTRIBUTING.md                                                                                                                             
+├── GEMINI.md                                                                                                                                   
+├── .git                                                                                                                                        
+│   └── ORIG_HEAD                                                                                                                               
+├── target                                                                                                                                      
+│   ├── flycheck0                                                                                                                               
+│   │   ├── stdout                                                                                                                              
+│   │   └── stderr                                                                                                                              
+│   ├── release                                                                                                                                 
+│   │   ├── build                                                                                                                               
+│   │   ├── lazyllm                                                                                                                             
+│   │   ├── .fingerprint                                                                                                                        
+│   │   ├── lazyllm.d                                                                                                                           
+│   │   ├── liblazyllm.d                                                                                                                        
+│   │   ├── liblazyllm.rlib                                                                                                                     
+│   │   ├── .cargo-lock                                                                                                                         
+│   │   └── incremental                                                                                                                         
+│   │       └── deps                                                                                                                            
+│   │           └── examples                                                                                                                    
+│   ├── CACHEDIR.TAG                                                                                                                            
+│   ├── .rustc_info.json                                                                                                                        
+│   └── debug                                                                                                                                   
+│       ├── build                                                                                                                               
+│       ├── lazyllm                                                                                                                             
+│       ├── .fingerprint                                                                                                                        
+│       ├── lazyllm.d                                                                                                                           
+│       ├── liblazyllm.d                                                                                                                        
+│       ├── liblazyllm.rlib                                                                                                                     
+│       ├── .cargo-lock                                                                                                                         
+│       └── incremental                                                                                                                         
+│           └── deps                                                                                                                            
+│               └── examples                                                                                                                    
+└── src                                                                                                                                         
+    ├── prelude.rs                                                                                                                              
+    ├── main.rs                                                                                                                                 
+    ├── util.rs                                                                                                                                 
+    ├── application                                                                                                                             
+    │   ├── ports                                                                                                                               
+    │   ├── mod.rs                                                                                                                              
+    │   ├── debug_logger.rs                                                                                                                     
+    │   └── session                                                                                                                             
+    │       └── use_cases                                                                                                                       
+    ├── ui                                                                                                                                      
+    │   ├── tui.rs                                                                                                                              
+    │   ├── mod.rs                                                                                                                              
+    │   ├── components                                                                                                                          
+    │   ├── event.rs                                                                                                                            
+    │   └── handler                                                                                                                             
+    │       └── icons.rs                                                                                                                        
+    ├── lib.rs                                                                                                                                  
+    ├── domain                                                                                                                                  
+    │   ├── context.rs                                                                                                                          
+    │   ├── mod.rs                                                                                                                              
+    │   ├── tool.rs                                                                                                                             
+    │   ├── session.rs                                                                                                                          
+    │   ├── shortcut.rs                                                                                                                         
+    │   ├── message.rs                                                                                                                          
+    │   ├── theme.rs                                                                                                                            
+    │   ├── config.rs                                                                                                                           
+    │   ├── model.rs                                                                                                                            
+    │   ├── chat.rs                                                                                                                             
+    │   ├── rag.rs                                                                                                                              
+    │   ├── security.rs                                                                                                                         
+    │   └── llm.rs                                                                                                                              
+    ├── infrastructure                                                                                                                          
+    │   ├── context                                                                                                                             
+    │   ├── llm                                                                                                                                 
+    │   ├── config                                                                                                                              
+    │   ├── mod.rs                                                                                                                              
+    │   ├── session                                                                                                                             
+    │   ├── repository                                                                                                                          
+    │   ├── llm_api.rs                                                                                                                          
+    │   ├── security                                                                                                                            
+    │   └── tools                                                                                                                               
+    ├── error.rs                                                                                                                                
+└── examples                                                                                                                                    
+
+
+---
+
+### Key Components and Their Purpose
+
+#### 1. `Cargo.toml` and `Cargo.lock`
+  • Purpose: These files define the project's dependencies and build configuration.
+  • `Cargo.toml` contains metadata about the project, including crate name, version, authors, and dependencies.
+  • `Cargo.lock` locks the exact versions of dependencies used during the build.
+
+#### 2. `README.md`
+  • Purpose: Provides an overview of the project, usage instructions, and documentation.
+
+#### 3. `lazyllm.toml`
+  • Purpose: Likely a configuration file for the `lazyllm` crate, which is a Rust library for interacting with LLMs (Large Language Models) like 
+    GPT.
+
+#### 4. `src/`
+This is the main source directory for the project.
+
+---
+
+### `src/` Directory Breakdown
+
+#### `src/main.rs`
+  • The entry point of the Rust program.
+  • Contains the main function and initializes the application.
+
+#### `src/prelude.rs`
+  • A prelude file that may contain common types, enums, or constants used throughout the project.
+
+#### `src/util.rs`
+  • Utility functions and helper code used across the project.
+
+#### `src/application/`
+  • Contains the application logic, including:
+ - `ports/`: Interface definitions for modules.
+ - `mod.rs`: A module file to organize submodules.
+ - `debug_logger.rs`: Logging or debugging utilities.
+ - `session/`: Session management logic.
+ - `use_cases/`: Use case or feature implementations.
+
+#### `src/ui/`
+  • User interface logic, likely for a terminal-based UI (TUI).
+ - `tui.rs`: Main UI logic.
+ - `mod.rs`: Module for UI components.
+ - `components/`: UI components (buttons, menus, etc.).
+ - `event.rs`: Event handling (keyboard input, mouse events).
+ - `handler/`: Event handlers.
+ - `icons.rs`: Icons or symbols used in the UI.
+
+#### `src/lib.rs`
+  • A module file that may contain shared code or helper functions.
+
+#### `src/domain/`
+  • Domain logic, representing the core business logic of the application.
+ - `context.rs`: Context for the application.
+ - `mod.rs`: Module file for domain components.
+ - `tool.rs`: Tools or utilities used in the domain.
+ - `session.rs`: Session management in the domain.
+ - `shortcut.rs`: Shortcuts or key bindings.
+ - `message.rs`: Message handling.
+ - `theme.rs`: Theme-related logic (colors, fonts, etc.).
+ - `config.rs`: Configuration logic.
+ - `model.rs`: Model or data structures.
+ - `chat.rs`: Chat-related logic.
+ - `rag.rs`: Retrieval-Augmented Generation logic.
+ - `security.rs`: Security-related logic.
+ - `llm.rs`: Logic for interacting with LLMs.
+
+#### `src/infrastructure/`
+  • Infrastructure logic, including:
+ - `context/`: Context for infrastructure.
+ - `llm/`: LLM-related infrastructure.
+ - `config/`: Configuration logic.
+ - `mod.rs`: Module file for infrastructure components.
+ - `session/`: Session management in infrastructure.
+ - `repository/`: Data storage or database interactions.
+ - `llm_api.rs`: API logic for LLMs.
+ - `security/`: Security-related infrastructure.
+ - `tools/`: Tools or utilities used in the infrastructure.
+
+#### `src/error.rs`
+  • Error handling and error types used in the project.
+
+---
+
+### `examples/`
+  • Contains example usage or test cases for the project.
+
+---
+
+### `target/`
+  • Contains compiled binaries and intermediate build artifacts.
+ - `release/`: Build output for the release version.
+ - `debug/`: Build output for the debug version.
+ - `flycheck0/`: Possibly for code linting or checking (e.g., `flycheck` for Rust).
+
+---
+
+### `git/`
+  • Git metadata, including:
+ - `ORIG_HEAD`: The previous HEAD before a checkout or reset.
+
+---
+
+### Key Observations
+  • The project seems to be a Rust-based application, likely for a CLI or a terminal-based UI (TUI).
+  • It uses lazyllm for LLM interactions, suggesting it's a tool or application that interacts with AI models.
+  • The structure is modular, with separation of concerns between domain logic, application logic, UI, and infrastructure.
+  • There's a strong emphasis on configuration, logging, error handling, and security.
+
+---
+
+### Possible Project Type
+  • A CLI or TUI application that uses LLMs for tasks like:
+ - Chatbots
+ - Code generation
+ - Data retrieval
+ - Interactive tools
+
+---
+
+### Next Steps
+  • If you're working on this project, you could:
+ - Add documentation using `doc` comments.
+ - Write tests using `cargo test`.
+ - Add a `README.md` with usage instructions.
+ - Use `cargo fmt` to format the code.
+ - Use `cargo clippy` to lint the code.
+
+Let me know if you'd like help with a specific part of this project!
+---

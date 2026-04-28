@@ -53,6 +53,8 @@ pub struct Tui {
     session_picker: SessionPicker,
     session_manager: Option<SessionManager>,
     last_tool_output: String,
+    last_tool_call_hash: String,
+    repetition_count: usize,
 }
 
 fn generate_session_title(first_message: &str) -> String {
@@ -134,6 +136,8 @@ impl Tui {
                 git_branch: SystemInfo::get_git_branch().unwrap_or_default(),
                 input_tokens: 0,
                 output_tokens: 0,
+                context_tokens: 0,
+                max_context_tokens: 4096,
                 theme,
                 config: config.ui.linebar.clone(),
                 icons: config.ui.icons.clone(),
@@ -149,6 +153,8 @@ impl Tui {
             session_picker: SessionPicker::new(),
             session_manager,
             last_tool_output: String::new(),
+            last_tool_call_hash: String::new(),
+            repetition_count: 0,
         })
     }
 
@@ -156,12 +162,12 @@ impl Tui {
         let storage = match &config.session.storage_type {
             crate::domain::config::SessionStorageType::Sqlite => {
                 let db_path = config.session.sqlite_path.clone().unwrap_or_else(|| {
-                    dirs::config_dir()
-                        .unwrap_or_else(|| PathBuf::from("."))
-                        .join("lazyllm")
-                        .join("sessions.db")
-                        .to_string_lossy()
-                        .to_string()
+                    // Project-local session storage by default
+                    let local_path = PathBuf::from(".lazyllm");
+                    if !local_path.exists() {
+                        let _ = std::fs::create_dir_all(&local_path);
+                    }
+                    local_path.join("sessions.db").to_string_lossy().to_string()
                 });
                 Arc::new(SqliteSessionStorage::new(&db_path).ok()?)
             }
@@ -223,6 +229,7 @@ impl Tui {
                                         crate::domain::message::MessageRole::User => ChatMessageType::User,
                                         crate::domain::message::MessageRole::Assistant => ChatMessageType::AI,
                                         crate::domain::message::MessageRole::System => ChatMessageType::System,
+                                        crate::domain::message::MessageRole::Tool => ChatMessageType::System,
                                     };
                                     self.chat_area.push_message(msg_type, msg.content().to_string());
                                 }
@@ -248,6 +255,13 @@ impl Tui {
         {
             let mut guard = self.chat_service.lock().await;
             guard.set_master_prompt(master_prompt);
+            
+            // Sync real context limit to UI
+            let context_limit = guard.get_context_limit();
+            self.status_bar.max_context_tokens = context_limit as u32;
+            if let Some(ref mut manager) = self.session_manager {
+                manager.set_max_tokens(context_limit);
+            }
         }
 
         let chat_service_clone = Arc::clone(&self.chat_service);
@@ -455,6 +469,7 @@ impl Tui {
                         token.cancel();
                         self.header.data.status = CallStatus::Idle;
                         self.thinking_bar.is_active = false;
+                        self.thinking_bar.tool_active = false;
                         self.chat_area.push_message(
                             ChatMessageType::System,
                             "Request cancelled by user".to_string(),
@@ -511,6 +526,21 @@ impl Tui {
                     return Ok(false);
                 }
                 AppEvent::OpenModelPicker => {
+                    let chat_service = Arc::clone(&self.chat_service);
+                    let event_sender = self.event_sender.clone();
+                    
+                    tokio::spawn(async move {
+                        let guard = chat_service.lock().await;
+                        match guard.list_models_detailed().await {
+                            Ok(models) => {
+                                let _ = event_sender.send(AppEvent::ModelsLoaded(models)).await;
+                            }
+                            Err(e) => {
+                                let _ = event_sender.send(AppEvent::Error(format!("Failed to load models: {}", e))).await;
+                            }
+                        }
+                    });
+
                     self.current_view = View::WithPopup("model_picker".to_string());
                     return Ok(false);
                 }
@@ -840,51 +870,92 @@ impl Tui {
                     }
                 }
                 AppEvent::SendMessage(text) => {
+                    self.thinking_bar.tool_active = false;
                     if text == "/clear" {
                         self.chat_area.clear();
-                        self.clear_active_session();
+                        self.clear_active_session().await;
                         return Ok(false);
                     }
                     if text.is_empty() {
                         return Ok(false);
                     }
 
-                    let (role, display_type, clean_text, should_trigger_llm) = if let Some(stripped) = text.strip_prefix("[TOOL_OUTPUT] ") {
+                    let (role, display_type, clean_text, should_trigger_llm, visual_indicator) = if let Some(stripped) = text.strip_prefix("[TOOL_OUTPUT] ") {
                         self.last_tool_output = stripped.to_string();
-                        (crate::domain::message::MessageRole::System, ChatMessageType::System, stripped.to_string(), true)
+                        
+                        // --- LOOP TRIGGER ---
+                        if stripped == self.last_tool_call_hash {
+                            self.repetition_count += 1;
+                        } else {
+                            self.last_tool_call_hash = stripped.to_string();
+                            self.repetition_count = 0;
+                        }
+
+                        let tool_name = stripped.split(':').next().unwrap_or("tool");
+                        
+                        if self.repetition_count >= 2 {
+                            (crate::domain::message::MessageRole::System, ChatMessageType::System, "LOOP DETECTED: You have already received this information. Please provide a final answer to the user now.".to_string(), false, Some("󰅚 Loop Detected (Stopped)".to_string()))
+                        } else {
+                            (crate::domain::message::MessageRole::Tool, ChatMessageType::System, stripped.to_string(), true, Some(format!("󰄬 {} (Completed)", tool_name)))
+                        }
                     } else if let Some(stripped) = text.strip_prefix("[TOOL_ERROR] ") {
                         self.last_tool_output = stripped.to_string();
-                        (crate::domain::message::MessageRole::System, ChatMessageType::System, stripped.to_string(), false)
+                        let error_summary = stripped.lines().next().unwrap_or("Tool Error");
+                        (crate::domain::message::MessageRole::Tool, ChatMessageType::System, stripped.to_string(), false, Some(format!("󰅚 {} (Intervention required)", error_summary)))
                     } else if let Some(stripped) = text.strip_prefix("[USER_APPROVED_STDOUT] ") {
                         self.last_tool_output = stripped.to_string();
-                        (crate::domain::message::MessageRole::System, ChatMessageType::System, stripped.to_string(), true)
+                        (crate::domain::message::MessageRole::Tool, ChatMessageType::System, stripped.to_string(), true, Some("󰸞 User Approved Output".to_string()))
                     } else {
-                        (crate::domain::message::MessageRole::User, ChatMessageType::User, text.clone(), true)
+                        self.repetition_count = 0; // Reset on user message
+                        (crate::domain::message::MessageRole::User, ChatMessageType::User, text.clone(), true, None)
                     };
 
                     if !should_trigger_llm {
                         if let Some(ref mut manager) = self.session_manager {
                             let _ = manager.add_message(role, clean_text.clone());
                         }
-                        self.chat_area.push_message(display_type, clean_text);
+                        if let Some(indicator) = visual_indicator {
+                            self.chat_area.push_message(display_type, indicator);
+                        }
+                        self.chat_area.push_message(display_type, format!("```tool_result\n{}\n```", clean_text));
                         self.header.data.status = CallStatus::Idle;
                         self.thinking_bar.is_active = false;
+                        self.thinking_bar.tool_active = false;
                         return Ok(false);
                     }
 
                     if let Some(ref mut manager) = self.session_manager {
-                        let _ = manager.add_message(role.clone(), clean_text.clone());
+                        // CRITICAL: Send ONLY the raw content to the AI.
+                        // Headers like "Tool Result:" are for humans and confuse the model's logic.
+                        let raw_content = if let Some(stripped) = clean_text.strip_prefix("Tool Result") {
+                            stripped.splitn(2, ':').nth(1).unwrap_or(stripped).trim().to_string()
+                        } else {
+                            clean_text.clone()
+                        };
+                        let _ = manager.add_message(role.clone(), raw_content);
                     }
 
-                    // For visual display, truncate long tool outputs to 15 lines
-                    let display_text = if role == crate::domain::message::MessageRole::System && clean_text.lines().count() > 15 {
-                        let truncated: String = clean_text.lines().take(15).collect::<Vec<_>>().join("\n");
-                        format!("{}\n\n[... Truncated for display. Press Ctrl+Alt to see full output ...]", truncated)
-                    } else {
-                        clean_text.clone()
-                    };
+                    // For visual display: Filter out pure tool calls/JSON
+                    let is_pure_json = clean_text.trim().starts_with("{") || 
+                                     (clean_text.contains("\"name\":") && clean_text.contains("\"input\":"));
 
-                    self.chat_area.push_message(display_type, display_text);
+                    if is_pure_json && role == crate::domain::message::MessageRole::Assistant {
+                         // Hide redundant JSON
+                    } else if let Some(indicator) = visual_indicator {
+                        let preview = if clean_text.lines().count() > 25 {
+                            let top: Vec<&str> = clean_text.lines().take(15).collect();
+                            let bottom: Vec<&str> = clean_text.lines().rev().take(10).collect::<Vec<_>>().into_iter().rev().collect();
+                            format!("{} \n```tool_result\n{}\n... [{} lines hidden] ...\n{}\n```", 
+                                indicator, top.join("\n"), clean_text.lines().count() - 25, bottom.join("\n"))
+                        } else {
+                            format!("{} \n```tool_result\n{}\n```", indicator, clean_text)
+                        };
+                        self.chat_area.push_message(display_type, preview);
+                    } else if role == crate::domain::message::MessageRole::System {
+                        self.chat_area.push_message(display_type, format!("```tool_result\n{}\n```", clean_text));
+                    } else {
+                        self.chat_area.push_message(display_type, clean_text.clone());
+                    }
                     self.chat_area.clear_ai_buffer();
                     self.chat_area.enable_auto_scroll();
                     self.header.data.status = CallStatus::Active;
@@ -932,17 +1003,29 @@ impl Tui {
                 AppEvent::LlmResponseChunk(chunk) => {
                     if chunk.starts_with("LOADED_MODELS:") {
                         let models_str = chunk.replace("LOADED_MODELS:", "");
-                        let models: Vec<String> =
-                            models_str.split(',').map(|s| s.to_string()).collect();
-                        self.input_area.available_models = models.clone();
+                        let models: Vec<crate::application::ports::llm_provider::ModelInfo> =
+                            models_str.split(',')
+                                .map(|s| crate::application::ports::llm_provider::ModelInfo { 
+                                    name: s.to_string(), 
+                                    context_length: Some(8192) 
+                                })
+                                .collect();
+                        
+                        self.input_area.available_models = models.iter().map(|m| m.name.clone()).collect();
                         self.model_picker.set_models(ModelProvider::Ollama, models);
                         self.model_picker.set_models(
                             ModelProvider::Gemini,
-                            vec!["gemini-1.5-pro".into(), "gemini-1.5-flash".into()],
+                            vec![
+                                crate::application::ports::llm_provider::ModelInfo { name: "gemini-1.5-pro".to_string(), context_length: Some(2000000) },
+                                crate::application::ports::llm_provider::ModelInfo { name: "gemini-1.5-flash".to_string(), context_length: Some(1000000) },
+                            ],
                         );
                         self.model_picker.set_models(
                             ModelProvider::OpenAI,
-                            vec!["gpt-4o".into(), "gpt-3.5-turbo".into()],
+                            vec![
+                                crate::application::ports::llm_provider::ModelInfo { name: "gpt-4o".to_string(), context_length: Some(128000) },
+                                crate::application::ports::llm_provider::ModelInfo { name: "gpt-3.5-turbo".to_string(), context_length: Some(16384) },
+                            ],
                         );
                     } else {
                         self.chat_area.append_to_ai_buffer(&chunk);
@@ -964,6 +1047,15 @@ impl Tui {
                     self.chat_area.clear_ai_buffer();
                     self.status_bar.input_tokens += input_tokens;
                     self.status_bar.output_tokens += output_tokens;
+                    
+                    // Update cumulative context tokens
+                    if let Some(ref manager) = self.session_manager {
+                        if let Some(ctx) = manager.get_active_context() {
+                            self.status_bar.context_tokens = ctx.token_count as u32;
+                            self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
+                        }
+                    }
+
                     self.header.data.status = CallStatus::Idle;
                     self.thinking_bar.is_active = false;
                     self.active_cancel_token = None;
@@ -975,14 +1067,20 @@ impl Tui {
                     
                     tokio::spawn(async move {
                         let mut guard = chat_service_clone.lock().await;
-                        if let Some(tool_results) = guard.handle_tool_calls(&tool_input).await {
+                        if let Some(mut tool_results) = guard.handle_tool_calls(&tool_input).await {
+                            let _ = event_sender_clone.send(AppEvent::SetToolActive(true)).await;
+                            
+                            if tool_results.trim().is_empty() {
+                                tool_results = "The tool executed successfully but returned no output.".to_string();
+                            }
                             let is_error = tool_results.contains("Error");
                             
-                            // Feedback visual y envío de vuelta
                             let prefix = if is_error { "[TOOL_ERROR]" } else { "[TOOL_OUTPUT]" };
-                            let message = format!("{} Here is the result of your tool call. Use this data to answer the user: {}", prefix, tool_results);
+                            let message = format!("{} {}", prefix, tool_results);
                             
                             let _ = event_sender_clone.send(AppEvent::SendMessage(message)).await;
+                        } else {
+                            let _ = event_sender_clone.send(AppEvent::SetToolActive(false)).await;
                         }
                     });
                 }
@@ -996,11 +1094,27 @@ impl Tui {
                     self.current_view = View::Shell(final_content);
                     return Ok(false);
                 }
+                AppEvent::ModelsLoaded(models) => {
+                    // Update the picker with real info
+                    let provider = match self.model_picker.provider_order[self.model_picker.selected_provider_idx] {
+                        crate::domain::model::ModelProvider::Ollama => crate::domain::model::ModelProvider::Ollama,
+                        crate::domain::model::ModelProvider::Gemini => crate::domain::model::ModelProvider::Gemini,
+                        crate::domain::model::ModelProvider::OpenAI => crate::domain::model::ModelProvider::OpenAI,
+                    };
+                    self.model_picker.set_models(provider, models);
+                    return Ok(false);
+                }
+                AppEvent::SetToolActive(active) => {
+                    self.thinking_bar.tool_active = active;
+                    return Ok(false);
+                }
                 AppEvent::Error(e) => {
                     self.status_bar.hint = format!("Error: {}", e);
                     self.header.data.status = CallStatus::Error(e);
                     self.thinking_bar.is_active = false;
+                    self.thinking_bar.tool_active = false;
                     self.active_cancel_token = None;
+                    return Ok(false);
                 }
                 AppEvent::Tick => {
                     self.thinking_bar.tick();
@@ -1079,6 +1193,9 @@ impl Tui {
                                         ChatMessageType::AI
                                     }
                                     crate::domain::message::MessageRole::System => {
+                                        ChatMessageType::System
+                                    }
+                                    crate::domain::message::MessageRole::Tool => {
                                         ChatMessageType::System
                                     }
                                 };
@@ -1170,7 +1287,7 @@ impl Tui {
         }
     }
 
-    fn clear_active_session(&mut self) {
+    async fn clear_active_session(&mut self) {
         if let Some(ref mut manager) = self.session_manager {
             if let Err(e) = manager.clear_active_session() {
                 self.chat_area.push_message(
@@ -1178,9 +1295,18 @@ impl Tui {
                     format!("Failed to clear session: {}", e),
                 );
             } else {
+                // Clear ChatService history too
+                let mut guard = self.chat_service.lock().await;
+                let _ = guard.clear_chat().await;
+
+                // Reset TUI counters
+                self.status_bar.context_tokens = 0;
+                self.status_bar.input_tokens = 0;
+                self.status_bar.output_tokens = 0;
+
                 self.chat_area.clear();
                 self.chat_area
-                    .push_message(ChatMessageType::System, "Session cleared".to_string());
+                    .push_message(ChatMessageType::System, "Session cleared and context reset".to_string());
             }
         }
     }
@@ -1192,11 +1318,14 @@ impl Tui {
             let mut temp_config = prov_config.clone();
             temp_config.default_model = model_name.clone();
             if let Ok(new_provider) = factory.create_provider(&temp_config) {
-                let chat_service_clone = Arc::clone(&self.chat_service);
-                let mut guard = chat_service_clone.lock().await;
+                let mut guard = self.chat_service.lock().await;
                 guard.set_provider(new_provider);
                 let new_model = Model::new(model_name.clone(), provider.clone()).unwrap();
                 guard.set_model(new_model);
+                
+                // Get real context limit from provider
+                let context_limit = guard.get_context_limit();
+
                 self.header.data.model = model_name.clone();
                 self.chat_area.push_message(
                     ChatMessageType::System,
@@ -1205,6 +1334,8 @@ impl Tui {
 
                 if let Some(ref mut manager) = self.session_manager {
                     manager.set_session_model(model_name);
+                    manager.set_max_tokens(context_limit);
+                    self.status_bar.max_context_tokens = context_limit as u32;
                 }
             }
         }

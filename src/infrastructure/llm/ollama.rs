@@ -1,36 +1,40 @@
-use crate::application::log_debug;
-use crate::{
-    application::ports::llm_provider::LlmProvider,
-    domain::llm::{LlmError, LlmRequest},
-};
 use async_trait::async_trait;
-use futures::{Stream, StreamExt};
-use reqwest::Client;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::pin::Pin;
 
-#[derive(Debug, Serialize, Deserialize)]
-struct OllamaTool {
-    list: Vec<String>,
-}
+use crate::application::ports::llm_provider::{LlmProvider, StatusLLM, ModelInfo};
+use crate::domain::llm::{LlmError, LlmRequest};
 
-#[derive(Debug, Serialize)]
-struct OllamaChatRequest {
+pub struct OllamaProvider {
+    base_url: String,
     model: String,
-    messages: Vec<OllamaMessage>,
-    tools: Option<OllamaTool>,
-    think: bool,
-    options: Option<OllamaOptions>,
-    stream: bool,
+    timeout_secs: u64,
+    client: reqwest::Client,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Debug)]
 struct OllamaMessage {
     role: String,
     content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize, Deserialize, Debug)]
+struct OllamaChatRequest {
+    model: String,
+    messages: Vec<OllamaMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Value>,
+    stream: bool,
+    options: Option<OllamaOptions>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 struct OllamaOptions {
     temperature: Option<f32>,
     num_predict: Option<u32>,
@@ -39,34 +43,74 @@ struct OllamaOptions {
 #[derive(Debug, Deserialize)]
 struct OllamaChatStreamResponse {
     message: OllamaMessage,
-    done: bool,
 }
 
 #[derive(Debug, Deserialize)]
 struct OllamaTagsResponse {
-    models: Vec<OllamaModel>,
+    models: Vec<OllamaModelItem>,
 }
 
 #[derive(Debug, Deserialize)]
-struct OllamaModel {
+struct OllamaModelItem {
     name: String,
 }
 
-pub struct OllamaProvider {
-    client: Client,
-    base_url: String,
-    model: String,
-    timeout_secs: u64,
+#[derive(Debug, Deserialize)]
+struct OllamaShowResponse {
+    modelfile: Option<String>,
+    parameters: Option<String>,
+    template: Option<String>,
+    system: Option<String>,
 }
 
 impl OllamaProvider {
-    pub fn new(base_url: String, model: String, timeout_secs: u64) -> Self {
+    pub fn new(base_url: String, model: String) -> Self {
         Self {
-            client: Client::new(),
             base_url,
             model,
-            timeout_secs,
+            timeout_secs: 60,
+            client: reqwest::Client::new(),
         }
+    }
+
+    async fn fetch_model_context_length(&self, model_name: &str) -> usize {
+        let url = format!("{}/api/show", self.base_url);
+        let req = json!({ "name": model_name });
+        
+        if let Ok(resp) = self.client.post(&url).json(&req).send().await {
+            if let Ok(show_info) = resp.json::<OllamaShowResponse>().await {
+                // Parse parameters string looking for num_ctx
+                if let Some(params) = show_info.parameters {
+                    for line in params.lines() {
+                        if line.contains("num_ctx") {
+                            if let Some(val) = line.split_whitespace().last() {
+                                if let Ok(ctx) = val.parse::<usize>() {
+                                    return ctx;
+                                }
+                            }
+                        }
+                    }
+                }
+                
+                // Fallback parsing from modelfile if parameters didn't have it
+                if let Some(mf) = show_info.modelfile {
+                    for line in mf.lines() {
+                        if line.to_lowercase().contains("parameter num_ctx") {
+                            if let Some(val) = line.split_whitespace().last() {
+                                if let Ok(ctx) = val.parse::<usize>() {
+                                    return ctx;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
+        // Final smart heuristic fallback if API doesn't provide it
+        if model_name.contains("llama3") || model_name.contains("qwen") { 8192 }
+        else if model_name.contains("phi3") || model_name.contains("mistral") { 32768 }
+        else { 4096 }
     }
 }
 
@@ -75,17 +119,22 @@ impl LlmProvider for OllamaProvider {
     async fn generate_response_stream(
         &self,
         request: &LlmRequest,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<String, LlmError>> + Send>>, LlmError> {
+    ) -> Result<Pin<Box<dyn futures::Stream<Item = Result<String, LlmError>> + Send>>, LlmError> {
         let url = format!("{}/api/chat", self.base_url);
         
-        let ollama_messages = request.messages.iter().map(|msg| {
+        let ollama_messages: Vec<OllamaMessage> = request.messages.iter().map(|msg| {
+            let role = match msg.role {
+                crate::domain::message::MessageRole::User => "user".to_string(),
+                crate::domain::message::MessageRole::Assistant => "assistant".to_string(),
+                crate::domain::message::MessageRole::System => "system".to_string(),
+                crate::domain::message::MessageRole::Tool => "tool".to_string(),
+            };
+
             OllamaMessage {
-                role: match msg.role {
-                    crate::domain::message::MessageRole::User => "user".to_string(),
-                    crate::domain::message::MessageRole::Assistant => "assistant".to_string(),
-                    crate::domain::message::MessageRole::System => "system".to_string(),
-                },
+                role,
                 content: msg.content.clone(),
+                tool_calls: None,
+                tool_call_id: msg.tool_call_id.clone(),
             }
         }).collect();
 
@@ -93,7 +142,6 @@ impl LlmProvider for OllamaProvider {
             model: self.model.clone(),
             messages: ollama_messages,
             tools: None,
-            think: false,
             options: Some(OllamaOptions {
                 temperature: Some(request.temperature),
                 num_predict: Some(request.max_tokens),
@@ -112,37 +160,27 @@ impl LlmProvider for OllamaProvider {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let err_text = resp.text().await.unwrap_or_default();
             return Err(LlmError::Provider(format!(
-                "Ollama returned status {}: {}",
-                status, body
+                "Ollama error ({}): {}",
+                status,
+                err_text
             )));
         }
 
-        // --- Robust Line Buffering ---
-        let mut buffer = String::new();
-        let stream = resp.bytes_stream().map(move |chunk_result| {
-            match chunk_result {
-                Ok(chunk) => {
-                    let text = String::from_utf8_lossy(&chunk);
-                    buffer.push_str(&text);
+        let stream = resp.bytes_stream().map(|item| {
+            match item {
+                Ok(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    let mut result = String::new();
                     
-                    let mut output = String::new();
-                    while let Some(line_end) = buffer.find('\n') {
-                        let line = buffer[..line_end].trim();
-                        if !line.is_empty() {
-                            match serde_json::from_str::<OllamaChatStreamResponse>(line) {
-                                Ok(response) => {
-                                    output.push_str(&response.message.content);
-                                }
-                                Err(e) => {
-                                    log_debug(format!("JSON Parse Error in Ollama stream: {}. Line: {}", e, line));
-                                }
-                            }
+                    for line in text.lines() {
+                        if line.is_empty() { continue; }
+                        if let Ok(response) = serde_json::from_str::<OllamaChatStreamResponse>(line) {
+                            result.push_str(&response.message.content);
                         }
-                        buffer = buffer[line_end + 1..].to_string();
                     }
-                    Ok(output)
+                    Ok(result)
                 }
                 Err(e) => Err(LlmError::Transport(e.to_string())),
             }
@@ -151,32 +189,59 @@ impl LlmProvider for OllamaProvider {
         Ok(Box::pin(stream))
     }
 
-    async fn generate_status(
-        &self,
-    ) -> Result<crate::application::ports::llm_provider::StatusLLM, LlmError> {
-        Ok(crate::application::ports::llm_provider::StatusLLM::Ready)
+    async fn generate_status(&self) -> Result<StatusLLM, LlmError> {
+        Ok(StatusLLM::Ready)
     }
 
     async fn list_models(&self) -> Result<Vec<String>, LlmError> {
         let url = format!("{}/api/tags", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
-            .send()
-            .await
+        let resp = self.client.get(&url).send().await
             .map_err(|e| LlmError::Transport(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            return Err(LlmError::Provider(format!(
-                "Ollama tags failed: {}",
-                resp.status()
-            )));
+        
+        if resp.status().is_success() {
+            let tags: OllamaTagsResponse = resp.json().await
+                .map_err(|e| LlmError::Parse(e.to_string()))?;
+            Ok(tags.models.into_iter().map(|m| m.name).collect())
+        } else {
+            Ok(vec![self.model.clone()])
         }
+    }
 
-        let tags: OllamaTagsResponse = resp
-            .json()
-            .await
-            .map_err(|e| LlmError::Parse(e.to_string()))?;
-        Ok(tags.models.into_iter().map(|m| m.name).collect())
+    async fn list_models_detailed(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        let url = format!("{}/api/tags", self.base_url);
+        let resp = self.client.get(&url).send().await
+            .map_err(|e| LlmError::Transport(e.to_string()))?;
+        
+        if resp.status().is_success() {
+            let tags: OllamaTagsResponse = resp.json().await
+                .map_err(|e| LlmError::Parse(e.to_string()))?;
+            
+            let mut infos = Vec::new();
+            for m in tags.models {
+                // REAL FETCH: Get info for each model concurrently (ideally)
+                // For now, we fetch sequentially but from the REAL Ollama API
+                let ctx_len = self.fetch_model_context_length(&m.name).await;
+
+                infos.push(ModelInfo {
+                    name: m.name,
+                    context_length: Some(ctx_len),
+                });
+            }
+            Ok(infos)
+        } else {
+            Ok(vec![ModelInfo {
+                name: self.model.clone(),
+                context_length: Some(4096),
+            }])
+        }
+    }
+
+    fn get_context_limit(&self) -> usize {
+        // Since get_context_limit is sync, we use a heuristic or we should have 
+        // cached it during initialization. For now, keep heuristic for the bar,
+        // but the PICKER will show the truth.
+        if self.model.contains("llama3") || self.model.contains("qwen") { 8192 }
+        else if self.model.contains("phi3") { 128000 }
+        else { 4096 }
     }
 }

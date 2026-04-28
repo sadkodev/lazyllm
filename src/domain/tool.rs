@@ -14,7 +14,12 @@ impl ToolResult {
         let mut out = output.into();
         let max_len = 10000; // Limit to 10k chars for safety
         if out.len() > max_len {
-            out.truncate(max_len);
+            // Find a safe UTF-8 character boundary
+            let mut new_len = max_len;
+            while new_len > 0 && !out.is_char_boundary(new_len) {
+                new_len -= 1;
+            }
+            out.truncate(new_len);
             out.push_str("\n\n[TRUNCATED: Output too long...]");
         }
         Self {

@@ -30,7 +30,8 @@ impl MarkdownRenderer {
         let content_width = (width as usize).saturating_sub(4);
 
         for raw_line in text.lines() {
-            if raw_line.trim().starts_with("```") {
+            let trimmed = raw_line.trim();
+            if trimmed.starts_with("```") {
                 if in_code_block {
                     let label = if current_path.is_empty() {
                         current_lang.clone()
@@ -47,10 +48,26 @@ impl MarkdownRenderer {
                     in_code_block = false;
                 } else {
                     in_code_block = true;
-                    let meta = raw_line.trim().replace("```", "");
-                    let parts: Vec<&str> = meta.split(':').collect();
-                    current_lang = parts.get(0).unwrap_or(&"txt").to_string();
-                    current_path = parts.get(1).unwrap_or(&"").to_string();
+                    // FIX: Use slicing instead of replace() to keep the 'a lifetime
+                    let meta = trimmed.strip_prefix("```").unwrap_or("");
+                    
+                    // Extract language and potential inline content
+                    let lang_part = meta.split(|c: char| c.is_whitespace() || c == '{').next().unwrap_or("txt");
+                    
+                    // Capture anything after the language as the first line of the block
+                    let inline_content = meta.trim_start_matches(lang_part).trim();
+                    if !inline_content.is_empty() {
+                        code_buffer.push(inline_content);
+                    }
+
+                    if lang_part.contains(':') {
+                        let parts: Vec<&str> = lang_part.split(':').collect();
+                        current_lang = parts.get(0).unwrap_or(&"txt").trim().to_string();
+                        current_path = parts.get(1).unwrap_or(&"").trim().to_string();
+                    } else {
+                        current_lang = lang_part.trim().to_string();
+                        current_path = String::new();
+                    }
                 }
                 continue;
             }
@@ -310,11 +327,25 @@ impl MarkdownRenderer {
         }
 
         let code_bg = Color::Rgb(2, 4, 8);
-        let border_color = Color::Rgb(60, 75, 95);
+        let is_terminal = label.contains("tool_result") || label.contains("stdout") || label.contains("terminal") || label.contains("shell");
+        let is_tool_call = label.contains("tool_call");
+        
+        let border_color = if is_terminal {
+            Color::Cyan
+        } else if is_tool_call {
+            Color::Yellow
+        } else {
+            Color::Rgb(60, 75, 95)
+        };
+        
         let border_style = Style::default().fg(border_color).bg(code_bg);
         let bg_style = Style::default().bg(code_bg);
 
-        let display_label = if label.width() > total_box_width.saturating_sub(10) {
+        let display_label = if is_terminal {
+            "   TERMINAL ".to_string()
+        } else if is_tool_call {
+            " ⚙  AGENT ACTION ".to_string()
+        } else if label.width() > total_box_width.saturating_sub(10) {
             format!("{}...", &label[..total_box_width.saturating_sub(13)])
         } else {
             label.to_string()
@@ -337,33 +368,56 @@ impl MarkdownRenderer {
         for line in code_lines {
             let mut spans = vec![Span::styled("│ ", border_style)];
 
-            let mut current_w = 0;
-            let mut end_idx = 0;
-            for (idx, c) in line.char_indices() {
-                let cw = c.width().unwrap_or(0);
-                if current_w + cw > content_width {
-                    break;
+            if is_terminal {
+                // Raw green terminal text for results
+                let truncated = if line.width() > content_width {
+                    let mut w = 0;
+                    let mut end = 0;
+                    for (i, c) in line.char_indices() {
+                        let cw = c.width().unwrap_or(0);
+                        if w + cw > content_width { break; }
+                        w += cw;
+                        end = i + c.len_utf8();
+                    }
+                    format!("{}…", &line[..end])
+                } else {
+                    line.to_string()
+                };
+                
+                spans.push(Span::styled(truncated.clone(), Style::default().fg(Color::LightGreen).bg(code_bg)));
+                let row_w = truncated.width();
+                if row_w < content_width {
+                    spans.push(Span::styled(" ".repeat(content_width - row_w), bg_style));
                 }
-                current_w += cw;
-                end_idx = idx + c.len_utf8();
-            }
-            let truncated_line = &line[..end_idx];
+            } else {
+                let mut current_w = 0;
+                let mut end_idx = 0;
+                for (idx, c) in line.char_indices() {
+                    let cw = c.width().unwrap_or(0);
+                    if current_w + cw > content_width {
+                        break;
+                    }
+                    current_w += cw;
+                    end_idx = idx + c.len_utf8();
+                }
+                let truncated_line = &line[..end_idx];
 
-            let ranges: Vec<(syntect::highlighting::Style, &str)> =
-                h.highlight_line(truncated_line, &self.ps).unwrap();
-            let mut row_w = 0;
+                let ranges: Vec<(syntect::highlighting::Style, &str)> =
+                    h.highlight_line(truncated_line, &self.ps).unwrap();
+                let mut row_w = 0;
 
-            for (style, content) in ranges {
-                let color = Color::Rgb(style.foreground.r, style.foreground.g, style.foreground.b);
-                spans.push(Span::styled(
-                    content.to_string(),
-                    Style::default().fg(color).bg(code_bg),
-                ));
-                row_w += content.width();
-            }
+                for (style, content) in ranges {
+                    let color = Color::Rgb(style.foreground.r, style.foreground.g, style.foreground.b);
+                    spans.push(Span::styled(
+                        content.to_string(),
+                        Style::default().fg(color).bg(code_bg),
+                    ));
+                    row_w += content.width();
+                }
 
-            if row_w < content_width {
-                spans.push(Span::styled(" ".repeat(content_width - row_w), bg_style));
+                if row_w < content_width {
+                    spans.push(Span::styled(" ".repeat(content_width - row_w), bg_style));
+                }
             }
 
             spans.push(Span::styled(" │", border_style));

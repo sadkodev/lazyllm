@@ -31,6 +31,8 @@ pub struct StatusBar {
     pub git_branch: String,
     pub input_tokens: u32,
     pub output_tokens: u32,
+    pub context_tokens: u32,
+    pub max_context_tokens: u32,
     pub theme: Theme,
     pub config: LinebarConfig,
     pub icons: IconConfig,
@@ -72,8 +74,12 @@ impl StatusBar {
                 } else {
                     inactive_bg
                 };
+                
+                // Allow modules to define their own foreground if not in 'mode' (which uses Black)
                 let current_fg = if current == "mode" {
                     Color::Black
+                } else if current == "tokens" {
+                    module_color // Use dynamic color (Green/Orange/Red)
                 } else {
                     Theme::to_ratatui_color(self.theme.colors.foreground)
                 };
@@ -154,6 +160,8 @@ impl StatusBar {
             "tokens" => Some(Box::new(tokens::TokensModule::new(
                 self.input_tokens,
                 self.output_tokens,
+                self.context_tokens,
+                self.max_context_tokens,
                 self.theme.clone(),
             ))),
             "session" => Some(Box::new(session::SessionModule::new(

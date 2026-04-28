@@ -1,4 +1,5 @@
 use crate::domain::model::ModelProvider;
+use crate::application::ports::llm_provider::ModelInfo;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -8,7 +9,7 @@ use ratatui::{
 use std::collections::HashMap;
 
 pub struct ModelPicker {
-    pub providers: HashMap<ModelProvider, Vec<String>>,
+    pub providers: HashMap<ModelProvider, Vec<ModelInfo>>,
     pub provider_order: Vec<ModelProvider>,
     pub selected_provider_idx: usize,
     pub selected_model_idx: usize,
@@ -30,7 +31,7 @@ impl ModelPicker {
         }
     }
 
-    pub fn set_models(&mut self, provider: ModelProvider, models: Vec<String>) {
+    pub fn set_models(&mut self, provider: ModelProvider, models: Vec<ModelInfo>) {
         self.providers.insert(provider, models);
     }
 
@@ -97,7 +98,21 @@ impl ModelPicker {
                 } else {
                     Style::default().fg(Color::White)
                 };
-                ListItem::new(format!("  {}", m)).style(style)
+
+                let ctx_info = match m.context_length {
+                    Some(len) => {
+                        if len >= 1000000 {
+                            format!(" [{}M ctx]", len / 1000000)
+                        } else if len >= 1000 {
+                            format!(" [{}k ctx]", len / 1000)
+                        } else {
+                            format!(" [{} ctx]", len)
+                        }
+                    }
+                    None => "".to_string(),
+                };
+
+                ListItem::new(format!("  {} {}", m.name, ctx_info)).style(style)
             })
             .collect();
 
@@ -165,8 +180,8 @@ impl ModelPicker {
         if models.is_empty() {
             return None;
         }
-        let model_name = models.get(self.selected_model_idx)?;
-        Some((provider, model_name.clone()))
+        let model_info = models.get(self.selected_model_idx)?;
+        Some((provider, model_info.name.clone()))
     }
 
     fn centered_rect(&self, percent_x: u16, percent_y: u16, r: Rect) -> Rect {

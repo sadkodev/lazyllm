@@ -11,12 +11,12 @@ pub struct FileMapTool;
 
 #[derive(Deserialize)]
 struct FileMapInput {
-    #[serde(default = "default_depth")]
-    max_depth: usize,
+    #[serde(alias = "max_depth", default = "default_depth")]
+    depth: usize,
 }
 
 fn default_depth() -> usize {
-    3
+    2
 }
 
 #[async_trait]
@@ -26,7 +26,7 @@ impl Tool for FileMapTool {
     }
 
     fn description(&self) -> &str {
-        "Recursively lists files and directories in the project up to a specified depth."
+        "Lists all files and directories with their FULL relative paths. Use this to understand the project structure without guessing."
     }
 
     fn risk_level(&self) -> RiskLevel {
@@ -37,9 +37,9 @@ impl Tool for FileMapTool {
         json!({
             "type": "object",
             "properties": {
-                "max_depth": {
+                "depth": {
                     "type": "integer",
-                    "description": "Maximum recursion depth (default: 3)",
+                    "description": "Maximum recursion depth (default: 2)",
                     "minimum": 1
                 }
             }
@@ -49,12 +49,12 @@ impl Tool for FileMapTool {
     async fn execute(&self, input: Value, root_path: &Path) -> ToolResult {
         let input: FileMapInput = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(_) => FileMapInput { max_depth: 3 },
+            Err(_) => FileMapInput { depth: 2 },
         };
 
-        let mut output = String::new();
+        let mut entries: Vec<String> = Vec::new();
         let it = WalkDir::new(root_path)
-            .max_depth(input.max_depth)
+            .max_depth(input.depth)
             .into_iter()
             .filter_entry(|e| {
                 let name = e.file_name().to_string_lossy();
@@ -68,27 +68,33 @@ impl Tool for FileMapTool {
 
         for entry in it {
             let path = entry.path();
-            let rel_path = path.strip_prefix(root_path).unwrap_or(path);
-            
-            if rel_path.to_string_lossy().is_empty() {
-                continue;
-            }
-
-            let depth = entry.depth();
-            let indent = "  ".repeat(depth.saturating_sub(1));
-            let file_name = entry.file_name().to_string_lossy();
-            
-            if entry.file_type().is_dir() {
-                output.push_str(&format!("{}{} /\n", indent, file_name));
-            } else {
-                output.push_str(&format!("{}{}\n", indent, file_name));
+            if let Ok(rel_path) = path.strip_prefix(root_path) {
+                let path_str = rel_path.to_string_lossy();
+                if path_str.is_empty() { continue; }
+                
+                if entry.file_type().is_dir() {
+                    entries.push(format!("{}/", path_str));
+                } else {
+                    entries.push(path_str.to_string());
+                }
             }
         }
 
-        if output.is_empty() {
+        // Sort entries to make it predictable: root files first, then directories
+        entries.sort_by(|a, b| {
+            let a_depth = a.split('/').count();
+            let b_depth = b.split('/').count();
+            if a_depth != b_depth {
+                a_depth.cmp(&b_depth)
+            } else {
+                a.cmp(b)
+            }
+        });
+
+        if entries.is_empty() {
             ToolResult::success("Project directory is empty.")
         } else {
-            ToolResult::success(output)
+            ToolResult::success(entries.join("\n"))
         }
     }
 }

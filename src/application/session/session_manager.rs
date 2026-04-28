@@ -39,6 +39,10 @@ impl SessionManager {
         self
     }
 
+    pub fn set_max_tokens(&mut self, max_tokens: usize) {
+        self.max_context_tokens = max_tokens;
+    }
+
     pub fn with_auto_compact_threshold(mut self, threshold: f32) -> Self {
         self.auto_compact_threshold = threshold;
         self

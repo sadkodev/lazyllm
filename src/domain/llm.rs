@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 pub struct LlmMessage {
     pub role: crate::domain::message::MessageRole,
     pub content: String,
+    pub tool_call_id: Option<String>,
+    pub tool_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -15,8 +17,16 @@ pub struct LlmRequest {
 
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LlmResponse {
     pub content: String,
+    pub tool_calls: Option<Vec<ToolCall>>,
     pub usage: Option<serde_json::Value>,
 }
 

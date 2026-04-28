@@ -20,6 +20,8 @@ pub enum AppEvent {
     ParallelActionUpdate(String),
     ParallelActionEnd,
     OpenShellPopup(Option<String>),
+    ModelsLoaded(Vec<crate::application::ports::llm_provider::ModelInfo>),
+    SetToolActive(bool),
     Error(String),
     Tick,
 }

@@ -46,6 +46,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Register Tools
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileReadTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileWriteTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileReplaceTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileDeleteTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::SystemInfoTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileMapTool));
@@ -53,6 +54,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::EnvironmentTool));
 
     let chat_service = Arc::new(tokio::sync::Mutex::new(chat_service_instance));
+
+    // Register Tool that needs Arc reference
+    {
+        let mut guard = chat_service.lock().await;
+        guard.register_tool(Arc::new(lazyllm::infrastructure::tools::BackgroundResearchTool::new(chat_service.clone())));
+    }
 
     let tui = Tui::new(chat_service.clone(), &global_config)?;
     tui.run().await?;

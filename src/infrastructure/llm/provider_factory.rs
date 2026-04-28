@@ -50,7 +50,6 @@ impl LlmProviderFactory for DefaultLlmProviderFactory {
             "ollama" => Ok(Box::new(OllamaProvider::new(
                 config.base_url.clone(),
                 config.default_model.clone(),
-                config.timeout,
             ))),
             "gemini" => {
                 let api_key = config.api_key.as_ref().ok_or_else(|| {
@@ -59,7 +58,6 @@ impl LlmProviderFactory for DefaultLlmProviderFactory {
                 Ok(Box::new(GeminiProvider::new(
                     api_key.clone(),
                     config.default_model.clone(),
-                    config.timeout,
                 )))
             }
             _ => Err(LlmProviderFactoryError::UnknownProviderType(

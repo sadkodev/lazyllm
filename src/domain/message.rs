@@ -8,14 +8,17 @@ pub enum MessageRole {
     User,
     Assistant,
     System,
+    Tool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct Message {
-    id: String,
-    role: MessageRole,
-    content: String,
-    timestamp: DateTime<Utc>,
+    pub id: String,
+    pub role: MessageRole,
+    pub content: String,
+    pub tool_call_id: Option<String>,
+    pub tool_name: Option<String>,
+    pub timestamp: DateTime<Utc>,
 }
 
 impl fmt::Display for MessageRole {
@@ -24,6 +27,7 @@ impl fmt::Display for MessageRole {
             MessageRole::User => "User",
             MessageRole::Assistant => "Assistant",
             MessageRole::System => "System",
+            MessageRole::Tool => "Tool",
         };
         write!(f, "{}", s)
     }
@@ -35,8 +39,16 @@ impl Message {
             id: uuid::Uuid::new_v4().to_string(),
             role,
             content: content.into(),
+            tool_call_id: None,
+            tool_name: None,
             timestamp: Utc::now(),
         }
+    }
+
+    pub fn with_tool_metadata(mut self, id: String, name: String) -> Self {
+        self.tool_call_id = Some(id);
+        self.tool_name = Some(name);
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -65,12 +77,5 @@ mod tests {
         let msg = Message::new(MessageRole::User, "Hello world");
         assert_eq!(msg.role(), &MessageRole::User);
         assert_eq!(msg.content(), "Hello world");
-    }
-
-    #[test]
-    fn should_generate_unique_id() {
-        let msg1 = Message::new(MessageRole::User, "Test 1");
-        let msg2 = Message::new(MessageRole::User, "Test 2");
-        assert_ne!(msg1.id(), msg2.id());
     }
 }

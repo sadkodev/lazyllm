@@ -718,6 +718,10 @@ impl InputArea {
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Option<AppEvent> {
+        if key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char('n') {
+            return Some(AppEvent::OpenShellPopup(Some("".to_string())));
+        }
+
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.modifiers.contains(KeyModifiers::ALT) {
             let content = if self.mode == Mode::Visual {
                 self.buffer.get_selected_text()
