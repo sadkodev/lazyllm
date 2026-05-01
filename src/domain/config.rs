@@ -10,12 +10,32 @@ use crate::{
     },
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
+pub enum ShortcutMode {
+    Normal,
+    Insert,
+    Visual,
+    Command,
+}
+
+impl From<&crate::ui::components::Mode> for ShortcutMode {
+    fn from(m: &crate::ui::components::Mode) -> Self {
+        match m {
+            crate::ui::components::Mode::Normal | crate::ui::components::Mode::Watch => ShortcutMode::Normal,
+            crate::ui::components::Mode::Insert => ShortcutMode::Insert,
+            crate::ui::components::Mode::Visual => ShortcutMode::Visual,
+            crate::ui::components::Mode::Command => ShortcutMode::Command,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GlobalConfig {
     pub providers: HashMap<String, ProviderConfig>,
     pub default_provider: String,
     pub ui: UiConfig,
     pub chat: ChatConfig,
+    #[serde(default)]
     pub shortcuts: ShortcutConfig,
     pub session: SessionConfig,
 }
@@ -29,17 +49,199 @@ pub struct ModelConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ShortcutConfig {
-    pub open_model_picker: String,
-    pub send_message: String,
-    pub clear_chat: String,
+    #[serde(default = "NormalModeShortcuts::default_wrapped")]
+    pub normal: NormalModeShortcuts,
+    #[serde(default = "InsertModeShortcuts::default_wrapped")]
+    pub insert: InsertModeShortcuts,
+    #[serde(default = "VisualModeShortcuts::default_wrapped")]
+    pub visual: VisualModeShortcuts,
 }
 
 impl Default for ShortcutConfig {
     fn default() -> Self {
         Self {
-            open_model_picker: "Shift+Enter".to_string(),
-            send_message: "Enter".to_string(),
-            clear_chat: "Ctrl+l".to_string(),
+            normal: NormalModeShortcuts::default(),
+            insert: InsertModeShortcuts::default(),
+            visual: VisualModeShortcuts::default(),
+        }
+    }
+}
+
+impl ShortcutConfig {
+    pub fn get_binding(&self, mode: ShortcutMode, action: &crate::domain::shortcut::ShortcutAction) -> Option<String> {
+        use crate::domain::shortcut::ShortcutAction;
+        match mode {
+            ShortcutMode::Normal => match action {
+                ShortcutAction::Quit => Some(self.normal.quit.clone()),
+                ShortcutAction::EnterInsert => Some(self.normal.enter_insert.clone()),
+                ShortcutAction::EnterVisual => Some(self.normal.enter_visual.clone()),
+                ShortcutAction::EnterCommand => Some(self.normal.enter_command.clone()),
+                ShortcutAction::ShowHelp => Some(self.normal.show_help.clone()),
+                ShortcutAction::ClearChat => Some(self.normal.clear_chat.clone()),
+                ShortcutAction::OpenModelPicker => Some(self.normal.open_model_picker.clone()),
+                ShortcutAction::OpenSessions => Some(self.normal.open_sessions.clone()),
+                ShortcutAction::OpenShortcutEditor => Some(self.normal.open_shortcut_editor.clone()),
+                _ => None,
+            },
+            ShortcutMode::Insert => match action {
+                ShortcutAction::SendMessage => Some(self.insert.send_message.clone()),
+                ShortcutAction::NewLine => Some(self.insert.new_line.clone()),
+                ShortcutAction::EnterNormal => Some(self.insert.enter_normal.clone()),
+                ShortcutAction::OpenModelPicker => Some(self.insert.open_model_picker.clone()),
+                _ => None,
+            },
+            ShortcutMode::Visual => match action {
+                ShortcutAction::EnterNormal => Some(self.visual.enter_normal.clone()),
+                ShortcutAction::OpenSearch => Some(self.visual.open_search.clone()),
+                ShortcutAction::OpenActionMenu => Some(self.visual.open_action_menu.clone()),
+                _ => None,
+            },
+            ShortcutMode::Command => match action {
+                ShortcutAction::EnterNormal => Some("Esc".to_string()),
+                _ => None,
+            },
+        }
+    }
+
+    pub fn set_binding(&mut self, mode: ShortcutMode, action: &crate::domain::shortcut::ShortcutAction, binding: String) -> bool {
+        use crate::domain::shortcut::ShortcutAction;
+        match mode {
+            ShortcutMode::Normal => match action {
+                ShortcutAction::Quit => { self.normal.quit = binding; true },
+                ShortcutAction::EnterInsert => { self.normal.enter_insert = binding; true },
+                ShortcutAction::EnterVisual => { self.normal.enter_visual = binding; true },
+                ShortcutAction::EnterCommand => { self.normal.enter_command = binding; true },
+                ShortcutAction::ShowHelp => { self.normal.show_help = binding; true },
+                ShortcutAction::ClearChat => { self.normal.clear_chat = binding; true },
+                ShortcutAction::OpenModelPicker => { self.normal.open_model_picker = binding; true },
+                ShortcutAction::OpenSessions => { self.normal.open_sessions = binding; true },
+                ShortcutAction::OpenShortcutEditor => { self.normal.open_shortcut_editor = binding; true },
+                _ => false,
+            },
+            ShortcutMode::Insert => match action {
+                ShortcutAction::SendMessage => { self.insert.send_message = binding; true },
+                ShortcutAction::NewLine => { self.insert.new_line = binding; true },
+                ShortcutAction::EnterNormal => { self.insert.enter_normal = binding; true },
+                ShortcutAction::OpenModelPicker => { self.insert.open_model_picker = binding; true },
+                _ => false,
+            },
+            ShortcutMode::Visual => match action {
+                ShortcutAction::EnterNormal => { self.visual.enter_normal = binding; true },
+                ShortcutAction::OpenSearch => { self.visual.open_search = binding; true },
+                ShortcutAction::OpenActionMenu => { self.visual.open_action_menu = binding; true },
+                _ => false,
+            },
+            ShortcutMode::Command => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NormalModeShortcuts {
+    #[serde(default = "default_q")]
+    pub quit: String,
+    #[serde(default = "default_i")]
+    pub enter_insert: String,
+    #[serde(default = "default_v")]
+    pub enter_visual: String,
+    #[serde(default = "default_colon")]
+    pub enter_command: String,
+    #[serde(default = "default_h")]
+    pub show_help: String,
+    #[serde(default = "default_ctrl_l")]
+    pub clear_chat: String,
+    #[serde(default = "default_shift_enter")]
+    pub open_model_picker: String,
+    #[serde(default = "default_ctrl_s")]
+    pub open_sessions: String,
+    #[serde(default = "default_ctrl_k")]
+    pub open_shortcut_editor: String,
+}
+
+fn default_q() -> String { "q".to_string() }
+fn default_i() -> String { "i".to_string() }
+fn default_v() -> String { "v".to_string() }
+fn default_colon() -> String { ":".to_string() }
+fn default_h() -> String { "h".to_string() }
+fn default_ctrl_l() -> String { "Ctrl+l".to_string() }
+fn default_shift_enter() -> String { "Shift+Enter".to_string() }
+fn default_ctrl_s() -> String { "Ctrl+s".to_string() }
+fn default_ctrl_k() -> String { "Ctrl+k".to_string() }
+
+impl NormalModeShortcuts {
+    fn default_wrapped() -> Self { Self::default() }
+}
+
+impl Default for NormalModeShortcuts {
+    fn default() -> Self {
+        Self {
+            quit: default_q(),
+            enter_insert: default_i(),
+            enter_visual: default_v(),
+            enter_command: default_colon(),
+            show_help: default_h(),
+            clear_chat: default_ctrl_l(),
+            open_model_picker: default_shift_enter(),
+            open_sessions: default_ctrl_s(),
+            open_shortcut_editor: default_ctrl_k(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InsertModeShortcuts {
+    #[serde(default = "default_enter")]
+    pub send_message: String,
+    #[serde(default = "default_alt_enter")]
+    pub new_line: String,
+    #[serde(default = "default_esc")]
+    pub enter_normal: String,
+    #[serde(default = "default_shift_enter")]
+    pub open_model_picker: String,
+}
+
+fn default_enter() -> String { "Enter".to_string() }
+fn default_alt_enter() -> String { "Alt+Enter".to_string() }
+fn default_esc() -> String { "Esc".to_string() }
+
+impl InsertModeShortcuts {
+    fn default_wrapped() -> Self { Self::default() }
+}
+
+impl Default for InsertModeShortcuts {
+    fn default() -> Self {
+        Self {
+            send_message: default_enter(),
+            new_line: default_alt_enter(),
+            enter_normal: default_esc(),
+            open_model_picker: default_shift_enter(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VisualModeShortcuts {
+    #[serde(default = "default_esc")]
+    pub enter_normal: String,
+    #[serde(default = "default_slash")]
+    pub open_search: String,
+    #[serde(default = "default_a")]
+    pub open_action_menu: String,
+}
+
+fn default_slash() -> String { "/".to_string() }
+fn default_a() -> String { "a".to_string() }
+
+impl VisualModeShortcuts {
+    fn default_wrapped() -> Self { Self::default() }
+}
+
+impl Default for VisualModeShortcuts {
+    fn default() -> Self {
+        Self {
+            enter_normal: default_esc(),
+            open_search: default_slash(),
+            open_action_menu: default_a(),
         }
     }
 }

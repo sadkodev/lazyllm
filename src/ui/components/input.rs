@@ -10,8 +10,10 @@ use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
 
 use super::Mode;
-use crate::domain::config::ShortcutConfig;
+use crate::application::use_cases::shortcut_management::ShortcutEngine;
+use crate::domain::config::{ShortcutConfig, ShortcutMode};
 use crate::domain::context::{ContextTrigger, Suggestion};
+use crate::domain::shortcut::ShortcutAction;
 use crate::domain::theme::Theme;
 use crate::infrastructure::context::ContextAnalyzer;
 use crate::ui::event::AppEvent;
@@ -153,7 +155,7 @@ pub struct InputArea {
     selected_suggestion: usize,
     root_path: PathBuf,
     pub available_models: Vec<String>,
-    pub shortcuts: ShortcutConfig,
+    pub shortcut_engine: ShortcutEngine,
     pub theme: Theme,
     pub icons: crate::domain::config::IconConfig,
     pub search_buffer: Option<String>,
@@ -169,7 +171,7 @@ pub struct InputArea {
 impl InputArea {
     pub fn new(
         root_path: PathBuf,
-        shortcuts: ShortcutConfig,
+        shortcut_config: ShortcutConfig,
         theme: Theme,
         icons: crate::domain::config::IconConfig,
     ) -> Self {
@@ -180,7 +182,7 @@ impl InputArea {
             selected_suggestion: 0,
             root_path,
             available_models: Vec::new(),
-            shortcuts,
+            shortcut_engine: ShortcutEngine::new(shortcut_config),
             theme,
             icons,
             search_buffer: None,
@@ -387,7 +389,9 @@ impl InputArea {
         self.scroll_to_cursor();
     }
 
-
+    fn current_shortcut_mode(&self) -> ShortcutMode {
+        ShortcutMode::from(&self.mode)
+    }
 
     pub fn render(&mut self, f: &mut Frame, area: Rect) {
         if area.height < 2 {
@@ -732,12 +736,9 @@ impl InputArea {
             return Some(AppEvent::OpenShellPopup(content));
         }
 
-        if self.is_shortcut(&key, &self.shortcuts.open_model_picker) {
-            let text = self.buffer.as_str();
-            if text.trim().starts_with("/model") {
-                self.buffer.clear();
-                return Some(AppEvent::OpenModelPicker);
-            }
+        let smode = self.current_shortcut_mode();
+        if let Some(action) = self.shortcut_engine.resolve(&key, smode) {
+            return self.handle_action(action, &key);
         }
 
         if !self.suggestions.is_empty() {
@@ -766,6 +767,7 @@ impl InputArea {
                 _ => {}
             }
         }
+
         match self.mode {
             Mode::Insert | Mode::Command => self.handle_insert_key(key),
             Mode::Normal | Mode::Watch => self.handle_normal_key(key),
@@ -773,26 +775,76 @@ impl InputArea {
         }
     }
 
-    fn is_shortcut(&self, key: &KeyEvent, shortcut_str: &str) -> bool {
-        let parts: Vec<&str> = shortcut_str.split('+').collect();
-        let mut modifiers = KeyModifiers::NONE;
-        let mut key_code = KeyCode::Null;
-
-        for part in parts {
-            match part.to_lowercase().as_str() {
-                "shift" => modifiers.insert(KeyModifiers::SHIFT),
-                "ctrl" => modifiers.insert(KeyModifiers::CONTROL),
-                "alt" => modifiers.insert(KeyModifiers::ALT),
-                "enter" => key_code = KeyCode::Enter,
-                "esc" => key_code = KeyCode::Esc,
-                s if s.len() == 1 => key_code = KeyCode::Char(s.chars().next().unwrap()),
-                _ => {}
+    fn handle_action(&mut self, action: ShortcutAction, _key: &KeyEvent) -> Option<AppEvent> {
+        match action {
+            ShortcutAction::Quit => Some(AppEvent::Quit),
+            ShortcutAction::EnterInsert => {
+                self.set_mode(Mode::Insert);
+                None
             }
+            ShortcutAction::EnterNormal => {
+                self.set_mode(Mode::Normal);
+                None
+            }
+            ShortcutAction::EnterVisual => {
+                self.set_mode(Mode::Visual);
+                self.buffer.start_selection();
+                None
+            }
+            ShortcutAction::EnterCommand => {
+                self.set_mode(Mode::Command);
+                None
+            }
+            ShortcutAction::SendMessage => {
+                let text = self.buffer.as_str().trim().to_string();
+                if text.starts_with("/model") {
+                    self.buffer.clear();
+                    return Some(AppEvent::OpenModelPicker);
+                }
+                if text.starts_with("/session") {
+                    self.buffer.clear();
+                    return Some(AppEvent::OpenSessions);
+                }
+                if text == "/clear" {
+                    self.buffer.clear();
+                    self.large_paste = None;
+                    return Some(AppEvent::SendMessage("/clear".to_string()));
+                }
+                let full_text = self.get_full_text();
+                Some(AppEvent::SendMessage(full_text))
+            }
+            ShortcutAction::NewLine => {
+                self.buffer.insert('\n');
+                self.desired_col = None;
+                self.scroll_to_cursor();
+                None
+            }
+            ShortcutAction::ClearChat => {
+                self.buffer.clear();
+                self.large_paste = None;
+                Some(AppEvent::ClearChat)
+            }
+            ShortcutAction::ShowHelp => Some(AppEvent::ShowHelp),
+            ShortcutAction::OpenModelPicker => {
+                let text = self.buffer.as_str();
+                if text.trim().starts_with("/model") {
+                    self.buffer.clear();
+                }
+                Some(AppEvent::OpenModelPicker)
+            }
+            ShortcutAction::OpenSessions => Some(AppEvent::OpenSessions),
+            ShortcutAction::OpenSearch => Some(AppEvent::OpenSearch),
+            ShortcutAction::OpenActionMenu => Some(AppEvent::OpenActionMenu),
+            ShortcutAction::OpenShortcutEditor => Some(AppEvent::OpenShortcutEditor),
         }
-        key.code == key_code && key.modifiers == modifiers
     }
 
     fn handle_insert_key(&mut self, key: KeyEvent) -> Option<AppEvent> {
+        let smode = ShortcutMode::Insert;
+        if let Some(action) = self.shortcut_engine.resolve(&key, smode) {
+            return self.handle_action(action, &key);
+        }
+
         match key.code {
             KeyCode::Char(c) => {
                 self.buffer.insert(c);
@@ -828,55 +880,17 @@ impl InputArea {
                 self.move_cursor_vertical(1);
                 None
             }
-            KeyCode::Esc => {
-                self.set_mode(Mode::Normal);
-                None
-            }
-            KeyCode::Enter => {
-                let text = self.buffer.as_str().trim().to_string();
-                if text.starts_with("/model") {
-                    self.buffer.clear();
-                    return Some(AppEvent::OpenModelPicker);
-                }
-                if text.starts_with("/session") {
-                    self.buffer.clear();
-                    return Some(AppEvent::OpenSessions);
-                }
-                if text == "/clear" {
-                    self.buffer.clear();
-                    self.large_paste = None;
-                    return Some(AppEvent::SendMessage("/clear".to_string()));
-                }
-                if self.is_shortcut(&key, &self.shortcuts.send_message) {
-                    let full_text = self.get_full_text();
-                    Some(AppEvent::SendMessage(full_text))
-                } else {
-                    self.buffer.insert('\n');
-                    self.desired_col = None;
-                    self.scroll_to_cursor();
-                    None
-                }
-            }
-
             _ => None,
         }
     }
 
     fn handle_normal_key(&mut self, key: KeyEvent) -> Option<AppEvent> {
+        let smode = ShortcutMode::Normal;
+        if let Some(action) = self.shortcut_engine.resolve(&key, smode) {
+            return self.handle_action(action, &key);
+        }
+
         match key.code {
-            KeyCode::Char('i') => {
-                self.set_mode(Mode::Insert);
-                None
-            }
-            KeyCode::Char('v') => {
-                self.set_mode(Mode::Visual);
-                self.buffer.start_selection();
-                None
-            }
-            KeyCode::Char(':') => {
-                self.set_mode(Mode::Command);
-                None
-            }
             KeyCode::Char('h') | KeyCode::Left => {
                 self.buffer.move_left();
                 self.desired_col = None;
@@ -930,8 +944,12 @@ impl InputArea {
         }
     }
 
-
     fn handle_visual_key(&mut self, key: KeyEvent) -> Option<AppEvent> {
+        let smode = ShortcutMode::Visual;
+        if let Some(action) = self.shortcut_engine.resolve(&key, smode) {
+            return self.handle_action(action, &key);
+        }
+
         match key.code {
             KeyCode::Char('h') | KeyCode::Left => {
                 self.buffer.move_left();
@@ -1002,14 +1020,9 @@ impl InputArea {
                     None
                 }
             }
-            KeyCode::Esc => {
-                self.set_mode(Mode::Normal);
-                None
-            }
             _ => None,
         }
     }
-
 
     fn scroll_to_cursor(&mut self) {
         let prefix = self.prefix_str();

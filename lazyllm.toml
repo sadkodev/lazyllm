@@ -25,10 +25,27 @@ max_tokens = 2048
 temperature = 0.7
 auto_save = true
 
-[shortcuts]
-open_model_picker = "Shift+Enter"
-send_message = "Enter"
+[shortcuts.normal]
+quit = "q"
+enter_insert = "i"
+enter_visual = "v"
+enter_command = ":"
+show_help = "h"
 clear_chat = "Ctrl+l"
+open_model_picker = "Shift+Enter"
+open_sessions = "Ctrl+s"
+open_shortcut_editor = "Ctrl+k"
+
+[shortcuts.insert]
+send_message = "Enter"
+new_line = "Alt+Enter"
+enter_normal = "Esc"
+open_model_picker = "Shift+Enter"
+
+[shortcuts.visual]
+enter_normal = "Esc"
+open_search = "/"
+open_action_menu = "a"
 
 [ui.icons]
 user = "  "

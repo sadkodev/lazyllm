@@ -1,11 +1,12 @@
+use crate::domain::config::ShortcutMode;
+use crate::domain::shortcut::ShortcutAction;
 use crate::ui::components::{InputArea, Mode, View};
-use crossterm::event::{KeyCode, KeyEvent};
 
 pub struct EventHandler;
 
 impl EventHandler {
     pub fn handle_key_event(
-        key: KeyEvent,
+        key: crossterm::event::KeyEvent,
         input_area: &mut InputArea,
         current_view: &mut View,
     ) -> bool {
@@ -20,13 +21,34 @@ impl EventHandler {
             View::Watch => Self::handle_session_list_view(key, current_view),
             View::Shell(_) => {
                 match key.code {
-                    KeyCode::Esc => {
+                    crossterm::event::KeyCode::Esc => {
                         *current_view = View::Normal;
                         return false;
                     }
-                    KeyCode::Enter => {
-                        // We return true to signal the TUI to process the shell content
-                        return false; 
+                    crossterm::event::KeyCode::Enter => {
+                        return false;
+                    }
+                    _ => {}
+                }
+                false
+            }
+            View::ConfirmAction(_) => {
+                match key.code {
+                    crossterm::event::KeyCode::Char('y') => {
+                        *current_view = View::Normal;
+                        return true;
+                    }
+                    crossterm::event::KeyCode::Char('n') | crossterm::event::KeyCode::Esc => {
+                        *current_view = View::Normal;
+                        return false;
+                    }
+                    _ => false,
+                }
+            }
+            View::ShortcutEditor => {
+                match key.code {
+                    crossterm::event::KeyCode::Esc => {
+                        *current_view = View::Normal;
                     }
                     _ => {}
                 }
@@ -36,67 +58,60 @@ impl EventHandler {
     }
 
     fn handle_normal_view(
-        key: KeyEvent,
+        key: crossterm::event::KeyEvent,
         input_area: &mut InputArea,
         current_view: &mut View,
     ) -> bool {
         if input_area.mode() == Mode::Normal {
-            match key.code {
-                KeyCode::Char('q') => return true,
-                KeyCode::Char('h') => {
-                    *current_view = View::Help;
-                    return false;
+            let smode = ShortcutMode::Normal;
+            if let Some(action) = input_area.shortcut_engine.resolve(&key, smode) {
+                match action {
+                    ShortcutAction::Quit => return true,
+                    _ => {}
                 }
-                KeyCode::Char('v') => {
-                    *current_view = View::WithPopup("Info".to_string());
-                    return false;
-                }
-                _ => {}
             }
         }
-
         false
     }
 
-    fn handle_visual_view(key: KeyEvent, current_view: &mut View) -> bool {
-        if key.code == KeyCode::Esc {
+    fn handle_visual_view(key: crossterm::event::KeyEvent, current_view: &mut View) -> bool {
+        if key.code == crossterm::event::KeyCode::Esc {
             *current_view = View::Normal
         }
         false
     }
 
-    fn handle_help_view(key: KeyEvent, current_view: &mut View) -> bool {
+    fn handle_help_view(key: crossterm::event::KeyEvent, current_view: &mut View) -> bool {
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => *current_view = View::Normal,
+            crossterm::event::KeyCode::Esc | crossterm::event::KeyCode::Char('q') => *current_view = View::Normal,
             _ => {}
         }
         false
     }
 
-    fn handle_settings_view(key: KeyEvent, current_view: &mut View) -> bool {
-        if key.code == KeyCode::Esc {
+    fn handle_settings_view(key: crossterm::event::KeyEvent, current_view: &mut View) -> bool {
+        if key.code == crossterm::event::KeyCode::Esc {
             *current_view = View::Normal
         }
         false
     }
 
-    fn handle_popup_view(key: KeyEvent, current_view: &mut View) -> bool {
+    fn handle_popup_view(key: crossterm::event::KeyEvent, current_view: &mut View) -> bool {
         match key.code {
-            KeyCode::Esc | KeyCode::Enter => *current_view = View::Normal,
+            crossterm::event::KeyCode::Esc | crossterm::event::KeyCode::Enter => *current_view = View::Normal,
             _ => {}
         }
         false
     }
 
-    fn handle_session_list_view(key: KeyEvent, current_view: &mut View) -> bool {
+    fn handle_session_list_view(key: crossterm::event::KeyEvent, current_view: &mut View) -> bool {
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => *current_view = View::Normal,
+            crossterm::event::KeyCode::Esc | crossterm::event::KeyCode::Char('q') => *current_view = View::Normal,
             _ => {}
         }
         false
     }
 
-    /// Actualiza el status bar según el estado actual
     pub fn update_status_hints(input_area: &InputArea, current_view: &View) -> (String, String) {
         let mode_text = match input_area.mode() {
             Mode::Normal => "-- NORMAL --".to_string(),
@@ -107,15 +122,41 @@ impl EventHandler {
         };
 
         let hint_text = match (current_view, input_area.mode()) {
-            (View::Normal, Mode::Normal) => "i: Insert | h: Help | F1: Info | q: Quit".to_string(),
-            (View::Normal, Mode::Insert) => "Enter: Send | Esc: Normal".to_string(),
-            (View::Normal, Mode::Visual) => "y: Copy | p: Paste | Esc: Normal".to_string(),
+            (View::Normal, Mode::Normal) => {
+                let cfg = &input_area.shortcut_engine.config();
+                format!(
+                    "{}: Insert | {}: Help | {}: Quit | {}: Models | {}+k: Shortcuts",
+                    cfg.normal.enter_insert,
+                    cfg.normal.show_help,
+                    cfg.normal.quit,
+                    cfg.normal.open_model_picker,
+                    if cfg.normal.open_shortcut_editor.starts_with("Ctrl+") { "Ctrl" } else { "" }
+                )
+            }
+            (View::Normal, Mode::Insert) => {
+                let cfg = &input_area.shortcut_engine.config();
+                format!(
+                    "{}: Send | {}: NewLine | {}: Normal",
+                    cfg.insert.send_message,
+                    cfg.insert.new_line,
+                    cfg.insert.enter_normal
+                )
+            }
+            (View::Normal, Mode::Visual) => {
+                let cfg = &input_area.shortcut_engine.config();
+                format!(
+                    "y: Copy | {}: Normal | {}: Search",
+                    cfg.visual.enter_normal,
+                    cfg.visual.open_search
+                )
+            }
             (View::Normal, Mode::Command) => "Enter: Execute | Esc: Cancel".to_string(),
             (View::Help, _) => "Esc: Back to Normal".to_string(),
             (View::WithPopup(_), _) => "Enter/Esc: Close".to_string(),
             (View::SessionList, _) => {
                 "↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close".to_string()
             }
+            (View::ShortcutEditor, _) => "Tab: Switch Mode | Enter: Rebind | Esc: Close".to_string(),
             _ => "".to_string(),
         };
 

@@ -13,6 +13,8 @@ use tokio_util::sync::CancellationToken;
 use crate::application::session::{SessionManager, SimpleTokenCounter, TruncateStrategy};
 use crate::domain::config::GlobalConfig;
 use crate::domain::model::{Model, ModelProvider};
+use crate::domain::config::ShortcutMode;
+use crate::infrastructure::config::global_config::FileConfigRepository;
 use crate::infrastructure::config::theme_config::ThemeRepository;
 use crate::infrastructure::llm::provider_factory::{DefaultLlmProviderFactory, LlmProviderFactory};
 use crate::infrastructure::security::SystemInfo;
@@ -28,7 +30,7 @@ use super::components::chat::ChatMessageType;
 use super::{
     components::{
         ActionItem, ActionMenu, ChatArea, Header, InputArea, LayoutManager, Mode, ModelPicker,
-        SessionPicker, StatusBar, ThinkingBar, View,
+        SessionPicker, ShortcutPicker, StatusBar, ThinkingBar, View,
     },
     handler::{EventHandler, TerminalManager},
 };
@@ -55,6 +57,9 @@ pub struct Tui {
     last_tool_output: String,
     last_tool_call_hash: String,
     repetition_count: usize,
+    shortcut_picker: ShortcutPicker,
+    config_repo: FileConfigRepository,
+    pub pending_tool_input: Option<String>,
 }
 
 fn generate_session_title(first_message: &str) -> String {
@@ -101,6 +106,10 @@ impl Tui {
         ];
 
         let session_manager = Self::init_session_manager(config);
+        
+        let initial_model = config.get_provider(&config.default_provider)
+            .map(|p| p.default_model.clone())
+            .unwrap_or_else(|_| "ollama".to_string());
 
         Ok(Self {
             terminal_manager: TerminalManager::new()?,
@@ -118,7 +127,7 @@ impl Tui {
                 data: HeaderData {
                     name: "LazyLLM".to_string(),
                     version: env!("CARGO_PKG_VERSION").to_string(),
-                    model: "qwen3:4b".to_string(),
+                    model: initial_model,
                     agents_count: 1,
                     skills_count: 1,
                     mcp_count: 0,
@@ -134,10 +143,11 @@ impl Tui {
                 session_id: uuid::Uuid::new_v4().to_string(),
                 pwd: SystemInfo::get_pwd(),
                 git_branch: SystemInfo::get_git_branch().unwrap_or_default(),
+                provider: config.default_provider.clone(),
                 input_tokens: 0,
                 output_tokens: 0,
                 context_tokens: 0,
-                max_context_tokens: 4096,
+                max_context_tokens: config.session.max_context_tokens as u32,
                 theme,
                 config: config.ui.linebar.clone(),
                 icons: config.ui.icons.clone(),
@@ -155,6 +165,14 @@ impl Tui {
             last_tool_output: String::new(),
             last_tool_call_hash: String::new(),
             repetition_count: 0,
+            shortcut_picker: ShortcutPicker::new(),
+            config_repo: FileConfigRepository::new(
+                dirs::config_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join("lazyllm")
+                    .join("lazyllm.toml")
+            ),
+            pending_tool_input: None,
         })
     }
 
@@ -208,30 +226,47 @@ impl Tui {
                     sorted_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                     let latest = &sorted_sessions[0];
                     
-                    match manager.load_session(&latest.id) {
+                    let loaded_session_result = manager.load_session(&latest.id);
+                    match loaded_session_result {
                         Ok(loaded_session) => {
                             self.status_bar.session_id = loaded_session.id.clone();
-                            if let Some(ctx) = manager.get_active_context() {
-                                // Sync ChatService
-                                let chat_service_clone = Arc::clone(&self.chat_service);
-                                let mut chat_service_guard = chat_service_clone.lock().await;
-                                let _ = chat_service_guard.create_new_chat_session(loaded_session.id.clone()).await;
-                                let _ = chat_service_guard.set_active_chat(loaded_session.id.clone());
-                                if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
-                                    chat.clear();
-                                    for msg in &ctx.messages {
-                                        let _ = chat.add_message(msg.role().clone(), msg.content());
-                                    }
-                                }
+                            
+                            // Restore Model and Provider from session
+                            let model_name = loaded_session.model_name.clone();
+                            let provider_str = loaded_session.model_provider.clone().unwrap_or_else(|| "Ollama".to_string());
+                            
+                            // DROP the manager borrow by finishing this block or re-fetching what we need
+                            let provider_enum_opt = provider_str.parse::<ModelProvider>().ok();
+                            
+                            if let Some(provider_enum) = provider_enum_opt {
+                                // Apply the model change to sync everything
+                                self.apply_model_change(provider_enum, model_name).await;
+                            }
 
-                                for msg in &ctx.messages {
-                                    let msg_type = match msg.role() {
-                                        crate::domain::message::MessageRole::User => ChatMessageType::User,
-                                        crate::domain::message::MessageRole::Assistant => ChatMessageType::AI,
-                                        crate::domain::message::MessageRole::System => ChatMessageType::System,
-                                        crate::domain::message::MessageRole::Tool => ChatMessageType::System,
-                                    };
-                                    self.chat_area.push_message(msg_type, msg.content().to_string());
+                            // RE-BORROW manager to get the context
+                            if let Some(ref mut manager) = self.session_manager {
+                                if let Some(ctx) = manager.get_active_context() {
+                                    // Sync ChatService history
+                                    let chat_service_clone = Arc::clone(&self.chat_service);
+                                    let mut chat_service_guard = chat_service_clone.lock().await;
+                                    let _ = chat_service_guard.create_new_chat_session(loaded_session.id.clone()).await;
+                                    let _ = chat_service_guard.set_active_chat(loaded_session.id.clone());
+                                    if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
+                                        chat.clear();
+                                        for msg in &ctx.messages {
+                                            let _ = chat.add_message(msg.role().clone(), msg.content());
+                                        }
+                                    }
+
+                                    for msg in &ctx.messages {
+                                        let msg_type = match msg.role() {
+                                            crate::domain::message::MessageRole::User => ChatMessageType::User,
+                                            crate::domain::message::MessageRole::Assistant => ChatMessageType::AI,
+                                            crate::domain::message::MessageRole::System => ChatMessageType::System,
+                                            crate::domain::message::MessageRole::Tool => ChatMessageType::System,
+                                        };
+                                        self.chat_area.push_message(msg_type, msg.content().to_string());
+                                    }
                                 }
                             }
                         }
@@ -256,12 +291,22 @@ impl Tui {
             let mut guard = self.chat_service.lock().await;
             guard.set_master_prompt(master_prompt);
             
-            // Sync real context limit to UI
+            // Sync initial context limit to UI
             let context_limit = guard.get_context_limit();
             self.status_bar.max_context_tokens = context_limit as u32;
             if let Some(ref mut manager) = self.session_manager {
                 manager.set_max_tokens(context_limit);
             }
+
+            // Trigger async fetch of REAL metadata (to override default limits)
+            let chat_service_fetch = Arc::clone(&self.chat_service);
+            let event_sender_fetch = self.event_sender.clone();
+            tokio::spawn(async move {
+                let guard = chat_service_fetch.lock().await;
+                if let Ok(models) = guard.list_models_detailed().await {
+                    let _ = event_sender_fetch.send(AppEvent::ModelsLoaded(models)).await;
+                }
+            });
         }
 
         let chat_service_clone = Arc::clone(&self.chat_service);
@@ -451,6 +496,32 @@ impl Tui {
                         chat_width,
                     );
                 }
+                View::ConfirmAction(tool_name) => {
+                    LayoutManager::render_main_ui(
+                        f,
+                        input_area,
+                        chat_area,
+                        header,
+                        status_bar,
+                        thinking_bar,
+                        chat_width,
+                    );
+                    LayoutManager::render_confirmation_popup(f, self.pending_tool_input.as_ref(), &tool_name, f.area());
+                }
+                View::ShortcutEditor => {
+                    LayoutManager::render_main_ui(
+                        f,
+                        input_area,
+                        chat_area,
+                        header,
+                        status_bar,
+                        thinking_bar,
+                        chat_width,
+                    );
+                    let mode = self.shortcut_picker.current_mode;
+                    let bindings = input_area.shortcut_engine.all_bindings_for_mode(mode);
+                    self.shortcut_picker.render(f, f.area(), &self.status_bar.theme, &self.status_bar.icons, &bindings);
+                }
             }
         })?;
         Ok(())
@@ -556,6 +627,45 @@ impl Tui {
                     self.delete_selected_session();
                     return Ok(false);
                 }
+                AppEvent::Quit => {
+                    return Ok(true);
+                }
+                AppEvent::ShowHelp => {
+                    self.current_view = View::Help;
+                    return Ok(false);
+                }
+                AppEvent::ClearChat => {
+                    self.chat_area.clear();
+                    self.clear_active_session().await;
+                    return Ok(false);
+                }
+                AppEvent::OpenSearch => {
+                    self.chat_area.search_query = None;
+                    self.input_area.search_buffer = Some(String::new());
+                    self.current_view = View::WithPopup("search".to_string());
+                    return Ok(false);
+                }
+                AppEvent::OpenActionMenu => {
+                    if self.chat_area.cursor_y.is_some() {
+                        self.current_view = View::WithPopup("action_menu".to_string());
+                    }
+                    return Ok(false);
+                }
+                AppEvent::OpenShortcutEditor => {
+                    self.shortcut_picker.switch_mode(ShortcutMode::Normal);
+                    self.current_view = View::ShortcutEditor;
+                    return Ok(false);
+                }
+                AppEvent::ShortcutRebound { mode, action, binding } => {
+                    if let Err(e) = self.input_area.shortcut_engine.rebind(mode, action, binding.clone()) {
+                        self.shortcut_picker.error_message = Some(e.to_string());
+                    } else {
+                        self.global_config.shortcuts = self.input_area.shortcut_engine.config().clone();
+                        let _ = self.config_repo.save(&self.global_config);
+                        self.shortcut_picker.error_message = None;
+                    }
+                    return Ok(false);
+                }
                 AppEvent::Input(key) => {
                     if self.header.data.status == CallStatus::Active
                         && key.code == event::KeyCode::Esc
@@ -594,7 +704,7 @@ impl Tui {
                     }
 
                     if let View::WithPopup(ref popup) = self.current_view {
-                        if popup == "sessions" {
+                        if popup == "sessions" && key.modifiers == event::KeyModifiers::NONE {
                             match key.code {
                                 event::KeyCode::Down | event::KeyCode::Char('j') => {
                                     self.session_picker.next();
@@ -658,7 +768,7 @@ impl Tui {
                     }
 
                     if let View::WithPopup(ref popup) = self.current_view {
-                        if popup == "action_menu" {
+                        if popup == "action_menu" && key.modifiers == event::KeyModifiers::NONE {
                             match key.code {
                                 event::KeyCode::Enter => {
                                     if let Some(item) = self.action_menu.get_selected() {
@@ -697,7 +807,7 @@ impl Tui {
                         }
                     }
 
-                    if self.input_area.mode() == Mode::Visual {
+                    if self.input_area.mode() == Mode::Visual && key.modifiers == event::KeyModifiers::NONE {
                         match key.code {
                             event::KeyCode::Char('q') => {
                                 if self.chat_area.cursor_y.is_some() {
@@ -747,19 +857,14 @@ impl Tui {
                         }
                     }
 
-                    if self.input_area.mode() == Mode::Normal {
+                    if self.input_area.mode() == Mode::Normal && key.modifiers == event::KeyModifiers::NONE && self.current_view == View::Normal {
                         match key.code {
-                            event::KeyCode::Char('v') => {
-                                self.chat_area.enter_visual_mode();
-                                self.input_area.set_mode(Mode::Visual);
+                            event::KeyCode::Char('j') | event::KeyCode::Down => {
+                                self.chat_area.scroll_down();
                                 return Ok(false);
                             }
                             event::KeyCode::Char('k') | event::KeyCode::Up => {
                                 self.chat_area.scroll_up();
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('j') | event::KeyCode::Down => {
-                                self.chat_area.scroll_down();
                                 return Ok(false);
                             }
                             event::KeyCode::Char('G') => {
@@ -778,14 +883,11 @@ impl Tui {
                                 self.chat_area.half_page_down();
                                 return Ok(false);
                             }
-                            event::KeyCode::Char('q') => {
-                                should_quit = true;
-                            }
                             _ => {}
                         }
                     }
 
-                    if self.current_view == View::WithPopup("model_picker".to_string()) {
+                    if self.current_view == View::WithPopup("model_picker".to_string()) && key.modifiers == event::KeyModifiers::NONE {
                         match key.code {
                             event::KeyCode::Tab
                             | event::KeyCode::Char('l')
@@ -834,6 +936,56 @@ impl Tui {
                             let content_to_send = content.clone();
                             self.current_view = View::Normal;
                             return self.handle_event(AppEvent::SendMessage(format!("[USER_APPROVED_STDOUT] {}", content_to_send))).await;
+                        }
+                    }
+
+                    if self.current_view == View::ShortcutEditor {
+                        use crate::ui::components::shortcut_picker::PickerState;
+                        match self.shortcut_picker.state {
+                            PickerState::Browsing => {
+                                match key.code {
+                                    event::KeyCode::Char('j') | event::KeyCode::Down => {
+                                        self.shortcut_picker.next_item();
+                                        return Ok(false);
+                                    }
+                                    event::KeyCode::Char('k') | event::KeyCode::Up => {
+                                        self.shortcut_picker.prev_item();
+                                        return Ok(false);
+                                    }
+                                    event::KeyCode::Tab => {
+                                        self.shortcut_picker.next_mode();
+                                        return Ok(false);
+                                    }
+                                    event::KeyCode::Enter => {
+                                        self.shortcut_picker.start_capture();
+                                        return Ok(false);
+                                    }
+                                    event::KeyCode::Esc => {
+                                        self.current_view = View::Normal;
+                                        return Ok(false);
+                                    }
+                                    _ => {}
+                                }
+                                return Ok(false);
+                            }
+                            PickerState::Capturing { mode, action_idx } => {
+                                use crate::ui::components::shortcut_picker::CaptureResult;
+                                match self.shortcut_picker.handle_key_in_capture(key) {
+                                    CaptureResult::Captured => {
+                                        if let Some((mode, action, binding)) = self.shortcut_picker.capture_result.take() {
+                                            if let Err(e) = self.input_area.shortcut_engine.rebind(mode, action, binding.clone()) {
+                                                self.shortcut_picker.error_message = Some(e.to_string());
+                                            } else {
+                                                self.global_config.shortcuts = self.input_area.shortcut_engine.config().clone();
+                                                let _ = self.config_repo.save(&self.global_config);
+                                                self.shortcut_picker.error_message = None;
+                                            }
+                                        }
+                                    }
+                                    CaptureResult::Cancelled => {}
+                                }
+                                return Ok(false);
+                            }
                         }
                     }
 
@@ -1007,7 +1159,10 @@ impl Tui {
                             models_str.split(',')
                                 .map(|s| crate::application::ports::llm_provider::ModelInfo { 
                                     name: s.to_string(), 
-                                    context_length: Some(8192) 
+                                    context_length: Some(8192),
+                                    parameter_size: None,
+                                    quantization: None,
+                                    family: None,
                                 })
                                 .collect();
                         
@@ -1016,15 +1171,39 @@ impl Tui {
                         self.model_picker.set_models(
                             ModelProvider::Gemini,
                             vec![
-                                crate::application::ports::llm_provider::ModelInfo { name: "gemini-1.5-pro".to_string(), context_length: Some(2000000) },
-                                crate::application::ports::llm_provider::ModelInfo { name: "gemini-1.5-flash".to_string(), context_length: Some(1000000) },
+                                crate::application::ports::llm_provider::ModelInfo { 
+                                    name: "gemini-1.5-pro".to_string(), 
+                                    context_length: Some(2000000),
+                                    parameter_size: None,
+                                    quantization: None,
+                                    family: Some("gemini".to_string()),
+                                },
+                                crate::application::ports::llm_provider::ModelInfo { 
+                                    name: "gemini-1.5-flash".to_string(), 
+                                    context_length: Some(1000000),
+                                    parameter_size: None,
+                                    quantization: None,
+                                    family: Some("gemini".to_string()),
+                                },
                             ],
                         );
                         self.model_picker.set_models(
                             ModelProvider::OpenAI,
                             vec![
-                                crate::application::ports::llm_provider::ModelInfo { name: "gpt-4o".to_string(), context_length: Some(128000) },
-                                crate::application::ports::llm_provider::ModelInfo { name: "gpt-3.5-turbo".to_string(), context_length: Some(16384) },
+                                crate::application::ports::llm_provider::ModelInfo { 
+                                    name: "gpt-4o".to_string(), 
+                                    context_length: Some(128000),
+                                    parameter_size: None,
+                                    quantization: None,
+                                    family: Some("openai".to_string()),
+                                },
+                                crate::application::ports::llm_provider::ModelInfo { 
+                                    name: "gpt-3.5-turbo".to_string(), 
+                                    context_length: Some(16384),
+                                    parameter_size: None,
+                                    quantization: None,
+                                    family: Some("openai".to_string()),
+                                },
                             ],
                         );
                     } else {
@@ -1095,13 +1274,49 @@ impl Tui {
                     return Ok(false);
                 }
                 AppEvent::ModelsLoaded(models) => {
-                    // Update the picker with real info
+                    // 1. Update the picker with real info
                     let provider = match self.model_picker.provider_order[self.model_picker.selected_provider_idx] {
                         crate::domain::model::ModelProvider::Ollama => crate::domain::model::ModelProvider::Ollama,
                         crate::domain::model::ModelProvider::Gemini => crate::domain::model::ModelProvider::Gemini,
                         crate::domain::model::ModelProvider::OpenAI => crate::domain::model::ModelProvider::OpenAI,
                     };
-                    self.model_picker.set_models(provider, models);
+                    self.model_picker.set_models(provider, models.clone());
+
+                    // 2. CRITICAL: Sync current model's REAL context limit to UI and Session Manager
+                    let current_model_name = self.header.data.model.clone();
+                    let current_base_name = current_model_name.split(':').next().unwrap_or(&current_model_name);
+                    
+                    if let Some(info) = models.iter().find(|m| {
+                        let m_base = m.name.split(':').next().unwrap_or(&m.name);
+                        m.name == current_model_name || m_base == current_base_name
+                    }) {
+                        if let Some(limit) = info.context_length {
+                            self.status_bar.max_context_tokens = limit as u32;
+                            if let Some(ref mut sm) = self.session_manager {
+                                sm.set_max_tokens(limit);
+                            }
+                        }
+                    }
+                    return Ok(false);
+                }
+                AppEvent::ConfirmToolAction { tool_name, input } => {
+                    self.pending_tool_input = Some(input);
+                    self.current_view = View::ConfirmAction(tool_name);
+                    return Ok(false);
+                }
+                AppEvent::ToolActionConfirmed => {
+                    if let Some(tool_input) = self.pending_tool_input.take() {
+                        let chat_service_clone = Arc::clone(&self.chat_service);
+                        let event_sender_clone = self.event_sender.clone();
+                        
+                        tokio::spawn(async move {
+                            let mut guard = chat_service_clone.lock().await;
+                            let tool_results = guard.handle_tool_calls(&tool_input).await.unwrap_or_else(|| "No results".to_string());
+                            let message = format!("[TOOL_OUTPUT] {}", tool_results);
+                            let _ = event_sender_clone.send(AppEvent::SendMessage(message)).await;
+                        });
+                    }
+                    self.current_view = View::Normal;
                     return Ok(false);
                 }
                 AppEvent::SetToolActive(active) => {
@@ -1158,57 +1373,62 @@ impl Tui {
 
     async fn switch_to_selected_session(&mut self) {
         if let Some(session) = self.session_picker.get_selected() {
+            let mut model_change: Option<(ModelProvider, String)> = None;
+            let mut loaded_session_opt: Option<crate::domain::session::Session> = None;
             if let Some(ref mut manager) = self.session_manager {
                 match manager.load_session(&session.id) {
                     Ok(loaded_session) => {
-                        self.status_bar.session_id = loaded_session.id.clone();
-                        self.chat_area.clear();
-                        self.chat_area.push_message(
-                            ChatMessageType::System,
-                            format!("Switched to session: {}", loaded_session.title),
-                        );
-
-                        if let Some(ctx) = manager.get_active_context() {
-                            // Synchronize ChatService history
-                            let chat_service_clone = Arc::clone(&self.chat_service);
-                            let mut chat_service_guard = chat_service_clone.lock().await;
-                            
-                            // Ensure chat exists in service and set as active
-                            let _ = chat_service_guard.create_new_chat_session(loaded_session.id.clone()).await;
-                            let _ = chat_service_guard.set_active_chat(loaded_session.id.clone());
-                            
-                            if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
-                                chat.clear();
-                                for msg in &ctx.messages {
-                                    let _ = chat.add_message(msg.role().clone(), msg.content());
-                                }
-                            }
-
-                            for msg in &ctx.messages {
-                                let msg_type = match msg.role() {
-                                    crate::domain::message::MessageRole::User => {
-                                        ChatMessageType::User
-                                    }
-                                    crate::domain::message::MessageRole::Assistant => {
-                                        ChatMessageType::AI
-                                    }
-                                    crate::domain::message::MessageRole::System => {
-                                        ChatMessageType::System
-                                    }
-                                    crate::domain::message::MessageRole::Tool => {
-                                        ChatMessageType::System
-                                    }
-                                };
-                                self.chat_area
-                                    .push_message(msg_type, msg.content().to_string());
-                            }
+                        let model_name = loaded_session.model_name.clone();
+                        let provider_str = loaded_session.model_provider.clone().unwrap_or_else(|| "Ollama".to_string());
+                        if let Ok(provider_enum) = provider_str.parse::<ModelProvider>() {
+                            model_change = Some((provider_enum, model_name));
                         }
+                        loaded_session_opt = Some(loaded_session);
                     }
                     Err(e) => {
                         self.chat_area.push_message(
                             ChatMessageType::System,
                             format!("Failed to load session: {}", e),
                         );
+                        self.current_view = View::Normal;
+                        return;
+                    }
+                }
+            }
+            if let Some(loaded_session) = loaded_session_opt {
+                self.status_bar.session_id = loaded_session.id.clone();
+                self.chat_area.clear();
+                self.chat_area.push_message(
+                    ChatMessageType::System,
+                    format!("Switched to session: {}", loaded_session.title),
+                );
+                if let Some((provider, model_name)) = model_change {
+                    self.apply_model_change(provider, model_name).await;
+                }
+                if let Some(ref mut manager) = self.session_manager {
+                    if let Some(ctx) = manager.get_active_context() {
+                        let chat_service_clone = Arc::clone(&self.chat_service);
+                        let mut chat_service_guard = chat_service_clone.lock().await;
+
+                        let _ = chat_service_guard.create_new_chat_session(loaded_session.id.clone()).await;
+                        let _ = chat_service_guard.set_active_chat(loaded_session.id.clone());
+
+                        if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
+                            chat.clear();
+                            for msg in &ctx.messages {
+                                let _ = chat.add_message(msg.role().clone(), msg.content());
+                            }
+                        }
+
+                        for msg in &ctx.messages {
+                            let msg_type = match msg.role() {
+                                crate::domain::message::MessageRole::User => ChatMessageType::User,
+                                crate::domain::message::MessageRole::Assistant => ChatMessageType::AI,
+                                crate::domain::message::MessageRole::System => ChatMessageType::System,
+                                crate::domain::message::MessageRole::Tool => ChatMessageType::System,
+                            };
+                            self.chat_area.push_message(msg_type, msg.content().to_string());
+                        }
                     }
                 }
             }
@@ -1221,8 +1441,9 @@ impl Tui {
             let session_id = uuid::Uuid::new_v4().to_string();
             let title = format!("Session {}", chrono::Local::now().format("%m-%d %H:%M"));
             let model = self.header.data.model.clone();
+            let provider = Some(self.status_bar.provider.clone());
 
-            match manager.create_session(session_id.clone(), title.clone(), model) {
+            match manager.create_session(session_id.clone(), title.clone(), model, provider) {
                 Ok(session) => {
                     self.status_bar.session_id = session.id.clone();
                     self.chat_area.clear();
@@ -1332,8 +1553,10 @@ impl Tui {
                     format!("Engine Hot-Swapped to {} ({})", model_name, provider),
                 );
 
+                self.status_bar.provider = provider.to_string();
+
                 if let Some(ref mut manager) = self.session_manager {
-                    manager.set_session_model(model_name);
+                    manager.set_session_model(model_name, provider.to_string());
                     manager.set_max_tokens(context_limit);
                     self.status_bar.max_context_tokens = context_limit as u32;
                 }
@@ -1347,7 +1570,7 @@ impl Tui {
         if self.current_view == View::WithPopup("model_picker".to_string()) {
             hint_text = format!(
                 "{} | Enter: Select | Esc: Normal",
-                self.input_area.shortcuts.open_model_picker
+                self.input_area.shortcut_engine.config().normal.open_model_picker.clone()
             );
         } else if self.current_view == View::SessionList
             || self.current_view == View::WithPopup("sessions".to_string())

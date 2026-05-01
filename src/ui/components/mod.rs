@@ -1,4 +1,3 @@
-/// Modes of input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Normal,
@@ -15,10 +14,12 @@ pub enum View {
     Settings,
     WithPopup(String),
     Visual,
-    Secondary(String, String), // Title, Content (Explanation)
+    Secondary(String, String),
     SessionList,
     Watch,
-    Shell(String), // Shell Output View
+    Shell(String),
+    ConfirmAction(String),
+    ShortcutEditor,
 }
 
 pub mod action_menu;
@@ -30,6 +31,7 @@ pub mod layout;
 pub mod markdown;
 pub mod model_picker;
 pub mod session_picker;
+pub mod shortcut_picker;
 pub mod thinking_bar;
 
 pub use action_menu::{ActionItem, ActionMenu};
@@ -41,4 +43,5 @@ pub use layout::LayoutManager;
 pub use markdown::MarkdownRenderer;
 pub use model_picker::ModelPicker;
 pub use session_picker::SessionPicker;
+pub use shortcut_picker::ShortcutPicker;
 pub use thinking_bar::ThinkingBar;
