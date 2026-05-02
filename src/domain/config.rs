@@ -290,6 +290,12 @@ impl ShortcutConfig {
                 ShortcutAction::EnterNormal => Some(self.visual.enter_normal.clone()),
                 ShortcutAction::OpenSearch => Some(self.visual.open_search.clone()),
                 ShortcutAction::OpenActionMenu => Some(self.visual.open_action_menu.clone()),
+                ShortcutAction::CursorUp => Some(self.visual.cursor_up.clone()),
+                ShortcutAction::CursorDown => Some(self.visual.cursor_down.clone()),
+                ShortcutAction::StartSelection => Some(self.visual.start_selection.clone()),
+                ShortcutAction::CopySelection => Some(self.visual.copy_selection.clone()),
+                ShortcutAction::JumpNextMatch => Some(self.visual.jump_next_match.clone()),
+                ShortcutAction::JumpPrevMatch => Some(self.visual.jump_prev_match.clone()),
                 _ => None,
             },
             ShortcutMode::Command => match action {
@@ -326,6 +332,12 @@ impl ShortcutConfig {
                 ShortcutAction::EnterNormal => { self.visual.enter_normal = binding; true },
                 ShortcutAction::OpenSearch => { self.visual.open_search = binding; true },
                 ShortcutAction::OpenActionMenu => { self.visual.open_action_menu = binding; true },
+                ShortcutAction::CursorUp => { self.visual.cursor_up = binding; true },
+                ShortcutAction::CursorDown => { self.visual.cursor_down = binding; true },
+                ShortcutAction::StartSelection => { self.visual.start_selection = binding; true },
+                ShortcutAction::CopySelection => { self.visual.copy_selection = binding; true },
+                ShortcutAction::JumpNextMatch => { self.visual.jump_next_match = binding; true },
+                ShortcutAction::JumpPrevMatch => { self.visual.jump_prev_match = binding; true },
                 _ => false,
             },
             ShortcutMode::Command => match action {
@@ -362,6 +374,7 @@ pub struct NormalModeShortcuts {
 fn default_q() -> String { "q".to_string() }
 fn default_i() -> String { "i".to_string() }
 fn default_v() -> String { "v".to_string() }
+
 fn default_colon() -> String { ":".to_string() }
 fn default_h() -> String { "h".to_string() }
 fn default_ctrl_l() -> String { "Ctrl+l".to_string() }
@@ -428,9 +441,29 @@ pub struct VisualModeShortcuts {
     pub open_search: String,
     #[serde(default = "default_a")]
     pub open_action_menu: String,
+    #[serde(default = "default_k")]
+    pub cursor_up: String,
+    #[serde(default = "default_j")]
+    pub cursor_down: String,
+    #[serde(default = "default_vis_v")]
+    pub start_selection: String,
+    #[serde(default = "default_vis_y")]
+    pub copy_selection: String,
+    #[serde(default = "default_n")]
+    pub jump_next_match: String,
+    #[serde(default = "default_shift_n")]
+    pub jump_prev_match: String,
 }
 
 fn default_slash() -> String { "/".to_string() }
+fn default_k() -> String { "k".to_string() }
+fn default_j() -> String { "j".to_string() }
+
+fn default_y() -> String { "y".to_string() }
+fn default_n() -> String { "n".to_string() }
+fn default_vis_y() -> String { "y".to_string() }
+fn default_shift_n() -> String { "N".to_string() }
+fn default_vis_v() -> String { "v".to_string() }
 fn default_a() -> String { "a".to_string() }
 
 impl VisualModeShortcuts {
@@ -443,6 +476,12 @@ impl Default for VisualModeShortcuts {
             enter_normal: default_esc(),
             open_search: default_slash(),
             open_action_menu: default_a(),
+            cursor_up: default_k(),
+            cursor_down: default_j(),
+            start_selection: default_vis_v(),
+            copy_selection: default_vis_y(),
+            jump_next_match: default_n(),
+            jump_prev_match: default_shift_n(),
         }
     }
 }

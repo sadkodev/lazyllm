@@ -13,7 +13,6 @@ pub enum View {
     Help,
     Settings,
     WithPopup(String),
-    Visual,
     Secondary(String, String),
     SessionList,
     Watch,

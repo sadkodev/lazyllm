@@ -87,23 +87,26 @@ impl Tui {
         let theme_repo = ThemeRepository::new();
         let theme = theme_repo.load();
 
-        let action_items = vec![
-            ActionItem {
-                label: "Explain".into(),
-                command: "/explain".into(),
-                description: "Analyze and explain selection".into(),
-            },
-            ActionItem {
-                label: "Review".into(),
-                command: "/review".into(),
-                description: "Check for bugs or improvements".into(),
-            },
-            ActionItem {
-                label: "Copy".into(),
-                command: "/copy".into(),
-                description: "Copy selection to clipboard".into(),
-            },
-        ];
+        let mut action_items: Vec<ActionItem> = config.commands.slash_commands
+            .iter()
+            .filter(|c| c.is_ai_agent)
+            .map(|c| ActionItem {
+                label: {
+                    let mut chars = c.name.chars();
+                    match chars.next() {
+                        None => String::new(),
+                        Some(f) => f.to_uppercase().collect::<String>() + chars.as_str(),
+                    }
+                },
+                command: format!("/{}", c.name),
+                description: c.description.clone().unwrap_or_default(),
+            })
+            .collect();
+        action_items.push(ActionItem {
+            label: "Copy".into(),
+            command: "/copy".into(),
+            description: "Copy selection to clipboard".into(),
+        });
 
         let session_manager = Self::init_session_manager(config);
         
@@ -355,7 +358,7 @@ impl Tui {
         self.terminal_manager.terminal_mut().draw(|f| {
             let chat_width = f.area().width;
             match current_view {
-                View::Normal | View::Visual | View::Settings => {
+                View::Normal | View::Settings => {
                     LayoutManager::render_main_ui(
                         f,
                         input_area,
@@ -841,53 +844,60 @@ Debug Args: {}", tool_output, arg_str),
                         }
                     }
 
-                    if self.input_area.mode() == Mode::Visual && key.modifiers == event::KeyModifiers::NONE {
-                        match key.code {
-                            event::KeyCode::Char('q') => {
-                                if self.chat_area.cursor_y.is_some() {
-                                    self.current_view = View::WithPopup("action_menu".to_string());
+                    if self.input_area.mode() == Mode::Visual {
+                        if self.chat_area.cursor_y.is_none() {
+                            self.chat_area.enter_visual_mode();
+                        }
+                        let smode = ShortcutMode::Visual;
+                        if let Some(action) = self.input_area.shortcut_engine.resolve(&key, smode) {
+                            use crate::domain::shortcut::ShortcutAction;
+                            match action {
+                                ShortcutAction::EnterNormal => {
+                                    self.chat_area.exit_visual_mode();
+                                    self.input_area.set_mode(Mode::Normal);
+                                    return Ok(false);
                                 }
-                                return Ok(false);
+                                ShortcutAction::OpenSearch => {
+                                    self.chat_area.search_query = None;
+                                    self.input_area.search_buffer = Some(String::new());
+                                    self.current_view = View::WithPopup("search".to_string());
+                                    return Ok(false);
+                                }
+                                ShortcutAction::OpenActionMenu => {
+                                    if self.chat_area.cursor_y.is_some() {
+                                        self.current_view = View::WithPopup("action_menu".to_string());
+                                    }
+                                    return Ok(false);
+                                }
+                                ShortcutAction::CursorUp => {
+                                    self.chat_area.move_cursor_up();
+                                    return Ok(false);
+                                }
+                                ShortcutAction::CursorDown => {
+                                    self.chat_area.move_cursor_down(self.chat_area.total_items);
+                                    return Ok(false);
+                                }
+                                ShortcutAction::StartSelection => {
+                                    self.chat_area.selection_start = self.chat_area.cursor_y;
+                                    return Ok(false);
+                                }
+                                ShortcutAction::CopySelection => {
+                                    let text = self.chat_area.get_selected_text();
+                                    let _ = wayland_copy(&text);
+                                    self.chat_area.exit_visual_mode();
+                                    self.input_area.set_mode(Mode::Normal);
+                                    return Ok(false);
+                                }
+                                ShortcutAction::JumpNextMatch => {
+                                    self.chat_area.jump_to_next_match();
+                                    return Ok(false);
+                                }
+                                ShortcutAction::JumpPrevMatch => {
+                                    self.chat_area.jump_to_prev_match();
+                                    return Ok(false);
+                                }
+                                _ => {}
                             }
-                            event::KeyCode::Char('/') => {
-                                self.chat_area.search_query = None;
-                                self.input_area.search_buffer = Some(String::new());
-                                self.current_view = View::WithPopup("search".to_string());
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('n') => {
-                                self.chat_area.jump_to_next_match();
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('N') => {
-                                self.chat_area.jump_to_prev_match();
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('k') | event::KeyCode::Up => {
-                                self.chat_area.move_cursor_up();
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('j') | event::KeyCode::Down => {
-                                self.chat_area.move_cursor_down(self.chat_area.total_items);
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('v') => {
-                                self.chat_area.selection_start = self.chat_area.cursor_y;
-                                return Ok(false);
-                            }
-                            event::KeyCode::Char('y') => {
-                                let text = self.chat_area.get_selected_text();
-                                let _ = wayland_copy(&text);
-                                self.chat_area.exit_visual_mode();
-                                self.input_area.set_mode(Mode::Normal);
-                                return Ok(false);
-                            }
-                            event::KeyCode::Esc => {
-                                self.chat_area.exit_visual_mode();
-                                self.input_area.set_mode(Mode::Normal);
-                                return Ok(false);
-                            }
-                            _ => {}
                         }
                     }
 

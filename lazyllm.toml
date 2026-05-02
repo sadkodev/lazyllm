@@ -46,6 +46,12 @@ open_model_picker = "Shift+Enter"
 enter_normal = "Esc"
 open_search = "/"
 open_action_menu = "a"
+cursor_up = "k"
+cursor_down = "j"
+start_selection = "v"
+copy_selection = "y"
+jump_next_match = "n"
+jump_prev_match = "N"
 
 [ui.icons]
 user = "  "

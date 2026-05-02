@@ -921,6 +921,12 @@ impl InputArea {
             ShortcutAction::OpenSearch => Some(AppEvent::OpenSearch),
             ShortcutAction::OpenActionMenu => Some(AppEvent::OpenActionMenu),
             ShortcutAction::OpenShortcutEditor => Some(AppEvent::OpenShortcutEditor),
+            ShortcutAction::CursorUp
+            | ShortcutAction::CursorDown
+            | ShortcutAction::StartSelection
+            | ShortcutAction::CopySelection
+            | ShortcutAction::JumpNextMatch
+            | ShortcutAction::JumpPrevMatch => None,
         }
     }
 

@@ -15,7 +15,6 @@ impl EventHandler {
             View::Help => Self::handle_help_view(key, current_view),
             View::Settings => Self::handle_settings_view(key, current_view),
             View::WithPopup(_) => Self::handle_popup_view(key, current_view),
-            View::Visual => Self::handle_visual_view(key, current_view),
             View::Secondary(_, _) => Self::handle_popup_view(key, current_view),
             View::SessionList => Self::handle_session_list_view(key, current_view),
             View::Watch => Self::handle_session_list_view(key, current_view),
@@ -70,13 +69,6 @@ impl EventHandler {
                     _ => {}
                 }
             }
-        }
-        false
-    }
-
-    fn handle_visual_view(key: crossterm::event::KeyEvent, current_view: &mut View) -> bool {
-        if key.code == crossterm::event::KeyCode::Esc {
-            *current_view = View::Normal
         }
         false
     }
