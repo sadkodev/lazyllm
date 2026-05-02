@@ -29,6 +29,19 @@ impl std::fmt::Display for ModelProvider {
     }
 }
 
+impl std::str::FromStr for ModelProvider {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "ollama" => Ok(Self::Ollama),
+            "openai" => Ok(Self::OpenAI),
+            "gemini" => Ok(Self::Gemini),
+            _ => Err(()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Model {
     pub name: String,

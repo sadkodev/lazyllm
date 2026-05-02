@@ -95,9 +95,14 @@ impl FileConfigRepository {
                     visual.insert("open_search".to_string(), toml::Value::String("/".to_string()));
                     visual.insert("open_action_menu".to_string(), toml::Value::String("a".to_string()));
 
+                    let mut command = toml::Table::new();
+                    command.insert("execute".to_string(), toml::Value::String("Enter".to_string()));
+                    command.insert("enter_normal".to_string(), toml::Value::String("Esc".to_string()));
+
                     shortcuts_table.insert("normal".to_string(), toml::Value::Table(normal));
                     shortcuts_table.insert("insert".to_string(), toml::Value::Table(insert));
                     shortcuts_table.insert("visual".to_string(), toml::Value::Table(visual));
+                    shortcuts_table.insert("command".to_string(), toml::Value::Table(command));
                 }
             }
         }

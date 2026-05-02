@@ -25,7 +25,10 @@ fn setup_panic_hook() {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     setup_panic_hook();
 
-    let config_repository = FileConfigRepository::new();
+    let config_path = dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("lazyllm/lazyllm.toml");
+    let config_repository = FileConfigRepository::new(config_path);
 
     let global_config = config_repository.load()?;
     global_config.validate()?;

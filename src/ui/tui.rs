@@ -85,7 +85,7 @@ impl Tui {
         let (event_sender, event_receiver) = mpsc::channel(100);
         let root_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let theme_repo = ThemeRepository::new();
-        let theme = theme_repo.load();
+        let theme = theme_repo.load(&config.ui.theme);
 
         let mut action_items: Vec<ActionItem> = config.commands.slash_commands
             .iter()

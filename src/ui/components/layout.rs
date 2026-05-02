@@ -105,6 +105,48 @@ impl LayoutManager {
         );
     }
 
+    pub fn render_confirmation_popup(
+        f: &mut Frame,
+        pending_input: Option<&String>,
+        tool_name: &str,
+        area: Rect,
+    ) {
+        let popup_area = Self::centered_rect(60, 40, area);
+        f.render_widget(Clear, popup_area);
+
+        let block = Block::default()
+            .title(format!(" Confirm Tool: {} ", tool_name))
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::LightYellow));
+        f.render_widget(&block, popup_area);
+
+        let inner_area = block.inner(popup_area);
+
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(1),
+                Constraint::Length(1),
+            ])
+            .split(inner_area);
+
+        if let Some(input) = pending_input {
+            let paragraph = Paragraph::new(input.as_str())
+                .style(Style::default().fg(Color::White));
+            f.render_widget(paragraph, chunks[0]);
+        } else {
+            let paragraph = Paragraph::new("No additional parameters.")
+                .alignment(ratatui::layout::Alignment::Center)
+                .style(Style::default().fg(Color::DarkGray));
+            f.render_widget(paragraph, chunks[0]);
+        }
+
+        let hint = Paragraph::new(" [y] Approve | [n] Block | [Esc] Cancel ")
+            .alignment(ratatui::layout::Alignment::Center)
+            .style(Style::default().fg(Color::Yellow));
+        f.render_widget(hint, chunks[1]);
+    }
+
     fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
         let popup_layout = Layout::default()
             .direction(Direction::Vertical)
