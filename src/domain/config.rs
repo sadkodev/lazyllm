@@ -38,6 +38,8 @@ pub struct GlobalConfig {
     #[serde(default)]
     pub shortcuts: ShortcutConfig,
     pub session: SessionConfig,
+    #[serde(default)]
+    pub commands: CommandsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -48,6 +50,197 @@ pub struct ModelConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum CommandCategory {
+    Slash,
+    Dollar,
+    At,
+    Hash,
+}
+
+impl CommandCategory {
+    pub fn to_trigger_prefix(&self) -> char {
+        match self {
+            CommandCategory::Slash => '/',
+            CommandCategory::Dollar => '$',
+            CommandCategory::At => '@',
+            CommandCategory::Hash => '#',
+        }
+    }
+
+    pub fn from_trigger_prefix(c: char) -> Option<Self> {
+        match c {
+            '/' => Some(CommandCategory::Slash),
+            '$' => Some(CommandCategory::Dollar),
+            '@' => Some(CommandCategory::At),
+            '#' => Some(CommandCategory::Hash),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CommandDefinition {
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub category: CommandCategory,
+    #[serde(default)]
+    pub is_ai_agent: bool,
+    #[serde(default)]
+    pub prompt_template: Option<String>,
+    #[serde(default)]
+    pub requires_context: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CommandsConfig {
+    #[serde(default = "default_slash_commands")]
+    pub slash_commands: Vec<CommandDefinition>,
+    #[serde(default = "default_dollar_commands")]
+    pub dollar_commands: Vec<CommandDefinition>,
+}
+
+fn default_slash_commands() -> Vec<CommandDefinition> {
+    vec![
+        CommandDefinition {
+            name: "clear".into(),
+            aliases: vec!["c".into()],
+            description: Some("Clear the current chat".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
+        CommandDefinition {
+            name: "model".into(),
+            aliases: vec![],
+            description: Some("Open model picker or switch model".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
+        CommandDefinition {
+            name: "session".into(),
+            aliases: vec![],
+            description: Some("Open session picker".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
+        CommandDefinition {
+            name: "exit".into(),
+            aliases: vec!["quit".into(), "q".into()],
+            description: Some("Quit the application".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
+        CommandDefinition {
+            name: "help".into(),
+            aliases: vec!["commands".into(), "h".into()],
+            description: Some("Show help screen".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
+        CommandDefinition {
+            name: "explain".into(),
+            aliases: vec![],
+            description: Some("Analyze and explain code".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: true,
+            prompt_template: Some("Explain the following code or text concisely:\n\n```\n{context}\n```".into()),
+            requires_context: true,
+        },
+        CommandDefinition {
+            name: "review".into(),
+            aliases: vec![],
+            description: Some("Review code for bugs".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: true,
+            prompt_template: Some("Review this code for bugs, performance issues or improvements:\n\n```\n{context}\n```".into()),
+            requires_context: true,
+        },
+    ]
+}
+
+fn default_dollar_commands() -> Vec<CommandDefinition> {
+    vec![
+        CommandDefinition {
+            name: "lsp".into(),
+            aliases: vec![],
+            description: Some("Query LSP diagnostics and references".into()),
+            category: CommandCategory::Dollar,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
+        CommandDefinition {
+            name: "git".into(),
+            aliases: vec![],
+            description: Some("Show git status, diff, and branch info".into()),
+            category: CommandCategory::Dollar,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
+        CommandDefinition {
+            name: "dbg".into(),
+            aliases: vec![],
+            description: Some("Debug and inspect tool outputs".into()),
+            category: CommandCategory::Dollar,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
+    ]
+}
+
+impl Default for CommandsConfig {
+    fn default() -> Self {
+        Self {
+            slash_commands: default_slash_commands(),
+            dollar_commands: default_dollar_commands(),
+        }
+    }
+}
+
+impl CommandsConfig {
+    pub fn find_command(&self, name: &str, trigger: char) -> Option<&CommandDefinition> {
+        let commands = match trigger {
+            '/' => &self.slash_commands,
+            '$' => &self.dollar_commands,
+            _ => return None,
+        };
+        let name_lower = name.to_lowercase();
+        commands.iter().find(|c| {
+            c.name.to_lowercase() == name_lower
+                || c.aliases.iter().any(|a| a.to_lowercase() == name_lower)
+        })
+    }
+
+    pub fn matching_commands(&self, query: &str, trigger: char) -> Vec<&CommandDefinition> {
+        let commands = match trigger {
+            '/' => &self.slash_commands,
+            '$' => &self.dollar_commands,
+            _ => return vec![],
+        };
+        let query_lower = query.to_lowercase();
+        commands.iter().filter(|c| {
+            c.name.to_lowercase().starts_with(&query_lower)
+                || c.aliases.iter().any(|a| a.to_lowercase().starts_with(&query_lower))
+        }).collect()
+    }
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ShortcutConfig {
     #[serde(default = "NormalModeShortcuts::default_wrapped")]
     pub normal: NormalModeShortcuts,
@@ -55,6 +248,8 @@ pub struct ShortcutConfig {
     pub insert: InsertModeShortcuts,
     #[serde(default = "VisualModeShortcuts::default_wrapped")]
     pub visual: VisualModeShortcuts,
+    #[serde(default = "CommandModeShortcuts::default_wrapped")]
+    pub command: CommandModeShortcuts,
 }
 
 impl Default for ShortcutConfig {
@@ -63,6 +258,7 @@ impl Default for ShortcutConfig {
             normal: NormalModeShortcuts::default(),
             insert: InsertModeShortcuts::default(),
             visual: VisualModeShortcuts::default(),
+            command: CommandModeShortcuts::default(),
         }
     }
 }
@@ -97,7 +293,8 @@ impl ShortcutConfig {
                 _ => None,
             },
             ShortcutMode::Command => match action {
-                ShortcutAction::EnterNormal => Some("Esc".to_string()),
+                ShortcutAction::SendMessage => Some(self.command.execute.clone()),
+                ShortcutAction::EnterNormal => Some(self.command.enter_normal.clone()),
                 _ => None,
             },
         }
@@ -131,7 +328,11 @@ impl ShortcutConfig {
                 ShortcutAction::OpenActionMenu => { self.visual.open_action_menu = binding; true },
                 _ => false,
             },
-            ShortcutMode::Command => false,
+            ShortcutMode::Command => match action {
+                ShortcutAction::SendMessage => { self.command.execute = binding; true },
+                ShortcutAction::EnterNormal => { self.command.enter_normal = binding; true },
+                _ => false,
+            },
         }
     }
 }
@@ -242,6 +443,29 @@ impl Default for VisualModeShortcuts {
             enter_normal: default_esc(),
             open_search: default_slash(),
             open_action_menu: default_a(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CommandModeShortcuts {
+    #[serde(default = "default_enter")]
+    pub execute: String,
+    #[serde(default = "default_esc")]
+    pub enter_normal: String,
+}
+
+impl CommandModeShortcuts {
+    fn default_wrapped() -> Self {
+        Self::default()
+    }
+}
+
+impl Default for CommandModeShortcuts {
+    fn default() -> Self {
+        Self {
+            execute: default_enter(),
+            enter_normal: default_esc(),
         }
     }
 }
@@ -412,6 +636,7 @@ impl Default for GlobalConfig {
             },
             shortcuts: ShortcutConfig::default(),
             session: SessionConfig::default(),
+            commands: CommandsConfig::default(),
         }
     }
 }

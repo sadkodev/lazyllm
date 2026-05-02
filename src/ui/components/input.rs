@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::Mode;
 use crate::application::use_cases::shortcut_management::ShortcutEngine;
-use crate::domain::config::{ShortcutConfig, ShortcutMode};
+use crate::domain::config::{CommandsConfig, ShortcutConfig, ShortcutMode};
 use crate::domain::context::{ContextTrigger, Suggestion};
 use crate::domain::shortcut::ShortcutAction;
 use crate::domain::theme::Theme;
@@ -51,6 +51,12 @@ impl InputBuffer {
         }
         self.text.insert(self.cursor, c);
         self.cursor += 1;
+    }
+
+    pub fn insert_str(&mut self, s: &str) {
+        for c in s.chars() {
+            self.insert(c);
+        }
     }
 
     pub fn delete(&mut self) {
@@ -158,6 +164,7 @@ pub struct InputArea {
     pub shortcut_engine: ShortcutEngine,
     pub theme: Theme,
     pub icons: crate::domain::config::IconConfig,
+    pub commands_config: CommandsConfig,
     pub search_buffer: Option<String>,
     pub large_paste: Option<String>,
     current_file_query: String,
@@ -174,6 +181,7 @@ impl InputArea {
         shortcut_config: ShortcutConfig,
         theme: Theme,
         icons: crate::domain::config::IconConfig,
+        commands_config: CommandsConfig,
     ) -> Self {
         Self {
             buffer: InputBuffer::new(),
@@ -185,6 +193,7 @@ impl InputArea {
             shortcut_engine: ShortcutEngine::new(shortcut_config),
             theme,
             icons,
+            commands_config,
             search_buffer: None,
             large_paste: None,
             current_file_query: String::new(),
@@ -743,13 +752,24 @@ impl InputArea {
 
         if !self.suggestions.is_empty() {
             match key.code {
-                KeyCode::Tab | KeyCode::Enter => {
+                KeyCode::Tab => {
                     self.apply_suggestion();
+                    return None;
+                }
+                KeyCode::Enter => {
+                    self.apply_suggestion();
+                    // After applying a suggestion with Enter, we want to actually SEND it
+                    // so we re-resolve the action or just manually trigger it.
+                    let smode = self.current_shortcut_mode();
+                    if let Some(action) = self.shortcut_engine.resolve(&key, smode) {
+                        return self.handle_action(action, &key);
+                    }
                     return None;
                 }
                 KeyCode::Down => {
                     self.selected_suggestion =
                         (self.selected_suggestion + 1) % self.suggestions.len();
+                    self.apply_suggestion_internal(false);
                     return None;
                 }
                 KeyCode::Up => {
@@ -758,6 +778,7 @@ impl InputArea {
                     } else {
                         self.selected_suggestion -= 1;
                     }
+                    self.apply_suggestion_internal(false);
                     return None;
                 }
                 KeyCode::Esc => {
@@ -797,19 +818,83 @@ impl InputArea {
             }
             ShortcutAction::SendMessage => {
                 let text = self.buffer.as_str().trim().to_string();
-                if text.starts_with("/model") {
-                    self.buffer.clear();
-                    return Some(AppEvent::OpenModelPicker);
+                if text.is_empty() {
+                    self.suggestions.clear();
+                    return None;
                 }
-                if text.starts_with("/session") {
-                    self.buffer.clear();
-                    return Some(AppEvent::OpenSessions);
+
+                let (cmd_full, is_cmd, cmd_trigger) = if self.mode == Mode::Command {
+                    (text.clone(), true, '/')
+                } else if text.starts_with('/') {
+                    (text[1..].trim().to_string(), true, '/')
+                } else if text.starts_with('$') {
+                    (text[1..].trim().to_string(), true, '$')
+                } else {
+                    ("".to_string(), false, ' ')
+                };
+
+                if is_cmd {
+                    let cmd_name = cmd_full.split_whitespace().next().unwrap_or("").to_string();
+                    let cmd_args: Vec<&str> = cmd_full.split_whitespace().collect();
+                    let rest_args = if cmd_args.len() > 1 { cmd_args[1..].join(" ") } else { String::new() };
+
+                    if let Some(cmd) = self.commands_config.find_command(&cmd_name, cmd_trigger) {
+                        self.buffer.clear();
+                        self.suggestions.clear();
+                        self.large_paste = None;
+
+                        match cmd.name.as_str() {
+                            "clear" => {
+                                return Some(AppEvent::SendMessage("/clear".to_string()));
+                            }
+                            "model" => {
+                                if !rest_args.is_empty() {
+                                    if let Some(actual_name) = self.available_models.iter().find(|m| m.to_lowercase() == rest_args.to_lowercase()) {
+                                        return Some(AppEvent::SendMessage(format!("/model {}", actual_name)));
+                                    }
+                                }
+                                return Some(AppEvent::OpenModelPicker);
+                            }
+                            "session" => {
+                                return Some(AppEvent::OpenSessions);
+                            }
+                            "exit" | "quit" | "q" => {
+                                return Some(AppEvent::Quit);
+                            }
+                            "help" => {
+                                return Some(AppEvent::ShowHelp);
+                            }
+                            "explain" | "review" => {
+                                if cmd.requires_context {
+                                    let command = if cmd.name == "explain" { "/explain" } else { "/review" };
+                                    return Some(AppEvent::ParallelActionRequest {
+                                        command: command.to_string(),
+                                        context: rest_args,
+                                    });
+                                }
+                            }
+                            "lsp" => {
+                                return Some(AppEvent::LspContext { command: "$lsp".into(), args: rest_args });
+                            }
+                            "git" => {
+                                return Some(AppEvent::GitContext { command: "$git".into(), args: rest_args });
+                            }
+                            "dbg" => {
+                                return Some(AppEvent::DebugContext { command: "$dbg".into(), args: rest_args });
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    if self.mode == Mode::Command || text.starts_with('/') || text.starts_with('$') {
+                        self.buffer.clear();
+                        self.suggestions.clear();
+                        return Some(AppEvent::SendMessage(format!("[TOOL_ERROR] Unknown command: {}{}", cmd_trigger, cmd_full)));
+                    }
+                } else {
+                    self.suggestions.clear();
                 }
-                if text == "/clear" {
-                    self.buffer.clear();
-                    self.large_paste = None;
-                    return Some(AppEvent::SendMessage("/clear".to_string()));
-                }
+
                 let full_text = self.get_full_text();
                 Some(AppEvent::SendMessage(full_text))
             }
@@ -840,7 +925,7 @@ impl InputArea {
     }
 
     fn handle_insert_key(&mut self, key: KeyEvent) -> Option<AppEvent> {
-        let smode = ShortcutMode::Insert;
+        let smode = ShortcutMode::from(&self.mode);
         if let Some(action) = self.shortcut_engine.resolve(&key, smode) {
             return self.handle_action(action, &key);
         }
@@ -1081,6 +1166,22 @@ impl InputArea {
 
     fn update_suggestions(&mut self) {
         let text = self.buffer.as_str();
+
+        if self.mode == Mode::Command && !text.contains(['@', '#', '$']) {
+            let query = text.to_lowercase();
+            let matching = self.commands_config.matching_commands(&query, '/');
+            self.suggestions = matching
+                .into_iter()
+                .map(|c| Suggestion {
+                    label: c.name.clone(),
+                    description: c.description.clone(),
+                    trigger: ContextTrigger::Command,
+                })
+                .collect();
+            self.selected_suggestion = 0;
+            return;
+        }
+
         if let Some(m) = ContextAnalyzer::find_match(&text, self.buffer.cursor) {
             match m.trigger {
                 ContextTrigger::File => {
@@ -1089,6 +1190,10 @@ impl InputArea {
                         ContextAnalyzer::get_file_suggestions(&m.query, &self.root_path);
                 }
                 ContextTrigger::Command => {
+                    if self.mode == Mode::Insert && m.range.0 != 0 {
+                        self.suggestions.clear();
+                        return;
+                    }
                     self.current_file_query.clear();
                     if m.query.starts_with("model ") {
                         let filter_q = m.query.replace("model ", "").to_lowercase();
@@ -1103,17 +1208,28 @@ impl InputArea {
                             })
                             .collect();
                     } else {
-                        let cmds = vec!["clear", "exit", "model ", "explain", "review", "session"];
-                        self.suggestions = cmds
+                        let matching = self.commands_config.matching_commands(&m.query, '/');
+                        self.suggestions = matching
                             .into_iter()
-                            .filter(|c| c.starts_with(&m.query))
                             .map(|c| Suggestion {
-                                label: c.to_string(),
-                                description: None,
+                                label: c.name.clone(),
+                                description: c.description.clone(),
                                 trigger: ContextTrigger::Command,
                             })
                             .collect();
                     }
+                }
+                ContextTrigger::Lsp => {
+                    self.current_file_query.clear();
+                    let matching = self.commands_config.matching_commands(&m.query, '$');
+                    self.suggestions = matching
+                        .into_iter()
+                        .map(|c| Suggestion {
+                            label: c.name.clone(),
+                            description: c.description.clone(),
+                            trigger: ContextTrigger::Lsp,
+                        })
+                        .collect();
                 }
                 _ => {
                     self.current_file_query.clear();
@@ -1128,9 +1244,17 @@ impl InputArea {
     }
 
     fn apply_suggestion(&mut self) {
+        self.apply_suggestion_internal(true);
+    }
+
+    fn apply_suggestion_internal(&mut self, clear_state: bool) {
         if let Some(s) = self.suggestions.get(self.selected_suggestion) {
             let text = self.buffer.as_str();
-            if let Some(m) = ContextAnalyzer::find_match(&text, self.buffer.cursor) {
+
+            if self.mode == Mode::Command && s.trigger == ContextTrigger::Command {
+                self.buffer.clear();
+                self.buffer.insert_str(&s.label);
+            } else if let Some(m) = ContextAnalyzer::find_match(&text, self.buffer.cursor) {
                 let trigger_char = match s.trigger {
                     ContextTrigger::File => "@",
                     ContextTrigger::Command => "/",
@@ -1144,8 +1268,10 @@ impl InputArea {
                 );
             }
         }
-        self.suggestions.clear();
-        self.current_file_query.clear();
+        if clear_state {
+            self.suggestions.clear();
+            self.current_file_query.clear();
+        }
     }
 
     pub fn set_mode(&mut self, mode: Mode) {

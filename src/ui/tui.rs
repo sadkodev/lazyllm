@@ -118,6 +118,7 @@ impl Tui {
                 config.shortcuts.clone(),
                 theme.clone(),
                 config.ui.icons.clone(),
+                config.commands.clone(),
             ),
             chat_area: ChatArea::new(theme.clone(), config.ui.icons.clone()),
             model_picker: ModelPicker::new(),
@@ -143,7 +144,6 @@ impl Tui {
                 session_id: uuid::Uuid::new_v4().to_string(),
                 pwd: SystemInfo::get_pwd(),
                 git_branch: SystemInfo::get_git_branch().unwrap_or_default(),
-                provider: config.default_provider.clone(),
                 input_tokens: 0,
                 output_tokens: 0,
                 context_tokens: 0,
@@ -233,15 +233,6 @@ impl Tui {
                             
                             // Restore Model and Provider from session
                             let model_name = loaded_session.model_name.clone();
-                            let provider_str = loaded_session.model_provider.clone().unwrap_or_else(|| "Ollama".to_string());
-                            
-                            // DROP the manager borrow by finishing this block or re-fetching what we need
-                            let provider_enum_opt = provider_str.parse::<ModelProvider>().ok();
-                            
-                            if let Some(provider_enum) = provider_enum_opt {
-                                // Apply the model change to sync everything
-                                self.apply_model_change(provider_enum, model_name).await;
-                            }
 
                             // RE-BORROW manager to get the context
                             if let Some(ref mut manager) = self.session_manager {
@@ -639,6 +630,49 @@ impl Tui {
                     self.clear_active_session().await;
                     return Ok(false);
                 }
+                AppEvent::LspContext { command: _, args } => {
+                    let arg_str = args.clone();
+                    if !arg_str.is_empty() {
+                        self.chat_area.push_message(
+                            ChatMessageType::System,
+                            format!("[LSP Context {}]: {}", arg_str, "Feature in development - LSP integration coming soon"),
+                        );
+                    } else {
+                        self.chat_area.push_message(
+                            ChatMessageType::System,
+                            "[LSP Context] Feature in development - will show diagnostics, references, and completions from your LSP server".to_string(),
+                        );
+                    }
+                    return Ok(false);
+                }
+                AppEvent::GitContext { command: _, args: _ } => {
+                    let git_branch = SystemInfo::get_git_branch().unwrap_or_else(|| "no-repo".to_string());
+                    let git_status = SystemInfo::get_git_status().unwrap_or_else(|_| "unknown".to_string());
+                    self.chat_area.push_message(
+                        ChatMessageType::System,
+                        format!("[Git Context]
+Branch: {}
+Status: {}", git_branch, git_status),
+                    );
+                    return Ok(false);
+                }
+                AppEvent::DebugContext { command: _, args } => {
+                    let arg_str = args;
+                    if let Some(ref tool_output) = self.pending_tool_input {
+                        self.current_view = View::Secondary(
+                            "Debugging Context".to_string(),
+                            format!("Last Tool Output: {}
+
+Debug Args: {}", tool_output, arg_str),
+                        );
+                    } else {
+                        self.chat_area.push_message(
+                            ChatMessageType::System,
+                            format!("[Debug Context]: {} - No recent tool output to inspect", arg_str),
+                        );
+                    }
+                    return Ok(false);
+                }
                 AppEvent::OpenSearch => {
                     self.chat_area.search_query = None;
                     self.input_area.search_buffer = Some(String::new());
@@ -1023,11 +1057,20 @@ impl Tui {
                 }
                 AppEvent::SendMessage(text) => {
                     self.thinking_bar.tool_active = false;
-                    if text == "/clear" {
+                    
+                    // Direct Command Handling from messages
+                    if text == "/clear" || text == "/c" {
                         self.chat_area.clear();
                         self.clear_active_session().await;
                         return Ok(false);
                     }
+                    
+                    if let Some(model_name) = text.strip_prefix("/model ") {
+                        let provider = self.global_config.default_provider.parse::<ModelProvider>().unwrap_or(ModelProvider::Ollama);
+                        self.apply_model_change(provider, model_name.trim().to_string()).await;
+                        return Ok(false);
+                    }
+
                     if text.is_empty() {
                         return Ok(false);
                     }
@@ -1157,52 +1200,36 @@ impl Tui {
                         let models_str = chunk.replace("LOADED_MODELS:", "");
                         let models: Vec<crate::application::ports::llm_provider::ModelInfo> =
                             models_str.split(',')
-                                .map(|s| crate::application::ports::llm_provider::ModelInfo { 
-                                    name: s.to_string(), 
+                                .map(|s| crate::application::ports::llm_provider::ModelInfo {
+                                    name: s.to_string(),
                                     context_length: Some(8192),
-                                    parameter_size: None,
-                                    quantization: None,
-                                    family: None,
                                 })
-                                .collect();
-                        
+                                .collect();                        
                         self.input_area.available_models = models.iter().map(|m| m.name.clone()).collect();
                         self.model_picker.set_models(ModelProvider::Ollama, models);
                         self.model_picker.set_models(
                             ModelProvider::Gemini,
                             vec![
-                                crate::application::ports::llm_provider::ModelInfo { 
-                                    name: "gemini-1.5-pro".to_string(), 
-                                    context_length: Some(2000000),
-                                    parameter_size: None,
-                                    quantization: None,
-                                    family: Some("gemini".to_string()),
+                                crate::application::ports::llm_provider::ModelInfo {
+                                    name: "gemini-1.5-flash".to_string(),
+                                    context_length: Some(1048576),
                                 },
-                                crate::application::ports::llm_provider::ModelInfo { 
-                                    name: "gemini-1.5-flash".to_string(), 
-                                    context_length: Some(1000000),
-                                    parameter_size: None,
-                                    quantization: None,
-                                    family: Some("gemini".to_string()),
+                                crate::application::ports::llm_provider::ModelInfo {
+                                    name: "gemini-1.5-pro".to_string(),
+                                    context_length: Some(1048576),
                                 },
                             ],
                         );
                         self.model_picker.set_models(
                             ModelProvider::OpenAI,
                             vec![
-                                crate::application::ports::llm_provider::ModelInfo { 
-                                    name: "gpt-4o".to_string(), 
+                                crate::application::ports::llm_provider::ModelInfo {
+                                    name: "gpt-4o".to_string(),
                                     context_length: Some(128000),
-                                    parameter_size: None,
-                                    quantization: None,
-                                    family: Some("openai".to_string()),
                                 },
-                                crate::application::ports::llm_provider::ModelInfo { 
-                                    name: "gpt-3.5-turbo".to_string(), 
-                                    context_length: Some(16384),
-                                    parameter_size: None,
-                                    quantization: None,
-                                    family: Some("openai".to_string()),
+                                crate::application::ports::llm_provider::ModelInfo {
+                                    name: "gpt-4-turbo".to_string(),
+                                    context_length: Some(128000),
                                 },
                             ],
                         );
@@ -1378,11 +1405,7 @@ impl Tui {
             if let Some(ref mut manager) = self.session_manager {
                 match manager.load_session(&session.id) {
                     Ok(loaded_session) => {
-                        let model_name = loaded_session.model_name.clone();
-                        let provider_str = loaded_session.model_provider.clone().unwrap_or_else(|| "Ollama".to_string());
-                        if let Ok(provider_enum) = provider_str.parse::<ModelProvider>() {
-                            model_change = Some((provider_enum, model_name));
-                        }
+                        let _model_name = loaded_session.model_name.clone();
                         loaded_session_opt = Some(loaded_session);
                     }
                     Err(e) => {
@@ -1441,9 +1464,8 @@ impl Tui {
             let session_id = uuid::Uuid::new_v4().to_string();
             let title = format!("Session {}", chrono::Local::now().format("%m-%d %H:%M"));
             let model = self.header.data.model.clone();
-            let provider = Some(self.status_bar.provider.clone());
 
-            match manager.create_session(session_id.clone(), title.clone(), model, provider) {
+            match manager.create_session(session_id.clone(), title.clone(), model) {
                 Ok(session) => {
                     self.status_bar.session_id = session.id.clone();
                     self.chat_area.clear();
@@ -1553,14 +1575,11 @@ impl Tui {
                     format!("Engine Hot-Swapped to {} ({})", model_name, provider),
                 );
 
-                self.status_bar.provider = provider.to_string();
-
                 if let Some(ref mut manager) = self.session_manager {
-                    manager.set_session_model(model_name, provider.to_string());
+                    manager.set_session_model(model_name);
                     manager.set_max_tokens(context_limit);
                     self.status_bar.max_context_tokens = context_limit as u32;
-                }
-            }
+                }            }
         }
     }
 
@@ -1585,7 +1604,50 @@ impl Tui {
     }
 
     fn get_help_text() -> &'static str {
-        "LazyLLM Help\n..."
+        "LazyLLM Help
+============================================================
+LazyLLM is a terminal-based interface for local LLMs.
+
+NAVIGATION & MODES
+------------------
+Normal Mode (Esc):
+  i: Enter Insert Mode
+  v: Enter Visual Mode
+  :: Enter Command Mode
+  q: Quit Application
+  h: Show this Help
+  Ctrl+s: Open Session Picker
+  Ctrl+l: Clear Chat History
+  Ctrl+k: Open Shortcut Editor
+  Enter: Open Model Picker
+
+Insert Mode (i):
+  Enter: Send Message
+  Alt+Enter: Insert New Line
+  Esc: Back to Normal Mode
+
+Visual Mode (v):
+  ↑/↓: Select text
+  y: Copy selection
+  q: Selection Action Menu (Explain, Review, etc.)
+  /: Search in chat
+  Esc: Back to Normal Mode
+
+COMMANDS (Type / in Insert Mode or use Command Mode with :)
+-----------------------------------------------------------
+  /clear      - Clear the current chat and start a new session
+  /model      - Open the model picker
+  /session    - Open the session picker
+  /exit       - Quit the application
+  /help       - Show this help screen
+  /commands   - Show this list of commands
+
+  @filename   - Attach a file to your prompt (e.g. @src/main.rs)
+  #tag        - (Planned) Search by tags
+  $lsp        - Query LSP diagnostics and references
+  $git        - Show git branch and repository status
+  $dbg        - Debug and inspect last tool output
+"
     }
     fn shutdown(self) -> io::Result<()> {
         self.save_checkpoint();

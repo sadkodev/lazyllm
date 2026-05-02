@@ -35,6 +35,9 @@ pub enum AppEvent {
     OpenSearch,
     OpenActionMenu,
     OpenShortcutEditor,
+    LspContext { command: String, args: String },
+    GitContext { command: String, args: String },
+    DebugContext { command: String, args: String },
     ShortcutRebound {
         mode: crate::domain::config::ShortcutMode,
         action: crate::domain::shortcut::ShortcutAction,

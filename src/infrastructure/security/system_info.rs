@@ -42,4 +42,22 @@ impl SystemInfo {
 
         format!("OS: {}, Arch: {}, Distro: {}, DE/WM: {}, Session: {}", os, arch, distro, de, session)
     }
+
+    pub fn get_git_status() -> Result<String, String> {
+        let output = Command::new("git")
+            .args(["status", "--short"])
+            .output()
+            .map_err(|e| e.to_string())?;
+
+        if output.status.success() {
+            let status = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            Ok(if status.is_empty() {
+                "clean".to_string()
+            } else {
+                format!("{} file(s) modified", status.lines().count())
+            })
+        } else {
+            Err("not a git repository".to_string())
+        }
+    }
 }
