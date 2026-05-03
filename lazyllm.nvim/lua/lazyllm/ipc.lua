@@ -4,10 +4,24 @@ local pipe
 local pending = ""
 local recv_callback = nil
 local on_accepted = nil
-local config_ref = nil
+
+-- LuaJIT (Neovim) is Lua 5.1 — string.pack/unpack don't exist.
+-- Manual big-endian u32 encode/decode.
+local function pack_u32_be(n)
+    return string.char(
+        math.floor(n / 0x1000000) % 0x100,
+        math.floor(n / 0x10000) % 0x100,
+        math.floor(n / 0x100) % 0x100,
+        n % 0x100
+    )
+end
+
+local function unpack_u32_be(str)
+    local b1, b2, b3, b4 = string.byte(str, 1, 4)
+    return b1 * 0x1000000 + b2 * 0x10000 + b3 * 0x100 + b4
+end
 
 function M.connect(socket_path)
-    config_ref = socket_path
     if pipe then pipe:close() end
 
     pipe = vim.uv.new_pipe(false)
@@ -28,7 +42,6 @@ function M.connect(socket_path)
 
         M.start_read(pipe)
 
-        -- Send handshake immediately after connecting
         vim.schedule(function()
             M.send_handshake()
         end)
@@ -59,7 +72,7 @@ end
 
 function M.process_buffer()
     while #pending >= 4 do
-        local len = string.unpack(">I4", pending)
+        local len = unpack_u32_be(pending)
         if #pending < 4 + len then break end
 
         local payload = pending:sub(5, 4 + len)
@@ -91,7 +104,7 @@ end
 function M.send(msg)
     if not pipe then return false end
     local packed = vim.mpack.encode(msg)
-    local header = string.pack(">I4", #packed)
+    local header = pack_u32_be(#packed)
     pipe:write(header .. packed, function(write_err)
         if write_err then
             vim.schedule(function()
