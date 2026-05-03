@@ -1,6 +1,7 @@
 local ipc = require("lazyllm.ipc")
 
 local M = {}
+local events_registered = false
 
 local function debounce(fn, delay_ms)
     local timer = nil
@@ -20,10 +21,12 @@ local function debounce(fn, delay_ms)
     end
 end
 
-function M.setup(config)
+function M.setup_autocmds(config)
+    if events_registered then return end
+    events_registered = true
+
     local group = vim.api.nvim_create_augroup("LazyLLM", { clear = true })
 
-    -- Cursor movement (debounced)
     vim.api.nvim_create_autocmd({"CursorMoved", "CursorMovedI"}, {
         group = group,
         callback = debounce(function()
@@ -45,7 +48,6 @@ function M.setup(config)
         end, config.debounce_ms),
     })
 
-    -- Text changes (immediate)
     vim.api.nvim_create_autocmd({"TextChanged", "TextChangedI"}, {
         group = group,
         callback = function()
@@ -61,7 +63,6 @@ function M.setup(config)
         end,
     })
 
-    -- CursorHold - user stopped typing
     vim.api.nvim_create_autocmd({"CursorHold", "CursorHoldI"}, {
         group = group,
         callback = function()
@@ -82,7 +83,6 @@ function M.setup(config)
         end,
     })
 
-    -- File save
     vim.api.nvim_create_autocmd("BufWritePost", {
         group = group,
         callback = function(ev)
@@ -94,7 +94,6 @@ function M.setup(config)
         end,
     })
 
-    -- Buffer enter
     vim.api.nvim_create_autocmd("BufEnter", {
         group = group,
         callback = function(ev)

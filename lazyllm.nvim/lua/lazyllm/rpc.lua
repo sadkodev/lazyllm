@@ -1,9 +1,37 @@
 local ipc = require("lazyllm.ipc")
 
 local M = {}
+local accepted = false
 
 function M.start()
     ipc.on_message(function(msg)
+        -- Handle handshake result first
+        if msg.type == "HandshakeResult" then
+            if msg.accepted then
+                accepted = true
+                ipc.trigger_accepted()
+                vim.schedule(function()
+                    vim.notify("LazyLLM: Connected (project match)", vim.log.levels.INFO)
+                end)
+            else
+                vim.schedule(function()
+                    vim.notify(
+                        string.format(
+                            "LazyLLM: Project mismatch — nvim=%s lazylm=%s. Agent rejected connection.",
+                            vim.fn.getcwd(), msg.our_cwd
+                        ),
+                        vim.log.levels.WARN
+                    )
+                end)
+                -- Don't retry — disconnect and stop
+                ipc.disconnect()
+            end
+            return
+        end
+
+        -- Only process agent commands after handshake accepted
+        if not accepted then return end
+
         if msg.type == "ReplaceLines" then
             M.handle_replace_lines(msg)
         elseif msg.type == "InsertAt" then
@@ -32,12 +60,6 @@ function M.handle_replace_lines(msg)
         ipc.send({ type = "Error", message = tostring(err) })
     else
         ipc.send({ type = "Applied", buffer_nr = msg.buffer_nr, lines_changed = #msg.new_lines })
-        vim.schedule(function()
-            vim.notify(
-                "LazyLLM Agent: Applied " .. #msg.new_lines .. " lines to buffer " .. msg.buffer_nr,
-                vim.log.levels.INFO
-            )
-        end)
     end
 end
 

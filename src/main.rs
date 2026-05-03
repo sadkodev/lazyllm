@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cli.debug {
         env_logger::Builder::new()
             .filter_level(log::LevelFilter::Debug)
-            .filter_module("lazyllm_editor", log::LevelFilter::Debug)
+            .filter_level(log::LevelFilter::Info)
             .format_timestamp_secs()
             .target(env_logger::Target::Stderr)
             .init();

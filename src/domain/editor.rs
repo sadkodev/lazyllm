@@ -3,16 +3,18 @@ use serde::{Deserialize, Serialize};
 /// Position in a Neovim buffer (1-indexed for display)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditorPosition {
-    pub file: String,       // absolute path
-    pub line: usize,        // 1-indexed
-    pub column: usize,      // 1-indexed
-    pub buffer_nr: u32,     // nvim buffer handle
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
+    pub buffer_nr: u32,
 }
 
 /// Events sent FROM Neovim TO the Rust agent
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EditorEvent {
+    /// First message after connection: handshake with project directory
+    Handshake { cwd: String },
     CursorMoved {
         position: EditorPosition,
         timestamp: u64,
@@ -40,21 +42,23 @@ pub enum EditorEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentCommand {
-    /// Replace lines in a buffer. start/end are 0-indexed in nvim API
+    /// Response to handshake: does the project match?
+    HandshakeResult {
+        accepted: bool,
+        our_cwd: String,
+    },
     ReplaceLines {
         buffer_nr: u32,
         start_line: usize,
         end_line: usize,
         new_lines: Vec<String>,
     },
-    /// Insert text at a specific cursor position
     InsertAt {
         buffer_nr: u32,
         line: usize,
         column: usize,
         text: String,
     },
-    /// Release write lock for a file
     ReleaseLock {
         file: String,
     },

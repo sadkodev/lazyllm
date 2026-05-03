@@ -1,10 +1,13 @@
 local M = {}
 
-local pipe        -- vim.uv pipe handle
-local pending = "" -- pending read buffer
+local pipe
+local pending = ""
 local recv_callback = nil
+local on_accepted = nil
+local config_ref = nil
 
 function M.connect(socket_path)
+    config_ref = socket_path
     if pipe then pipe:close() end
 
     pipe = vim.uv.new_pipe(false)
@@ -18,20 +21,25 @@ function M.connect(socket_path)
     pipe:connect(socket_path, function(err)
         if err then
             vim.schedule(function()
-                vim.notify("LazyLLM: Failed to connect to agent. Retrying in 2s...", vim.log.levels.WARN)
-            end)
-            local timer = vim.uv.new_timer()
-            timer:start(2000, 0, function()
-                timer:close()
-                M.connect(socket_path)
+                vim.notify("LazyLLM: agent not running - socket not found", vim.log.levels.WARN)
             end)
             return
         end
-        vim.schedule(function()
-            vim.notify("LazyLLM: Connected to agent", vim.log.levels.INFO)
-        end)
+
         M.start_read(pipe)
+
+        -- Send handshake immediately after connecting
+        vim.schedule(function()
+            M.send_handshake()
+        end)
     end)
+end
+
+function M.send_handshake()
+    M.send({
+        type = "Handshake",
+        cwd = vim.fn.getcwd(),
+    })
 end
 
 function M.start_read(p)
@@ -40,7 +48,6 @@ function M.start_read(p)
             vim.schedule(function()
                 vim.notify("LazyLLM: Read error: " .. err, vim.log.levels.ERROR)
             end)
-            M.connect(M.config and M.config.socket_path or "/tmp/lazyllm-nvim.sock")
             return
         end
         if data then
@@ -71,6 +78,16 @@ function M.on_message(callback)
     recv_callback = callback
 end
 
+function M.on_accepted(callback)
+    on_accepted = callback
+end
+
+function M.trigger_accepted()
+    if on_accepted then
+        vim.schedule(on_accepted)
+    end
+end
+
 function M.send(msg)
     if not pipe then return false end
     local packed = vim.mpack.encode(msg)
@@ -83,6 +100,13 @@ function M.send(msg)
         end
     end)
     return true
+end
+
+function M.disconnect()
+    if pipe then
+        pipe:close()
+        pipe = nil
+    end
 end
 
 return M

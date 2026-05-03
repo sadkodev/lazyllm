@@ -1,7 +1,7 @@
 local M = {}
 
 M.config = {
-    socket_path = vim.fn.stdpath("run") .. "/lazyllm-nvim.sock",
+    socket_path = "/tmp/lazyllm-nvim.sock",
     debounce_ms = 100,
     hold_ms = 2000,
 }
