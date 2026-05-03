@@ -29,4 +29,6 @@ pub const BOX_VERTICAL: &str = "│";
 // Spinner Frames
 pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+pub const ICON_NVIM: &str = " ";
+
 pub const BANNER_1: &str = "LAZYLLM";

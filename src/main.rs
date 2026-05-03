@@ -1,12 +1,22 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use clap::Parser;
 use lazyllm::application::ChatService;
 use lazyllm::application::ports::chat_repository::ConfigRepository;
 use lazyllm::infrastructure::config::global_config::FileConfigRepository;
 use lazyllm::infrastructure::llm_api::initialize_llm_components;
 use lazyllm::infrastructure::repository::in_memory::InMemoryChatRepository;
 use lazyllm::ui::tui::Tui;
+
+#[derive(Parser)]
+#[command(name = "lazyllm")]
+#[command(about = "Terminal-based LLM interface")]
+struct Cli {
+    /// Enable debug logging to stderr (RUST_LOG controls level)
+    #[arg(long)]
+    debug: bool,
+}
 
 fn cleanup_terminal() {
     let _ = crossterm::terminal::disable_raw_mode();
@@ -16,13 +26,25 @@ fn cleanup_terminal() {
 fn setup_panic_hook() {
     std::panic::set_hook(Box::new(|panic_info| {
         cleanup_terminal();
-        eprintln!("Application panicked: {}", panic_info);
+        log::error!("Application panicked: {}", panic_info);
         std::process::exit(1);
     }));
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+
+    if cli.debug {
+        env_logger::Builder::new()
+            .filter_level(log::LevelFilter::Debug)
+            .filter_module("lazyllm_editor", log::LevelFilter::Debug)
+            .format_timestamp_secs()
+            .target(env_logger::Target::Stderr)
+            .init();
+        log::info!("Debug logging enabled (--debug)");
+    }
+
     setup_panic_hook();
 
     let config_path = dirs::config_dir()

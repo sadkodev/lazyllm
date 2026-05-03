@@ -47,9 +47,11 @@ impl IpcServer {
         // Remove stale socket file
         let _ = std::fs::remove_file(&self.socket_path);
         let listener = UnixListener::bind(&self.socket_path)?;
+        log::info!("IPC server listening on {:?}", self.socket_path);
 
         loop {
             let (stream, _) = listener.accept().await?;
+            log::info!("Neovim client connected");
             let ctx = self.agent_ctx.clone();
             let tx = self.event_tx.clone();
             tokio::spawn(handle_client(stream, ctx, tx));
@@ -76,21 +78,27 @@ async fn handle_client(
     while let Some(result) = framed.next().await {
         match result {
             Ok(event) => {
+                log::debug!("Received event from nvim: {:?}", event);
+
                 // Update file state based on event type
                 match &event {
                     EditorEvent::CursorMoved { position, .. } => {
                         agent_ctx.user_active(&position.file, position.line).await;
                     }
                     EditorEvent::TextChanged { file, .. } => {
+                        log::debug!("File dirty: {}", file);
                         agent_ctx.user_active(file, 0).await;
                     }
                     EditorEvent::CursorHold { position, .. } => {
+                        log::info!("File idle: {} (CursorHold at line {})", position.file, position.line);
                         agent_ctx.set_idle(&position.file).await;
                     }
                     EditorEvent::BufWritePost { file, .. } => {
+                        log::info!("File saved: {}", file);
                         agent_ctx.set_idle(file).await;
                     }
                     EditorEvent::BufEnter { file, .. } => {
+                        log::debug!("Buffer entered: {}", file);
                         agent_ctx.user_active(file, 0).await;
                     }
                 }
@@ -99,9 +107,10 @@ async fn handle_client(
                 let _ = event_tx.send(AppEvent::EditorEvent(event)).await;
             }
             Err(e) => {
-                eprintln!("LazyLLM IPC client error: {}", e);
+                log::error!("LazyLLM IPC client error: {}", e);
                 break;
             }
         }
     }
+    log::info!("Neovim client disconnected");
 }

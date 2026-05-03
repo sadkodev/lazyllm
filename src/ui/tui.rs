@@ -140,6 +140,7 @@ impl Tui {
                     mcp_count: 0,
                     status: CallStatus::Idle,
                     spinner_frame: 0,
+                    nvim_connected: false,
                 },
                 theme: theme.clone(),
                 icons: config.ui.icons.clone(),
@@ -708,15 +709,19 @@ Debug Args: {}", tool_output, arg_str),
                     return Ok(false);
                 }
                 AppEvent::EditorEvent(ref _event) => {
-                    // Phase 3: integrate with thinking bar / agent status
+                    // Any editor event from Neovim = connected
+                    self.header.data.nvim_connected = true;
                     return Ok(false);
                 }
                 AppEvent::StartWatchMode => {
-                    // Phase 3: start IPC server
+                    log::info!("Watch mode started - waiting for Neovim connection");
+                    self.header.data.nvim_connected = false;
+                    self.input_area.set_mode(Mode::Watch);
+                    self.current_view = View::Watch;
                     return Ok(false);
                 }
                 AppEvent::StopWatchMode => {
-                    // Phase 3: stop IPC server, return to normal
+                    self.header.data.nvim_connected = false;
                     self.input_area.set_mode(Mode::Normal);
                     self.current_view = View::Normal;
                     return Ok(false);
@@ -1561,7 +1566,7 @@ Debug Args: {}", tool_output, arg_str),
     fn save_checkpoint(&self) {
         if let Some(ref manager) = self.session_manager {
             if let Err(e) = manager.save_active_session() {
-                eprintln!("Failed to save session: {}", e);
+                log::error!("Failed to save session: {}", e);
             }
         }
     }

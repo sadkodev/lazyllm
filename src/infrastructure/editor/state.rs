@@ -33,6 +33,7 @@ impl AgentContext {
 
     /// Transition a file to UserActive (cursor moved / text changed)
     pub async fn user_active(&self, file: impl AsRef<Path>, line: usize) {
+        log::debug!("File {:?} -> UserActive (line {})", file.as_ref(), line);
         let mut states = self.file_states.write().await;
         states.insert(
             file.as_ref().to_path_buf(),
@@ -45,17 +46,20 @@ impl AgentContext {
 
     /// Transition a file to Idle (CursorHold received)
     pub async fn set_idle(&self, file: impl AsRef<Path>) {
+        let path = file.as_ref().to_path_buf();
         let mut states = self.file_states.write().await;
+        let was_active = states
+            .get(&path)
+            .map_or(false, |s| matches!(s, FileState::UserActive { .. }));
         let changed = states
-            .get(file.as_ref())
+            .get(&path)
             .map_or(true, |s| !matches!(s, FileState::Idle { .. }));
         states.insert(
-            file.as_ref().to_path_buf(),
+            path.clone(),
             FileState::Idle { since: Instant::now() },
         );
-        // Only notify if we actually transitioned to Idle
         if changed {
-            // Drop the lock before notifying
+            log::info!("File {:?} -> Idle{}", path, if was_active { " (CursorHold)" } else { "" });
             drop(states);
             self.idle_notify.notify_waiters();
         }
@@ -66,11 +70,11 @@ impl AgentContext {
     pub async fn try_acquire(&self, file: impl AsRef<Path>, agent_id: &str) -> bool {
         let mut states = self.file_states.write().await;
         let path = file.as_ref().to_path_buf();
-        match states.get(&path) {
+        let acquired = match states.get(&path) {
             Some(FileState::UserActive { .. }) => false,
             _ => {
                 states.insert(
-                    path,
+                    path.clone(),
                     FileState::AgentLocked {
                         agent_id: agent_id.to_string(),
                         since: Instant::now(),
@@ -78,37 +82,48 @@ impl AgentContext {
                 );
                 true
             }
+        };
+        if acquired {
+            log::info!("Agent {} acquired lock on {:?}", agent_id, path);
+        } else {
+            log::debug!("Agent {} blocked on {:?} (user active)", agent_id, path);
         }
+        acquired
     }
 
     /// Release agent lock
     pub async fn release(&self, file: impl AsRef<Path>) {
+        let path = file.as_ref().to_path_buf();
+        log::info!("Agent lock released on {:?}", path);
         let mut states = self.file_states.write().await;
         states.insert(
-            file.as_ref().to_path_buf(),
+            path,
             FileState::Idle { since: Instant::now() },
         );
     }
 
     /// Wait until a file is not UserActive (blocks until CursorHold or timeout)
     pub async fn wait_for_idle(&self, file: impl AsRef<Path>) {
+        let path = file.as_ref().to_path_buf();
+        log::debug!("Agent waiting for {:?} to become idle...", path);
         loop {
             let state = self
                 .file_states
                 .read()
                 .await
-                .get(file.as_ref())
+                .get(&path)
                 .cloned();
             match state {
                 Some(FileState::UserActive { .. }) => {
-                    // Wait for a notification, but also time out every 500ms
-                    // in case the notification was already consumed
                     tokio::select! {
                         _ = self.idle_notify.notified() => {}
                         _ = tokio::time::sleep(tokio::time::Duration::from_millis(500)) => {}
                     }
                 }
-                _ => break,
+                _ => {
+                    log::debug!("Agent continuing on {:?} (idle)", path);
+                    break;
+                }
             }
         }
     }

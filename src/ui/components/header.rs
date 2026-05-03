@@ -19,7 +19,8 @@ pub struct HeaderData {
     pub skills_count: usize,
     pub mcp_count: usize,
     pub status: CallStatus,
-    pub spinner_frame: usize, // New: current frame of the animation
+    pub spinner_frame: usize,
+    pub nvim_connected: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -43,8 +44,9 @@ impl Header {
             .direction(Direction::Horizontal)
             .constraints([
                 Constraint::Percentage(20), // App Identity
-                Constraint::Percentage(60), // Widgets Panel
-                Constraint::Percentage(20), // Status Panel
+                Constraint::Percentage(55), // Widgets Panel
+                Constraint::Percentage(15), // NVIM Connection
+                Constraint::Percentage(10), // Status Panel
             ])
             .split(area);
 
@@ -66,14 +68,14 @@ impl Header {
             main_chunks[0],
         );
 
-        // 2. WIDGETS PANEL (Icon above, small name below)
+        // 2. WIDGETS PANEL
         let widget_chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Ratio(1, 4), // Agent
-                Constraint::Ratio(1, 4), // Skill
-                Constraint::Ratio(1, 4), // MCP
-                Constraint::Ratio(1, 4), // Model
+                Constraint::Ratio(1, 4),
+                Constraint::Ratio(1, 4),
+                Constraint::Ratio(1, 4),
+                Constraint::Ratio(1, 4),
             ])
             .split(main_chunks[1]);
 
@@ -106,7 +108,39 @@ impl Header {
             "model",
         );
 
-        // 3. STATUS PANEL WITH SPINNER
+        // 3. NVIM CONNECTION PANEL
+        let (nvim_icon, nvim_text, nvim_color) = if self.data.nvim_connected {
+            (self.icons.nvim.as_str(), "NVIM", Color::Green)
+        } else {
+            (self.icons.nvim.as_str(), "OFF", Color::Red)
+        };
+
+        let nvim_lines = vec![
+            Line::from(vec![
+                Span::styled(
+                    format!("{} ", nvim_icon),
+                    Style::default().fg(nvim_color),
+                ),
+                Span::styled(
+                    nvim_text,
+                    Style::default()
+                        .fg(nvim_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::from(vec![Span::styled(
+                "nvim",
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::DIM),
+            )]),
+        ];
+        f.render_widget(
+            Paragraph::new(nvim_lines).alignment(Alignment::Center),
+            main_chunks[2],
+        );
+
+        // 4. STATUS PANEL WITH SPINNER
         let (status_icon, status_text, status_color) = match &self.data.status {
             CallStatus::Idle => (self.icons.ready.as_str(), "READY", Color::Green),
             CallStatus::Active => {
@@ -138,11 +172,17 @@ impl Header {
         ];
         f.render_widget(
             Paragraph::new(status_lines).alignment(Alignment::Right),
-            main_chunks[2],
+            main_chunks[3],
         );
     }
 
-    fn render_widget_cell(&self, f: &mut Frame, area: Rect, icon: &str, value: &str, label: &str) {
+    fn render_widget_cell(&self,
+        f: &mut Frame,
+        area: Rect,
+        icon: &str,
+        value: &str,
+        label: &str,
+    ) {
         let text = vec![
             Line::from(vec![
                 Span::styled(format!("{} ", icon), Style::default().fg(Color::Gray)),
