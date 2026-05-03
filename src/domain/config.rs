@@ -225,17 +225,24 @@ impl CommandsConfig {
         })
     }
 
-    pub fn matching_commands(&self, query: &str, trigger: char) -> Vec<&CommandDefinition> {
-        let commands = match trigger {
-            '/' => &self.slash_commands,
-            '$' => &self.dollar_commands,
+    pub fn matching_commands(&self, query: &str, trigger: char) -> Vec<CommandDefinition> {
+        let (user_commands, builtin) = match trigger {
+            '/' => (&self.slash_commands, default_slash_commands()),
+            '$' => (&self.dollar_commands, default_dollar_commands()),
             _ => return vec![],
         };
         let query_lower = query.to_lowercase();
-        commands.iter().filter(|c| {
-            c.name.to_lowercase().starts_with(&query_lower)
-                || c.aliases.iter().any(|a| a.to_lowercase().starts_with(&query_lower))
-        }).collect()
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut results: Vec<CommandDefinition> = Vec::new();
+        // User commands first (take priority), then merge missing builtins
+        for cmd in user_commands.iter().chain(builtin.iter()) {
+            let matches = cmd.name.to_lowercase().starts_with(&query_lower)
+                || cmd.aliases.iter().any(|a| a.to_lowercase().starts_with(&query_lower));
+            if matches && seen.insert(cmd.name.clone()) {
+                results.push(cmd.clone());
+            }
+        }
+        results
     }
 }
 

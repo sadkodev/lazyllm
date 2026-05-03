@@ -118,6 +118,25 @@ impl Tui {
             .map(|p| p.default_model.clone())
             .unwrap_or_else(|_| "ollama".to_string());
 
+        // Create shared AgentContext (used by both IPC server and TUI)
+        let agent_ctx = AgentContext::new();
+
+        // Eager-spawn IPC server so Neovim can connect at any time
+        {
+            let socket_path = PathBuf::from("/tmp/lazyllm-nvim.sock");
+            let (_srv, _tx) = IpcServer::new(
+                socket_path,
+                agent_ctx.clone(),
+                event_sender.clone(),
+                shared_tx.clone(),
+            );
+            tokio::spawn(async move {
+                if let Err(e) = _srv.run().await {
+                    log::error!("IPC server error: {}", e);
+                }
+            });
+        }
+
         Ok(Self {
             terminal_manager: TerminalManager::new()?,
             input_area: InputArea::new(
@@ -174,8 +193,8 @@ impl Tui {
             last_tool_call_hash: String::new(),
             repetition_count: 0,
             shortcut_picker: ShortcutPicker::new(),
-            agent_ctx: AgentContext::new(),
-            shared_tx: Some(shared_tx),
+            agent_ctx,
+            shared_tx: Some(shared_tx.clone()),
             config_repo: FileConfigRepository::new(
                 dirs::config_dir()
                     .unwrap_or_else(|| PathBuf::from("."))
@@ -709,27 +728,22 @@ Debug Args: {}", tool_output, arg_str),
                     }
                     return Ok(false);
                 }
-                AppEvent::EditorEvent(ref _event) => {
+                AppEvent::EditorEvent(ref event) => {
+                    // Auto-enter Watch mode on successful handshake
+                    if matches!(event, crate::domain::editor::EditorEvent::Handshake { .. }) {
+                        if self.current_view != View::Watch {
+                            log::info!("Auto-entering Watch mode from handshake");
+                            self.input_area.set_mode(Mode::Watch);
+                            self.current_view = View::Watch;
+                            self.header.data.nvim_connected = true;
+                            return Ok(false);
+                        }
+                    }
                     self.header.data.nvim_connected = true;
                     return Ok(false);
                 }
                 AppEvent::StartWatchMode => {
-                    if let Some(ref shared) = self.shared_tx {
-                        let socket_path = PathBuf::from("/tmp/lazyllm-nvim.sock");
-                        let (server, _tx) = IpcServer::new(
-                            socket_path,
-                            self.agent_ctx.clone(),
-                            self.event_sender.clone(),
-                            shared.clone(),
-                        );
-                        tokio::spawn(async move {
-                            if let Err(e) = server.run().await {
-                                log::error!("IPC server error: {}", e);
-                            }
-                        });
-                        log::info!("Watch mode with IPC server");
-                    }
-                    self.header.data.nvim_connected = false;
+                    log::info!("Entering Watch mode");
                     self.input_area.set_mode(Mode::Watch);
                     self.current_view = View::Watch;
                     return Ok(false);

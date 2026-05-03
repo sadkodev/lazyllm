@@ -864,6 +864,9 @@ impl InputArea {
                             "help" => {
                                 return Some(AppEvent::ShowHelp);
                             }
+                            "watch" => {
+                                return Some(AppEvent::StartWatchMode);
+                            }
                             "explain" | "review" => {
                                 if cmd.requires_context {
                                     let command = if cmd.name == "explain" { "/explain" } else { "/review" };
