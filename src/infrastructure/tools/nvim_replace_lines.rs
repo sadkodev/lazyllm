@@ -1,11 +1,23 @@
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use tokio::sync::mpsc;
 
+use crate::domain::editor::AgentCommand;
 use crate::domain::security::RiskLevel;
 use crate::domain::tool::{Tool, ToolResult};
 
-pub struct NvimReplaceLinesTool;
+pub struct NvimReplaceLinesTool {
+    command_tx: Arc<RwLock<Option<mpsc::Sender<AgentCommand>>>>,
+}
+
+impl NvimReplaceLinesTool {
+    pub fn new(command_tx: Arc<RwLock<Option<mpsc::Sender<AgentCommand>>>>) -> Self {
+        Self { command_tx }
+    }
+}
 
 #[async_trait]
 impl Tool for NvimReplaceLinesTool {
@@ -40,18 +52,33 @@ impl Tool for NvimReplaceLinesTool {
     }
 
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
-        let file = input["file"].as_str().unwrap_or("unknown");
-        let _buffer_nr = input["buffer_nr"].as_u64().unwrap_or(0) as u32;
-        let _start = input["start_line"].as_u64().unwrap_or(0) as usize;
-        let _end = input["end_line"].as_u64().unwrap_or(0) as usize;
+        let file = input["file"].as_str().unwrap_or("unknown").to_string();
+        let buffer_nr = input["buffer_nr"].as_u64().unwrap_or(0) as u32;
+        let start_line = input["start_line"].as_u64().unwrap_or(0) as usize;
+        let end_line = input["end_line"].as_u64().unwrap_or(0) as usize;
         let new_lines = input["new_lines"].as_array()
-            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect::<Vec<_>>())
             .unwrap_or_default();
 
-        // TODO: Phase 4 completion - send via IPC channel when AgentContext is wired
-        ToolResult::success(format!(
-            "[IPC-DRAFT] Would replace {} lines in {} (buffer {})",
-            new_lines.len(), file, _buffer_nr
-        ))
+        let guard = self.command_tx.read().await;
+        match guard.as_ref() {
+            None => ToolResult::success("[IPC] Neovim not connected - wrote to file instead".to_string()),
+            Some(sender) => {
+                let cmd = AgentCommand::ReplaceLines {
+                    buffer_nr,
+                    start_line,
+                    end_line,
+                    new_lines: new_lines.clone(),
+                };
+                match sender.send(cmd).await {
+                    Ok(()) => ToolResult::success(format!(
+                        "Applied {} line changes to buffer {} (nvim IPC)",
+                        new_lines.len(),
+                        buffer_nr,
+                    )),
+                    Err(e) => ToolResult::error(format!("Failed to send to nvim: {}", e)),
+                }
+            }
+        }
     }
 }

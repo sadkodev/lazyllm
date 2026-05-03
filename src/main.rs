@@ -5,6 +5,7 @@ use clap::Parser;
 use lazyllm::application::ChatService;
 use lazyllm::application::ports::chat_repository::ConfigRepository;
 use lazyllm::infrastructure::config::global_config::FileConfigRepository;
+use lazyllm::infrastructure::editor::ipc_server::{create_shared_tx, SharedCommandTx};
 use lazyllm::infrastructure::llm_api::initialize_llm_components;
 use lazyllm::infrastructure::repository::in_memory::InMemoryChatRepository;
 use lazyllm::ui::tui::Tui;
@@ -13,7 +14,6 @@ use lazyllm::ui::tui::Tui;
 #[command(name = "lazyllm")]
 #[command(about = "Terminal-based LLM interface")]
 struct Cli {
-    /// Enable debug logging to stderr (RUST_LOG controls level)
     #[arg(long)]
     debug: bool,
 }
@@ -68,6 +68,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     chat_service_instance.initialize().await?;
 
+    // Shared IPC channel: tools write AgentCommands here, nvim reads them
+    let ipc_tx: SharedCommandTx = create_shared_tx();
+
     // Register Tools
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileReadTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileWriteTool));
@@ -77,12 +80,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileMapTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::RunCommandTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::EnvironmentTool));
-    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimReplaceLinesTool));
-    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimInsertTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimReplaceLinesTool::new(ipc_tx.clone())));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimInsertTool::new(ipc_tx.clone())));
 
     let chat_service = Arc::new(tokio::sync::Mutex::new(chat_service_instance));
 
-    // Register Tool that needs Arc reference
     {
         let mut guard = chat_service.lock().await;
         guard.register_tool(Arc::new(lazyllm::infrastructure::tools::BackgroundResearchTool::new(chat_service.clone())));
