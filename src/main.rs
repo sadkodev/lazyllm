@@ -90,7 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         guard.register_tool(Arc::new(lazyllm::infrastructure::tools::BackgroundResearchTool::new(chat_service.clone())));
     }
 
-    let tui = Tui::new(chat_service.clone(), &global_config)?;
+    let tui = Tui::new(chat_service.clone(), &global_config, ipc_tx)?;
     tui.run().await?;
 
     Ok(())

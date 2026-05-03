@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use futures::StreamExt;
 use tokio::io::AsyncWriteExt;
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 use tokio_util::codec::FramedRead;
 
@@ -18,7 +18,6 @@ pub fn create_shared_tx() -> SharedCommandTx {
     Arc::new(tokio::sync::RwLock::new(None))
 }
 
-#[derive(Debug)]
 pub struct IpcServerHandle {
     pub socket_path: PathBuf,
 }
@@ -57,7 +56,6 @@ impl IpcServer {
             let shared_tx = self.shared_tx.clone();
             let (per_client_tx, per_client_rx) = mpsc::channel::<AgentCommand>(32);
 
-            // Publish this client's sender so tools can reach it
             {
                 let mut active = shared_tx.write().await;
                 *active = Some(per_client_tx);
@@ -65,7 +63,6 @@ impl IpcServer {
 
             let (read_half, mut write_half) = stream.into_split();
 
-            // Writer: commands from Rust to Neovim
             tokio::spawn(async move {
                 let mut rx = per_client_rx;
                 while let Some(cmd) = rx.recv().await {
@@ -87,7 +84,6 @@ impl IpcServer {
                 }
             });
 
-            // Reader: events from Neovim to Rust
             tokio::spawn(async move {
                 let mut framed = FramedRead::new(read_half, MessagePackCodec);
                 while let Some(result) = framed.next().await {
@@ -104,12 +100,6 @@ impl IpcServer {
                 }
                 log::info!("Neovim client disconnected");
             });
-        }
-    }
-
-    pub fn handle(&self) -> IpcServerHandle {
-        IpcServerHandle {
-            socket_path: self.socket_path.clone(),
         }
     }
 }

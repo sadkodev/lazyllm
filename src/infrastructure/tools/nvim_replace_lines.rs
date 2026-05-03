@@ -52,7 +52,7 @@ impl Tool for NvimReplaceLinesTool {
     }
 
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
-        let file = input["file"].as_str().unwrap_or("unknown").to_string();
+        let _file = input["file"].as_str().unwrap_or("unknown").to_string();
         let buffer_nr = input["buffer_nr"].as_u64().unwrap_or(0) as u32;
         let start_line = input["start_line"].as_u64().unwrap_or(0) as usize;
         let end_line = input["end_line"].as_u64().unwrap_or(0) as usize;

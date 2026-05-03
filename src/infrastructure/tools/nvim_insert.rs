@@ -48,7 +48,7 @@ impl Tool for NvimInsertTool {
     }
 
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
-        let file = input["file"].as_str().unwrap_or("unknown").to_string();
+        let _file = input["file"].as_str().unwrap_or("unknown").to_string();
         let buffer_nr = input["buffer_nr"].as_u64().unwrap_or(0) as u32;
         let line = input["line"].as_u64().unwrap_or(0) as usize;
         let column = input["column"].as_u64().unwrap_or(0) as usize;

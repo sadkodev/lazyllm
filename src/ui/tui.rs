@@ -18,6 +18,7 @@ use crate::infrastructure::config::global_config::FileConfigRepository;
 use crate::infrastructure::config::theme_config::ThemeRepository;
 use crate::infrastructure::llm::provider_factory::{DefaultLlmProviderFactory, LlmProviderFactory};
 use crate::infrastructure::security::SystemInfo;
+use crate::infrastructure::editor::ipc_server::{IpcServer, SharedCommandTx};
 use crate::infrastructure::editor::state::AgentContext;
 use crate::infrastructure::session::SqliteSessionStorage;
 use crate::ui::event::AppEvent;
@@ -62,7 +63,7 @@ pub struct Tui {
     config_repo: FileConfigRepository,
     pub pending_tool_input: Option<String>,
     agent_ctx: AgentContext,
-    ipc_command_tx: Option<tokio::sync::mpsc::Sender<crate::domain::editor::AgentCommand>>,
+    shared_tx: Option<SharedCommandTx>,
 }
 
 fn generate_session_title(first_message: &str) -> String {
@@ -84,7 +85,7 @@ fn generate_session_title(first_message: &str) -> String {
 }
 
 impl Tui {
-    pub fn new(chat_service: Arc<Mutex<ChatService>>, config: &GlobalConfig) -> io::Result<Self> {
+    pub fn new(chat_service: Arc<Mutex<ChatService>>, config: &GlobalConfig, shared_tx: SharedCommandTx) -> io::Result<Self> {
         let (event_sender, event_receiver) = mpsc::channel(100);
         let root_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let theme_repo = ThemeRepository::new();
@@ -174,7 +175,7 @@ impl Tui {
             repetition_count: 0,
             shortcut_picker: ShortcutPicker::new(),
             agent_ctx: AgentContext::new(),
-            ipc_command_tx: None,
+            shared_tx: Some(shared_tx),
             config_repo: FileConfigRepository::new(
                 dirs::config_dir()
                     .unwrap_or_else(|| PathBuf::from("."))
@@ -709,12 +710,25 @@ Debug Args: {}", tool_output, arg_str),
                     return Ok(false);
                 }
                 AppEvent::EditorEvent(ref _event) => {
-                    // Any editor event from Neovim = connected
                     self.header.data.nvim_connected = true;
                     return Ok(false);
                 }
                 AppEvent::StartWatchMode => {
-                    log::info!("Watch mode started - waiting for Neovim connection");
+                    if let Some(ref shared) = self.shared_tx {
+                        let socket_path = PathBuf::from("/tmp/lazyllm-nvim.sock");
+                        let (server, _tx) = IpcServer::new(
+                            socket_path,
+                            self.agent_ctx.clone(),
+                            self.event_sender.clone(),
+                            shared.clone(),
+                        );
+                        tokio::spawn(async move {
+                            if let Err(e) = server.run().await {
+                                log::error!("IPC server error: {}", e);
+                            }
+                        });
+                        log::info!("Watch mode with IPC server");
+                    }
                     self.header.data.nvim_connected = false;
                     self.input_area.set_mode(Mode::Watch);
                     self.current_view = View::Watch;
