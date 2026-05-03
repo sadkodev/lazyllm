@@ -212,17 +212,20 @@ impl Default for CommandsConfig {
 }
 
 impl CommandsConfig {
-    pub fn find_command(&self, name: &str, trigger: char) -> Option<&CommandDefinition> {
-        let commands = match trigger {
-            '/' => &self.slash_commands,
-            '$' => &self.dollar_commands,
+    pub fn find_command(&self, name: &str, trigger: char) -> Option<CommandDefinition> {
+        let (user_commands, builtin) = match trigger {
+            '/' => (&self.slash_commands, default_slash_commands()),
+            '$' => (&self.dollar_commands, default_dollar_commands()),
             _ => return None,
         };
         let name_lower = name.to_lowercase();
-        commands.iter().find(|c| {
-            c.name.to_lowercase() == name_lower
-                || c.aliases.iter().any(|a| a.to_lowercase() == name_lower)
-        })
+        user_commands.iter()
+            .chain(builtin.iter())
+            .find(|c| {
+                c.name.to_lowercase() == name_lower
+                    || c.aliases.iter().any(|a| a.to_lowercase() == name_lower)
+            })
+            .cloned()
     }
 
     pub fn matching_commands(&self, query: &str, trigger: char) -> Vec<CommandDefinition> {
