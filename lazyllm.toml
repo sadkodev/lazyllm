@@ -70,7 +70,8 @@ slash_commands = [
   { name = "session", description = "Open session picker", category = "Slash" },
   { name = "exit", aliases = ["quit", "q"], description = "Quit the application", category = "Slash" },
   { name = "help", aliases = ["commands", "h"], description = "Show help screen", category = "Slash" },
-  { name = "explain", description = "Analyze and explain code", category = "Slash", is_ai_agent = true, requires_context = true, prompt_template = "Explain the following code or text concisely:\n\n```\n{context}\n```" },
+  { name = "watch", aliases = ["w"], description = "Start watch mode - listen for Neovim connection", category = "Slash" },
+    { name = "explain", description = "Analyze and explain code", category = "Slash", is_ai_agent = true, requires_context = true, prompt_template = "Explain the following code or text concisely:\n\n```\n{context}\n```" },
   { name = "review", description = "Review code for bugs", category = "Slash", is_ai_agent = true, requires_context = true, prompt_template = "Review this code for bugs, performance issues or improvements:\n\n```\n{context}\n```" },
 ]
 dollar_commands = [

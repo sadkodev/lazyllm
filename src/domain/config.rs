@@ -219,13 +219,17 @@ impl CommandsConfig {
             _ => return None,
         };
         let name_lower = name.to_lowercase();
-        user_commands.iter()
+        log::debug!("find_command: looking for '{}' trigger='{}' user_count={} builtin_count={}",
+            name, trigger, user_commands.len(), builtin.len());
+        let result = user_commands.iter()
             .chain(builtin.iter())
             .find(|c| {
                 c.name.to_lowercase() == name_lower
                     || c.aliases.iter().any(|a| a.to_lowercase() == name_lower)
             })
-            .cloned()
+            .cloned();
+        log::debug!("find_command: result={:?}", result.as_ref().map(|c| &c.name));
+        result
     }
 
     pub fn matching_commands(&self, query: &str, trigger: char) -> Vec<CommandDefinition> {
