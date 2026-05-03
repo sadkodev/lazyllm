@@ -107,6 +107,53 @@ impl FileConfigRepository {
             }
         }
 
+        // Migrate old boolean linebar format to Vec<String> format
+        if let Some(ui) = table.get_mut("ui") {
+            if let Some(ui_table) = ui.as_table_mut() {
+                if let Some(linebar) = ui_table.get_mut("linebar") {
+                    if let Some(linebar_table) = linebar.as_table_mut() {
+                        let has_old_keys = linebar_table.contains_key("show_mode")
+                            || linebar_table.contains_key("show_pwd")
+                            || linebar_table.contains_key("show_git")
+                            || linebar_table.contains_key("show_tokens")
+                            || linebar_table.contains_key("show_session_id");
+
+                        if has_old_keys && !linebar_table.contains_key("left") {
+                            let mut left = Vec::new();
+                            let mut right = Vec::new();
+
+                            if linebar_table.get("show_mode").and_then(|v| v.as_bool()).unwrap_or(true) {
+                                left.push("mode".to_string());
+                            }
+                            if linebar_table.get("show_pwd").and_then(|v| v.as_bool()).unwrap_or(true) {
+                                left.push("pwd".to_string());
+                            }
+                            if linebar_table.get("show_git").and_then(|v| v.as_bool()).unwrap_or(true) {
+                                left.push("git".to_string());
+                            }
+                            if linebar_table.get("show_tokens").and_then(|v| v.as_bool()).unwrap_or(true) {
+                                right.push("tokens".to_string());
+                            }
+                            if linebar_table.get("show_session_id").and_then(|v| v.as_bool()).unwrap_or(true) {
+                                right.push("session".to_string());
+                            }
+
+                            let keys_to_remove: Vec<String> = linebar_table.keys().cloned().collect();
+                            for k in keys_to_remove {
+                                linebar_table.remove(&k);
+                            }
+                            linebar_table.insert("left".to_string(),
+                                toml::Value::Array(left.into_iter().map(toml::Value::String).collect()));
+                            linebar_table.insert("center".to_string(),
+                                toml::Value::Array(vec![toml::Value::String("hints".to_string())]));
+                            linebar_table.insert("right".to_string(),
+                                toml::Value::Array(right.into_iter().map(toml::Value::String).collect()));
+                        }
+                    }
+                }
+            }
+        }
+
         let migrated_content = toml::to_string_pretty(&table)
             .map_err(|e| ConfigError::Serialize(e.to_string()))?;
 

@@ -192,7 +192,11 @@ impl SessionManager {
 
     pub fn set_session_model(&mut self, model_name: String) {
         if let Some(ref mut session) = self.active_session {
-            session.model_name = model_name;
+            session.model_name = model_name.clone();
+            session.touch();
+            if let Some(ref context) = self.active_context {
+                let _ = self.storage.save_session(session, context);
+            }
         }
     }
 

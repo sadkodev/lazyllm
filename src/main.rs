@@ -55,6 +55,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileMapTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::RunCommandTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::EnvironmentTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimReplaceLinesTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimInsertTool));
 
     let chat_service = Arc::new(tokio::sync::Mutex::new(chat_service_instance));
 

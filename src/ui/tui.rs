@@ -18,6 +18,7 @@ use crate::infrastructure::config::global_config::FileConfigRepository;
 use crate::infrastructure::config::theme_config::ThemeRepository;
 use crate::infrastructure::llm::provider_factory::{DefaultLlmProviderFactory, LlmProviderFactory};
 use crate::infrastructure::security::SystemInfo;
+use crate::infrastructure::editor::state::AgentContext;
 use crate::infrastructure::session::SqliteSessionStorage;
 use crate::ui::event::AppEvent;
 use crate::util::wayland_copy;
@@ -60,6 +61,8 @@ pub struct Tui {
     shortcut_picker: ShortcutPicker,
     config_repo: FileConfigRepository,
     pub pending_tool_input: Option<String>,
+    agent_ctx: AgentContext,
+    ipc_command_tx: Option<tokio::sync::mpsc::Sender<crate::domain::editor::AgentCommand>>,
 }
 
 fn generate_session_title(first_message: &str) -> String {
@@ -169,6 +172,8 @@ impl Tui {
             last_tool_call_hash: String::new(),
             repetition_count: 0,
             shortcut_picker: ShortcutPicker::new(),
+            agent_ctx: AgentContext::new(),
+            ipc_command_tx: None,
             config_repo: FileConfigRepository::new(
                 dirs::config_dir()
                     .unwrap_or_else(|| PathBuf::from("."))
@@ -261,8 +266,14 @@ impl Tui {
                                         };
                                         self.chat_area.push_message(msg_type, msg.content().to_string());
                                     }
+                                    // P1: Sync context tokens to status bar immediately on load
+                                    self.status_bar.context_tokens = manager.active_token_count() as u32;
                                 }
                             }
+                            // P2: Restore model from loaded session
+                            let provider = model_name.parse::<ModelProvider>()
+                                .unwrap_or(ModelProvider::Ollama);
+                            self.apply_model_change(provider, model_name).await;
                         }
                         Err(_) => self.create_new_session().await,
                     }
@@ -285,14 +296,7 @@ impl Tui {
             let mut guard = self.chat_service.lock().await;
             guard.set_master_prompt(master_prompt);
             
-            // Sync initial context limit to UI
-            let context_limit = guard.get_context_limit();
-            self.status_bar.max_context_tokens = context_limit as u32;
-            if let Some(ref mut manager) = self.session_manager {
-                manager.set_max_tokens(context_limit);
-            }
-
-            // Trigger async fetch of REAL metadata (to override default limits)
+            // Trigger async fetch of REAL metadata (single source of truth for context limit)
             let chat_service_fetch = Arc::clone(&self.chat_service);
             let event_sender_fetch = self.event_sender.clone();
             tokio::spawn(async move {
@@ -701,6 +705,20 @@ Debug Args: {}", tool_output, arg_str),
                         let _ = self.config_repo.save(&self.global_config);
                         self.shortcut_picker.error_message = None;
                     }
+                    return Ok(false);
+                }
+                AppEvent::EditorEvent(ref _event) => {
+                    // Phase 3: integrate with thinking bar / agent status
+                    return Ok(false);
+                }
+                AppEvent::StartWatchMode => {
+                    // Phase 3: start IPC server
+                    return Ok(false);
+                }
+                AppEvent::StopWatchMode => {
+                    // Phase 3: stop IPC server, return to normal
+                    self.input_area.set_mode(Mode::Normal);
+                    self.current_view = View::Normal;
                     return Ok(false);
                 }
                 AppEvent::Input(key) => {
@@ -1415,7 +1433,10 @@ Debug Args: {}", tool_output, arg_str),
             if let Some(ref mut manager) = self.session_manager {
                 match manager.load_session(&session.id) {
                     Ok(loaded_session) => {
-                        let _model_name = loaded_session.model_name.clone();
+                        let model_name = loaded_session.model_name.clone();
+                        let provider = model_name.parse::<ModelProvider>()
+                            .unwrap_or(ModelProvider::Ollama);
+                        model_change = Some((provider, model_name));
                         loaded_session_opt = Some(loaded_session);
                     }
                     Err(e) => {
@@ -1439,6 +1460,9 @@ Debug Args: {}", tool_output, arg_str),
                     self.apply_model_change(provider, model_name).await;
                 }
                 if let Some(ref mut manager) = self.session_manager {
+                    // P1: Sync context_tokens immediately on switch
+                    self.status_bar.context_tokens = manager.active_token_count() as u32;
+                    self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
                     if let Some(ctx) = manager.get_active_context() {
                         let chat_service_clone = Arc::clone(&self.chat_service);
                         let mut chat_service_guard = chat_service_clone.lock().await;
@@ -1492,6 +1516,8 @@ Debug Args: {}", tool_output, arg_str),
                     if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
                         chat.clear();
                     }
+                    // P3: Sync max_context_tokens to status bar for new sessions
+                    self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
                 }
                 Err(e) => {
                     self.chat_area.push_message(

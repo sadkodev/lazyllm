@@ -14,12 +14,9 @@ show_line_numbers = true
 max_history_display = 100
 
 [ui.linebar]
-show_mode = true
-show_pwd = true
-show_git = true
-show_tokens = true
-show_session_id = true
-
+left = ["mode", "pwd", "git"]
+center = ["hints"]
+right = ["tokens", "session"]
 [chat]
 max_tokens = 2048
 temperature = 0.7

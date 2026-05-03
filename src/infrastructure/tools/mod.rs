@@ -8,6 +8,8 @@ pub mod run_command;
 
 pub mod environment;
 pub mod background_research;
+pub mod nvim_replace_lines;
+pub mod nvim_insert;
 
 pub use file_read::FileReadTool;
 pub use file_write::FileWriteTool;
@@ -18,3 +20,5 @@ pub use file_map::FileMapTool;
 pub use run_command::RunCommandTool;
 pub use environment::EnvironmentTool;
 pub use background_research::BackgroundResearchTool;
+pub use nvim_replace_lines::NvimReplaceLinesTool;
+pub use nvim_insert::NvimInsertTool;

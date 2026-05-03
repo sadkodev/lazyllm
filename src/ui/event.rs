@@ -38,6 +38,9 @@ pub enum AppEvent {
     LspContext { command: String, args: String },
     GitContext { command: String, args: String },
     DebugContext { command: String, args: String },
+    EditorEvent(crate::domain::editor::EditorEvent),
+    StartWatchMode,
+    StopWatchMode,
     ShortcutRebound {
         mode: crate::domain::config::ShortcutMode,
         action: crate::domain::shortcut::ShortcutAction,

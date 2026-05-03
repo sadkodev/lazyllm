@@ -12,3 +12,5 @@ pub use message::{Message, MessageRole};
 pub use model::{Model, ModelProvider};
 pub mod llm;
 pub mod session;
+
+pub mod editor;

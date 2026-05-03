@@ -6,3 +6,5 @@ pub mod repository;
 pub mod security;
 pub mod session;
 pub mod tools;
+
+pub mod editor;
