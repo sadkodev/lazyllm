@@ -3,13 +3,7 @@ vim.g.lazyllm_loaded = true
 
 local function start()
     local lazyllm = require("lazyllm")
-    lazyllm.setup({})
-
-    -- Only register autocmds after handshake is accepted
-    require("lazyllm.ipc").on_accepted(function()
-        -- Check cwd matches before registering
-        require("lazyllm.events").setup_autocmds(lazyllm.config)
-    end)
+    lazyllm.setup({})  -- on_accepted is registered inside setup()
 end
 
 vim.api.nvim_create_user_command("LazyLLMStart", function()

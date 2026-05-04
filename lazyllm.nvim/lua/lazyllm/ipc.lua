@@ -96,8 +96,11 @@ function M.on_accepted(callback)
 end
 
 function M.trigger_accepted()
+    print('[LAZYLLM-DEBUG] trigger_accepted called, callback=' .. type(on_accepted))
     if on_accepted then
         vim.schedule(on_accepted)
+    else
+        print('[LAZYLLM-DEBUG] on_accepted is nil — handshake lost!')
     end
 end
 
