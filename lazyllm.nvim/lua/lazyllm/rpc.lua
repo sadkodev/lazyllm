@@ -6,7 +6,7 @@ local accepted = false
 function M.start()
     ipc.on_message(function(msg)
         -- Handle handshake result first
-        if msg.type == "HandshakeResult" then
+        if msg.type == "handshake_result" then
             if msg.accepted then
                 accepted = true
                 ipc.trigger_accepted()
@@ -32,11 +32,11 @@ function M.start()
         -- Only process agent commands after handshake accepted
         if not accepted then return end
 
-        if msg.type == "ReplaceLines" then
+        if msg.type == "replace_lines" then
             M.handle_replace_lines(msg)
-        elseif msg.type == "InsertAt" then
+        elseif msg.type == "insert_at" then
             M.handle_insert_at(msg)
-        elseif msg.type == "ReleaseLock" then
+        elseif msg.type == "release_lock" then
             ipc.send({ type = "Applied", buffer_nr = 0, lines_changed = 0 })
         end
     end)

@@ -50,7 +50,7 @@ end
 
 function M.send_handshake()
     M.send({
-        type = "Handshake",
+        type = "handshake",
         cwd = vim.fn.getcwd(),
     })
 end

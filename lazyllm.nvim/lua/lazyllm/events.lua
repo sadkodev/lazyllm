@@ -27,7 +27,7 @@ function M.setup_autocmds(config)
 
     local group = vim.api.nvim_create_augroup("LazyLLM", { clear = true })
 
-    vim.api.nvim_create_autocmd({"CursorMoved", "CursorMovedI"}, {
+    vim.api.nvim_create_autocmd({"cursor_moved", "CursorMovedI"}, {
         group = group,
         callback = debounce(function()
             local buf = vim.api.nvim_get_current_buf()
@@ -36,7 +36,7 @@ function M.setup_autocmds(config)
             local pos = vim.api.nvim_win_get_cursor(0)
 
             ipc.send({
-                type = "CursorMoved",
+                type = "cursor_moved",
                 position = {
                     file = file,
                     line = pos[1],
@@ -48,14 +48,14 @@ function M.setup_autocmds(config)
         end, config.debounce_ms),
     })
 
-    vim.api.nvim_create_autocmd({"TextChanged", "TextChangedI"}, {
+    vim.api.nvim_create_autocmd({"text_changed", "TextChangedI"}, {
         group = group,
         callback = function()
             local buf = vim.api.nvim_get_current_buf()
             local file = vim.api.nvim_buf_get_name(buf)
             if file == "" then return end
             ipc.send({
-                type = "TextChanged",
+                type = "text_changed",
                 file = file,
                 buffer_nr = buf,
                 dirty = vim.bo[buf].modified,
@@ -63,7 +63,7 @@ function M.setup_autocmds(config)
         end,
     })
 
-    vim.api.nvim_create_autocmd({"CursorHold", "CursorHoldI"}, {
+    vim.api.nvim_create_autocmd({"cursor_hold", "CursorHoldI"}, {
         group = group,
         callback = function()
             local buf = vim.api.nvim_get_current_buf()
@@ -71,7 +71,7 @@ function M.setup_autocmds(config)
             if file == "" then return end
             local pos = vim.api.nvim_win_get_cursor(0)
             ipc.send({
-                type = "CursorHold",
+                type = "cursor_hold",
                 position = {
                     file = file,
                     line = pos[1],
@@ -83,22 +83,22 @@ function M.setup_autocmds(config)
         end,
     })
 
-    vim.api.nvim_create_autocmd("BufWritePost", {
+    vim.api.nvim_create_autocmd("buf_write_post", {
         group = group,
         callback = function(ev)
             ipc.send({
-                type = "BufWritePost",
+                type = "buf_write_post",
                 file = ev.file,
                 buffer_nr = ev.buf,
             })
         end,
     })
 
-    vim.api.nvim_create_autocmd("BufEnter", {
+    vim.api.nvim_create_autocmd("buf_enter", {
         group = group,
         callback = function(ev)
             ipc.send({
-                type = "BufEnter",
+                type = "buf_enter",
                 file = ev.file,
                 buffer_nr = ev.buf,
             })
