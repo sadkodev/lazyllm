@@ -241,6 +241,11 @@ impl ChatService {
         system_content.push_str(&format!("\n## GROUND TRUTH (REALITY):\n{}\n", env_state));
         system_content.push_str("Trust the data above over your internal training data.\n");
 
+        // Editor context from Neovim IPC
+        if let Some(ref editor_ctx) = self.editor_context {
+            system_content.push_str(&format!("\n## EDITOR CONTEXT (Neovim):\n{}\n", editor_ctx));
+        }
+
         messages.push(crate::domain::llm::LlmMessage {
             role: MessageRole::System,
             content: system_content,

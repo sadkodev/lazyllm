@@ -55,15 +55,18 @@ impl IpcServer {
         }
     }
 }
-
 fn encode_cmd(cmd: &AgentCommand) -> Vec<u8> {
-    let bytes = rmp_serde::to_vec(cmd).unwrap_or_default();
+    let bytes = rmp_serde::to_vec_named(cmd).unwrap_or_default();
     let len = bytes.len() as u32;
     let mut buf = Vec::with_capacity(4 + bytes.len());
     buf.extend_from_slice(&len.to_be_bytes());
     buf.extend_from_slice(&bytes);
+    let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+    log::debug!("encode_cmd {} bytes: {}", hex.len()/2, hex);
     buf
 }
+
+
 
 async fn read_msg(stream: &mut tokio::net::UnixStream) -> io::Result<EditorEvent> {
     let mut len_buf = [0u8; 4];
@@ -165,6 +168,7 @@ async fn handle(
     while let Some(result) = framed.next().await {
         match result {
             Ok(event) => {
+                log::info!("📝 nvim event: {:?}", event);
                 process_event(&event, &agent_ctx).await;
                 let _ = event_tx.send(AppEvent::EditorEvent(event)).await;
             }
@@ -180,19 +184,25 @@ async fn handle(
 
 async fn process_event(event: &EditorEvent, ctx: &AgentContext) {
     match event {
-        EditorEvent::Handshake { .. } => {}
+        EditorEvent::Handshake { .. } => {
+            log::debug!("Handshake event in process_event (should not reach here)");
+        }
         EditorEvent::CursorMoved { position, .. } => {
             ctx.set_position(position.clone()).await;
             ctx.user_active(&position.file, position.line).await;
+            ctx.interpreter.cursor_moved(&position.file, position).await;
         }
-        EditorEvent::TextChanged { file, .. } => {
+        EditorEvent::TextChanged { file, changes, .. } => {
             ctx.user_active(file, 0).await;
+            ctx.interpreter.text_changed(file, changes).await;
         }
         EditorEvent::CursorHold { position, .. } => {
             ctx.set_idle(&position.file).await;
+            ctx.interpreter.cursor_hold(&position.file, position).await;
         }
         EditorEvent::BufWritePost { file, .. } => {
             ctx.set_idle(file).await;
+            ctx.interpreter.buf_write_post(file).await;
         }
         EditorEvent::BufEnter { file, buffer_nr } => {
             ctx.set_position(EditorPosition {
@@ -202,6 +212,7 @@ async fn process_event(event: &EditorEvent, ctx: &AgentContext) {
                 buffer_nr: *buffer_nr,
             }).await;
             ctx.user_active(file, 0).await;
+            ctx.interpreter.buf_enter(file).await;
         }
     }
 }

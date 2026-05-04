@@ -40,8 +40,23 @@ impl Tool for NvimReadFileTool {
         })
     }
 
+    fn normalize_input(&self, mut input: Value) -> Value {
+        if let Some(map) = input.as_object_mut() {
+            if let Some(v) = map.remove("path") { map.insert("file".to_string(), v); }
+            if let Some(v) = map.remove("filepath") { map.insert("file".to_string(), v); }
+        }
+        input
+    }
+
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
-        let file = input["file"].as_str().unwrap_or("").to_string();
+        // Auto-populate file from editor context if missing
+        let current_pos = self.agent_ctx.current_position().await;
+        
+        let file = input.get("file")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| current_pos.as_ref().map(|p| p.file.clone()))
+            .unwrap_or_default();
 
         // Check if the user is currently editing this file
         let editor_note = self.agent_ctx.current_position().await

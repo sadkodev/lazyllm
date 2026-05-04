@@ -1216,13 +1216,30 @@ Debug Args: {}", tool_output, arg_str),
 
                     // Phase B: Inject editor context before sending to LLM
                     {
-                        let editor_text = self.agent_ctx.current_position().await
-                            .map(|pos| format!(
-                                "user editing file '{}' at line {} column {} (buffer {})
+                        let pos = self.agent_ctx.current_position().await;
+                        let activity = self.agent_ctx.get_recent_activity(
+                            pos.as_ref().map(|p| p.file.as_str())
+                        ).await;
+                        let editor_text = match pos {
+                            Some(pos) => format!(
+                                "## EDITOR CONTEXT
+- Archivo: {} (buffer #{})
+- Cursor: línea {}, columna {}
+- Actividad reciente:
+{}
+
 Use nvim_replace_lines/nvim_insert to write directly to the Neovim buffer.",
-                                pos.file, pos.line, pos.column, pos.buffer_nr
-                            ))
-                            .unwrap_or_else(|| "Neovim connected but no recent cursor position".to_string());
+                                pos.file, pos.buffer_nr, pos.line, pos.column, activity
+                            ),
+                            None => format!(
+                                "## EDITOR CONTEXT
+Neovim conectado pero sin posición reciente del cursor.
+
+Actividad reciente:
+{}",
+                                activity
+                            ),
+                        };
                         let mut guard = self.chat_service.lock().await;
                         guard.set_editor_context(editor_text);
                     }

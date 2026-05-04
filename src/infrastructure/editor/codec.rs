@@ -45,7 +45,7 @@ impl Encoder<AgentCommand> for MessagePackCodec {
     type Error = io::Error;
 
     fn encode(&mut self, item: AgentCommand, dst: &mut BytesMut) -> Result<(), Self::Error> {
-        let bytes = rmp_serde::to_vec(&item).map_err(|e| {
+        let bytes = rmp_serde::to_vec_named(&item).map_err(|e| {
             io::Error::new(io::ErrorKind::InvalidData, format!("msgpack encode error: {}", e))
         })?;
         dst.put_u32(bytes.len() as u32);

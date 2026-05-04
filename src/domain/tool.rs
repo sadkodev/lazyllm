@@ -50,6 +50,33 @@ pub trait Tool: Send + Sync {
     /// JSON Schema of the expected input.
     fn input_schema(&self) -> Value;
 
+    /// Validate that required fields are present. Returns Ok(()) or Err with missing fields.
+    fn validate_input(&self, input: &Value) -> Result<(), String> {
+        let schema = self.input_schema();
+        let required = schema.get("required")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        
+        let mut missing = Vec::new();
+        for field in &required {
+            if input.get(field).is_none() {
+                missing.push(field.to_string());
+            }
+        }
+        
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("Missing required fields: {}", missing.join(", ")))
+        }
+    }
+
+    /// Normalize input aliases (e.g., startLine → start_line). Default: no-op.
+    fn normalize_input(&self, input: Value) -> Value {
+        input
+    }
+
     /// Executes the tool with the given JSON input.
     async fn execute(&self, input: Value, root_path: &std::path::Path) -> ToolResult;
 }

@@ -48,9 +48,32 @@ impl Tool for NvimInsertTool {
         })
     }
 
+    fn normalize_input(&self, mut input: Value) -> Value {
+        // Alias normalization
+        if let Some(map) = input.as_object_mut() {
+            if let Some(v) = map.remove("lineNumber") { map.insert("line".to_string(), v); }
+            if let Some(v) = map.remove("col") { map.insert("column".to_string(), v); }
+            if let Some(v) = map.remove("content") { map.insert("text".to_string(), v); }
+        }
+        input
+    }
+
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
-        let file = input["file"].as_str().unwrap_or("").to_string();
-        let buffer_nr = input["buffer_nr"].as_u64().unwrap_or(0) as u32;
+        // Auto-populate file/buffer_nr from editor context if missing
+        let current_pos = self.agent_ctx.current_position().await;
+        
+        let file = input.get("file")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| current_pos.as_ref().map(|p| p.file.clone()))
+            .unwrap_or_default();
+        
+        let buffer_nr = input.get("buffer_nr")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .or_else(|| current_pos.as_ref().map(|p| p.buffer_nr))
+            .unwrap_or(0);
+        
         let line = input["line"].as_u64().unwrap_or(0) as usize;
         let column = input["column"].as_u64().unwrap_or(0) as usize;
         let text = input["text"].as_str().unwrap_or("").to_string();

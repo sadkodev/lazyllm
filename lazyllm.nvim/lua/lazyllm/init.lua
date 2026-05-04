@@ -7,6 +7,11 @@ M.config = {
 }
 
 function M.setup(opts)
+    if M._initialized then
+        return
+    end
+    M._initialized = true
+
     M.config = vim.tbl_deep_extend("force", M.config, opts or {})
     vim.o.updatetime = M.config.hold_ms
 

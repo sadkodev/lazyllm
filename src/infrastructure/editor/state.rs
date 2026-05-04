@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use crate::domain::editor::EditorPosition;
+use super::interpreter::EditorChangeInterpreter;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Notify, RwLock};
@@ -22,6 +23,7 @@ pub struct AgentContext {
     pub file_states: Arc<RwLock<HashMap<PathBuf, FileState>>>,
     pub idle_notify: Arc<Notify>,
     pub current_editor: Arc<RwLock<Option<EditorPosition>>>,
+    pub interpreter: EditorChangeInterpreter,
 }
 
 impl AgentContext {
@@ -30,12 +32,13 @@ impl AgentContext {
             file_states: Arc::new(RwLock::new(HashMap::new())),
             idle_notify: Arc::new(Notify::new()),
             current_editor: Arc::new(RwLock::new(None)),
+            interpreter: EditorChangeInterpreter::new(),
         }
     }
 
     /// Transition a file to UserActive (cursor moved / text changed)
     pub async fn user_active(&self, file: impl AsRef<Path>, line: usize) {
-        log::debug!("File {:?} -> UserActive (line {})", file.as_ref(), line);
+        log::info!("File {:?} -> UserActive (line {})", file.as_ref(), line);
         let mut states = self.file_states.write().await;
         states.insert(
             file.as_ref().to_path_buf(),
@@ -138,6 +141,11 @@ impl AgentContext {
     /// Update the current editor position (called by IPC reader on CursorMoved/BufEnter)
     pub async fn set_position(&self, pos: EditorPosition) {
         *self.current_editor.write().await = Some(pos);
+    }
+
+    /// Format recent editor activity for the system prompt
+    pub async fn get_recent_activity(&self, current_file: Option<&str>) -> String {
+        self.interpreter.get_recent_activity(current_file).await
     }
 }
 

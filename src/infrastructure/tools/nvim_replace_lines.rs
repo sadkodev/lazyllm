@@ -53,9 +53,40 @@ impl Tool for NvimReplaceLinesTool {
         })
     }
 
+    fn normalize_input(&self, mut input: Value) -> Value {
+        // Alias normalization
+        if let Some(map) = input.as_object_mut() {
+            if let Some(v) = map.remove("startLine") { map.insert("start_line".to_string(), v); }
+            if let Some(v) = map.remove("endLine") { map.insert("end_line".to_string(), v); }
+            if let Some(v) = map.remove("lines") { map.insert("new_lines".to_string(), v); }
+            // Convert scalar text to array new_lines if new_lines missing
+            if !map.contains_key("new_lines") {
+                if let Some(text) = map.remove("text") {
+                    map.insert("new_lines".to_string(), Value::Array(
+                        text.as_str().unwrap_or("").lines().map(|l| Value::String(l.to_string())).collect()
+                    ));
+                }
+            }
+        }
+        input
+    }
+
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
-        let file = input["file"].as_str().unwrap_or("").to_string();
-        let buffer_nr = input["buffer_nr"].as_u64().unwrap_or(0) as u32;
+        // Auto-populate file/buffer_nr from editor context if missing
+        let current_pos = self.agent_ctx.current_position().await;
+        
+        let file = input.get("file")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| current_pos.as_ref().map(|p| p.file.clone()))
+            .unwrap_or_default();
+        
+        let buffer_nr = input.get("buffer_nr")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .or_else(|| current_pos.as_ref().map(|p| p.buffer_nr))
+            .unwrap_or(0);
+        
         let start_line = input["start_line"].as_u64().unwrap_or(0) as usize;
         let end_line = input["end_line"].as_u64().unwrap_or(0) as usize;
         let new_lines = input["new_lines"].as_array()

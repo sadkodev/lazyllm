@@ -5,6 +5,8 @@ local accepted = false
 
 function M.start()
     ipc.on_message(function(msg)
+        print('[LAZYLLM-DEBUG] rpc received msg.type=' .. tostring(msg and msg.type))
+
         -- Handle handshake result first
         if msg.type == "handshake_result" then
             if msg.accepted then

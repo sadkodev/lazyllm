@@ -1,5 +1,7 @@
 # LazyLLM
 
+## Testing
+
 ## Project Overview
 
 LazyLLM is a Rust-based Command Line Interface (CLI) application designed to facilitate interaction with local Large Language Models (LLMs). It features a Terminal User Interface (TUI) for an interactive chat experience, leveraging the `ratatui` and `crossterm` crates. The application is architected with a clear separation of concerns, including domain, application, infrastructure, and UI layers, making it extensible for various LLM providers. Currently, it supports Ollama and Google Gemini, with a pluggable `LlmProvider` trait for easy integration of new LLM services.
