@@ -10,6 +10,7 @@ pub mod environment;
 pub mod background_research;
 pub mod nvim_replace_lines;
 pub mod nvim_insert;
+pub mod nvim_read_file;
 
 pub use file_read::FileReadTool;
 pub use file_write::FileWriteTool;
@@ -22,3 +23,4 @@ pub use environment::EnvironmentTool;
 pub use background_research::BackgroundResearchTool;
 pub use nvim_replace_lines::NvimReplaceLinesTool;
 pub use nvim_insert::NvimInsertTool;
+pub use nvim_read_file::NvimReadFileTool;

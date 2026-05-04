@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use crate::domain::editor::EditorPosition;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Notify, RwLock};
@@ -19,8 +20,8 @@ pub enum FileState {
 #[derive(Debug, Clone)]
 pub struct AgentContext {
     pub file_states: Arc<RwLock<HashMap<PathBuf, FileState>>>,
-    /// Notify when any file transitions to Idle
     pub idle_notify: Arc<Notify>,
+    pub current_editor: Arc<RwLock<Option<EditorPosition>>>,
 }
 
 impl AgentContext {
@@ -28,6 +29,7 @@ impl AgentContext {
         Self {
             file_states: Arc::new(RwLock::new(HashMap::new())),
             idle_notify: Arc::new(Notify::new()),
+            current_editor: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -126,6 +128,16 @@ impl AgentContext {
                 }
             }
         }
+    }
+
+    /// Get the last known editor position (file, line, column, buffer)
+    pub async fn current_position(&self) -> Option<EditorPosition> {
+        self.current_editor.read().await.clone()
+    }
+
+    /// Update the current editor position (called by IPC reader on CursorMoved/BufEnter)
+    pub async fn set_position(&self, pos: EditorPosition) {
+        *self.current_editor.write().await = Some(pos);
     }
 }
 

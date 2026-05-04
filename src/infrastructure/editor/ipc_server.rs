@@ -7,7 +7,7 @@ use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 use tokio_util::codec::FramedRead;
 
-use crate::domain::editor::{AgentCommand, EditorEvent};
+use crate::domain::editor::{AgentCommand, EditorEvent, EditorPosition};
 use crate::infrastructure::editor::codec::MessagePackCodec;
 use crate::infrastructure::editor::state::AgentContext;
 use crate::ui::event::AppEvent;
@@ -182,6 +182,7 @@ async fn process_event(event: &EditorEvent, ctx: &AgentContext) {
     match event {
         EditorEvent::Handshake { .. } => {}
         EditorEvent::CursorMoved { position, .. } => {
+            ctx.set_position(position.clone()).await;
             ctx.user_active(&position.file, position.line).await;
         }
         EditorEvent::TextChanged { file, .. } => {
@@ -193,7 +194,13 @@ async fn process_event(event: &EditorEvent, ctx: &AgentContext) {
         EditorEvent::BufWritePost { file, .. } => {
             ctx.set_idle(file).await;
         }
-        EditorEvent::BufEnter { file, .. } => {
+        EditorEvent::BufEnter { file, buffer_nr } => {
+            ctx.set_position(EditorPosition {
+                file: file.clone(),
+                line: 0,
+                column: 0,
+                buffer_nr: *buffer_nr,
+            }).await;
             ctx.user_active(file, 0).await;
         }
     }

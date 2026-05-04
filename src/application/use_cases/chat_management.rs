@@ -45,6 +45,7 @@ pub struct ChatService {
     chats: HashMap<String, Chat>,
     root_path: PathBuf,
     master_prompt: Option<String>,
+    editor_context: Option<String>,
     tools: Vec<Arc<dyn Tool>>,
 }
 
@@ -65,6 +66,7 @@ impl ChatService {
             chats: HashMap::new(),
             root_path,
             master_prompt: None,
+            editor_context: None,
             tools: Vec::new(),
         }
     }
@@ -79,6 +81,10 @@ impl ChatService {
 
     pub fn set_master_prompt(&mut self, prompt: String) {
         self.master_prompt = Some(prompt);
+    }
+
+    pub fn set_editor_context(&mut self, context: String) {
+        self.editor_context = Some(context);
     }
 
     /// Replaces the active LLM provider (hot-swap).

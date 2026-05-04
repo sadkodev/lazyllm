@@ -1,21 +1,22 @@
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::Arc;
-use tokio::sync::RwLock;
 use tokio::sync::mpsc;
 
 use crate::domain::editor::AgentCommand;
 use crate::domain::security::RiskLevel;
 use crate::domain::tool::{Tool, ToolResult};
+use crate::infrastructure::editor::ipc_server::SharedCommandTx;
+use crate::infrastructure::editor::state::AgentContext;
 
 pub struct NvimInsertTool {
-    command_tx: Arc<RwLock<Option<mpsc::Sender<AgentCommand>>>>,
+    command_tx: SharedCommandTx,
+    agent_ctx: AgentContext,
 }
 
 impl NvimInsertTool {
-    pub fn new(command_tx: Arc<RwLock<Option<mpsc::Sender<AgentCommand>>>>) -> Self {
-        Self { command_tx }
+    pub fn new(command_tx: SharedCommandTx, agent_ctx: AgentContext) -> Self {
+        Self { command_tx, agent_ctx }
     }
 }
 
@@ -26,7 +27,7 @@ impl Tool for NvimInsertTool {
     }
 
     fn description(&self) -> &str {
-        "Insert text at cursor position in Neovim via IPC. Requires lazyllm.nvim plugin connected."
+        "Insert text at cursor position in Neovim via IPC. Waits for user idle before writing. Requires lazyllm.nvim plugin connected."
     }
 
     fn risk_level(&self) -> RiskLevel {
@@ -48,11 +49,15 @@ impl Tool for NvimInsertTool {
     }
 
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
-        let _file = input["file"].as_str().unwrap_or("unknown").to_string();
+        let file = input["file"].as_str().unwrap_or("").to_string();
         let buffer_nr = input["buffer_nr"].as_u64().unwrap_or(0) as u32;
         let line = input["line"].as_u64().unwrap_or(0) as usize;
         let column = input["column"].as_u64().unwrap_or(0) as usize;
         let text = input["text"].as_str().unwrap_or("").to_string();
+
+        if !file.is_empty() {
+            self.agent_ctx.wait_for_idle(&file).await;
+        }
 
         let guard = self.command_tx.read().await;
         match guard.as_ref() {

@@ -85,7 +85,7 @@ fn generate_session_title(first_message: &str) -> String {
 }
 
 impl Tui {
-    pub fn new(chat_service: Arc<Mutex<ChatService>>, config: &GlobalConfig, shared_tx: SharedCommandTx) -> io::Result<Self> {
+    pub fn new(chat_service: Arc<Mutex<ChatService>>, config: &GlobalConfig, shared_tx: SharedCommandTx, agent_ctx: AgentContext) -> io::Result<Self> {
         let (event_sender, event_receiver) = mpsc::channel(100);
         let root_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let theme_repo = ThemeRepository::new();
@@ -117,9 +117,6 @@ impl Tui {
         let initial_model = config.get_provider(&config.default_provider)
             .map(|p| p.default_model.clone())
             .unwrap_or_else(|_| "ollama".to_string());
-
-        // Create shared AgentContext (used by both IPC server and TUI)
-        let agent_ctx = AgentContext::new();
 
         // Eager-spawn IPC server so Neovim can connect at any time
         {
@@ -193,7 +190,7 @@ impl Tui {
             last_tool_call_hash: String::new(),
             repetition_count: 0,
             shortcut_picker: ShortcutPicker::new(),
-            agent_ctx,
+            agent_ctx: agent_ctx.clone(),
             shared_tx: Some(shared_tx.clone()),
             config_repo: FileConfigRepository::new(
                 dirs::config_dir()
@@ -1216,6 +1213,19 @@ Debug Args: {}", tool_output, arg_str),
                     self.chat_area.enable_auto_scroll();
                     self.header.data.status = CallStatus::Active;
                     self.thinking_bar.is_active = true;
+
+                    // Phase B: Inject editor context before sending to LLM
+                    {
+                        let editor_text = self.agent_ctx.current_position().await
+                            .map(|pos| format!(
+                                "user editing file '{}' at line {} column {} (buffer {})
+Use nvim_replace_lines/nvim_insert to write directly to the Neovim buffer.",
+                                pos.file, pos.line, pos.column, pos.buffer_nr
+                            ))
+                            .unwrap_or_else(|| "Neovim connected but no recent cursor position".to_string());
+                        let mut guard = self.chat_service.lock().await;
+                        guard.set_editor_context(editor_text);
+                    }
 
                     let chat_service_clone = Arc::clone(&self.chat_service);
                     let event_sender_clone = self.event_sender.clone();

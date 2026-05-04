@@ -6,6 +6,7 @@ use lazyllm::application::ChatService;
 use lazyllm::application::ports::chat_repository::ConfigRepository;
 use lazyllm::infrastructure::config::global_config::FileConfigRepository;
 use lazyllm::infrastructure::editor::ipc_server::{create_shared_tx, SharedCommandTx};
+use lazyllm::infrastructure::editor::state::AgentContext;
 use lazyllm::infrastructure::llm_api::initialize_llm_components;
 use lazyllm::infrastructure::repository::in_memory::InMemoryChatRepository;
 use lazyllm::ui::tui::Tui;
@@ -70,6 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Shared IPC channel: tools write AgentCommands here, nvim reads them
     let ipc_tx: SharedCommandTx = create_shared_tx();
+    let ipc_ctx = AgentContext::new();
 
     // Register Tools
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileReadTool));
@@ -80,8 +82,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::FileMapTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::RunCommandTool));
     chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::EnvironmentTool));
-    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimReplaceLinesTool::new(ipc_tx.clone())));
-    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimInsertTool::new(ipc_tx.clone())));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimReplaceLinesTool::new(ipc_tx.clone(), ipc_ctx.clone())));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimInsertTool::new(ipc_tx.clone(), ipc_ctx.clone())));
+    chat_service_instance.register_tool(Arc::new(lazyllm::infrastructure::tools::NvimReadFileTool::new(ipc_ctx.clone())));
 
     let chat_service = Arc::new(tokio::sync::Mutex::new(chat_service_instance));
 
@@ -90,7 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         guard.register_tool(Arc::new(lazyllm::infrastructure::tools::BackgroundResearchTool::new(chat_service.clone())));
     }
 
-    let tui = Tui::new(chat_service.clone(), &global_config, ipc_tx)?;
+    let tui = Tui::new(chat_service.clone(), &global_config, ipc_tx, ipc_ctx.clone())?;
     tui.run().await?;
 
     Ok(())
