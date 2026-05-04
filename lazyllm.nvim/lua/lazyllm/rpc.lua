@@ -37,14 +37,14 @@ function M.start()
         elseif msg.type == "insert_at" then
             M.handle_insert_at(msg)
         elseif msg.type == "release_lock" then
-            ipc.send({ type = "Applied", buffer_nr = 0, lines_changed = 0 })
+            ipc.send({ type = "applied", buffer_nr = 0, lines_changed = 0 })
         end
     end)
 end
 
 function M.handle_replace_lines(msg)
     if not vim.api.nvim_buf_is_valid(msg.buffer_nr) then
-        ipc.send({ type = "Error", message = "Buffer " .. msg.buffer_nr .. " no longer valid" })
+        ipc.send({ type = "error", message = "Buffer " .. msg.buffer_nr .. " no longer valid" })
         return
     end
 
@@ -57,15 +57,15 @@ function M.handle_replace_lines(msg)
         msg.new_lines
     )
     if not ok then
-        ipc.send({ type = "Error", message = tostring(err) })
+        ipc.send({ type = "error", message = tostring(err) })
     else
-        ipc.send({ type = "Applied", buffer_nr = msg.buffer_nr, lines_changed = #msg.new_lines })
+        ipc.send({ type = "applied", buffer_nr = msg.buffer_nr, lines_changed = #msg.new_lines })
     end
 end
 
 function M.handle_insert_at(msg)
     if not vim.api.nvim_buf_is_valid(msg.buffer_nr) then
-        ipc.send({ type = "Error", message = "Buffer " .. msg.buffer_nr .. " no longer valid" })
+        ipc.send({ type = "error", message = "Buffer " .. msg.buffer_nr .. " no longer valid" })
         return
     end
 
@@ -79,9 +79,9 @@ function M.handle_insert_at(msg)
         lines
     )
     if not ok then
-        ipc.send({ type = "Error", message = tostring(err) })
+        ipc.send({ type = "error", message = tostring(err) })
     else
-        ipc.send({ type = "Applied", buffer_nr = msg.buffer_nr, lines_changed = #lines })
+        ipc.send({ type = "applied", buffer_nr = msg.buffer_nr, lines_changed = #lines })
     end
 end
 

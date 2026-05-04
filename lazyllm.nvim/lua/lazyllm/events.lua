@@ -27,7 +27,7 @@ function M.setup_autocmds(config)
 
     local group = vim.api.nvim_create_augroup("LazyLLM", { clear = true })
 
-    vim.api.nvim_create_autocmd({"cursor_moved", "CursorMovedI"}, {
+    vim.api.nvim_create_autocmd({"CursorMoved", "CursorMovedI"}, {
         group = group,
         callback = debounce(function()
             local buf = vim.api.nvim_get_current_buf()
@@ -48,7 +48,7 @@ function M.setup_autocmds(config)
         end, config.debounce_ms),
     })
 
-    vim.api.nvim_create_autocmd({"text_changed", "TextChangedI"}, {
+    vim.api.nvim_create_autocmd({"TextChanged", "TextChangedI"}, {
         group = group,
         callback = function()
             local buf = vim.api.nvim_get_current_buf()
@@ -63,7 +63,7 @@ function M.setup_autocmds(config)
         end,
     })
 
-    vim.api.nvim_create_autocmd({"cursor_hold", "CursorHoldI"}, {
+    vim.api.nvim_create_autocmd({"CursorHold", "CursorHoldI"}, {
         group = group,
         callback = function()
             local buf = vim.api.nvim_get_current_buf()
@@ -83,7 +83,7 @@ function M.setup_autocmds(config)
         end,
     })
 
-    vim.api.nvim_create_autocmd("buf_write_post", {
+    vim.api.nvim_create_autocmd("BufWritePost", {
         group = group,
         callback = function(ev)
             ipc.send({
@@ -94,7 +94,7 @@ function M.setup_autocmds(config)
         end,
     })
 
-    vim.api.nvim_create_autocmd("buf_enter", {
+    vim.api.nvim_create_autocmd("BufEnter", {
         group = group,
         callback = function(ev)
             ipc.send({
