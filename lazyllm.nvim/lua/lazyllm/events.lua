@@ -6,6 +6,16 @@ local events_registered = false
 -- Buffer snapshots for diff tracking: [bufnr] = { lines }
 local buffer_snapshots = {}
 
+--- Check if a buffer should be tracked (real file buffers only)
+local function should_track(buf)
+	local file = vim.api.nvim_buf_get_name(buf)
+	if file == "" then return false end
+	-- Skip special buffer types (neo-tree, terminals, quickfix, etc.)
+	local buftype = vim.bo[buf].buftype
+	if buftype ~= "" then return false end
+	return true
+end
+
 local function debounce(fn, delay_ms)
 	local timer = nil
 	return function(...)
@@ -119,8 +129,8 @@ function M.setup_autocmds(config)
 		group = group,
 		callback = function(ev)
 			local buf = ev.buf
+			if not should_track(buf) then return end
 			local file = ev.file
-			if file == "" then return end
 			buffer_snapshots[buf] = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 			ipc.send({
 				type = "buf_enter",
@@ -134,8 +144,8 @@ function M.setup_autocmds(config)
 		group = group,
 		callback = debounce(function()
 			local buf = vim.api.nvim_get_current_buf()
+			if not should_track(buf) then return end
 			local file = vim.api.nvim_buf_get_name(buf)
-			if file == "" then return end
 			local pos = vim.api.nvim_win_get_cursor(0)
 			ipc.send({
 				type = "cursor_moved",
@@ -154,8 +164,8 @@ function M.setup_autocmds(config)
 		group = group,
 		callback = function()
 			local buf = vim.api.nvim_get_current_buf()
+			if not should_track(buf) then return end
 			local file = vim.api.nvim_buf_get_name(buf)
-			if file == "" then return end
 
 			local old_lines = buffer_snapshots[buf] or {}
 			local new_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
@@ -178,8 +188,8 @@ function M.setup_autocmds(config)
 		group = group,
 		callback = function()
 			local buf = vim.api.nvim_get_current_buf()
+			if not should_track(buf) then return end
 			local file = vim.api.nvim_buf_get_name(buf)
-			if file == "" then return end
 			local pos = vim.api.nvim_win_get_cursor(0)
 			ipc.send({
 				type = "cursor_hold",
@@ -197,6 +207,7 @@ function M.setup_autocmds(config)
 	vim.api.nvim_create_autocmd("BufWritePost", {
 		group = group,
 		callback = function(ev)
+			if not should_track(ev.buf) then return end
 			ipc.send({
 				type = "buf_write_post",
 				file = ev.file,

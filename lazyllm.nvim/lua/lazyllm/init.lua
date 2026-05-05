@@ -20,7 +20,6 @@ function M.setup(opts)
 
     -- Register on_accepted BEFORE any async handshake can arrive
     require("lazyllm.ipc").on_accepted(function()
-        print("[LAZYLLM-DEBUG] setup_autocmds triggered")
         require("lazyllm.events").setup_autocmds(M.config)
     end)
 end
