@@ -17,6 +17,7 @@ pub const ICON_AGENT: &str = "󰚩 ";
 pub const ICON_SKILL: &str = "󱠩 ";
 pub const ICON_MCP: &str = "󱓞 ";
 pub const ICON_MODEL: &str = "󰧑 ";
+pub const ICON_CTX: &str = "󰾍";
 
 // Box Drawing - Rounded corners
 pub const BOX_TOP_LEFT: &str = "╭";

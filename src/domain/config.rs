@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::{
     domain::model::ModelProvider,
     ui::icons::{
-        ICON_AGENT, ICON_AI, ICON_COMMAND, ICON_CURSOR, ICON_MCP, ICON_MODEL, ICON_MODULE_GIT,
+        ICON_AGENT, ICON_AI, ICON_COMMAND, ICON_CURSOR, ICON_CTX, ICON_MCP, ICON_MODEL, ICON_MODULE_GIT,
         ICON_NVIM, ICON_PROMPT, ICON_READY, ICON_SKILL, ICON_SYSTEM, ICON_THINKING, ICON_USER, ICON_VISUAL,
     },
 };
@@ -593,6 +593,7 @@ pub struct IconConfig {
     pub model: String,
     pub git: String,
     pub nvim: String,
+    pub ctx: String,
 }
 
 impl Default for IconConfig {
@@ -613,6 +614,7 @@ impl Default for IconConfig {
             model: ICON_MODEL.to_string(),
             git: ICON_MODULE_GIT.to_string(),
             nvim: ICON_NVIM.to_string(),
+            ctx: ICON_CTX.to_string(),
         }
     }
 }

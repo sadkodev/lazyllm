@@ -162,6 +162,7 @@ impl StatusBar {
                 self.output_tokens,
                 self.context_tokens,
                 self.max_context_tokens,
+                self.icons.clone(),
                 self.theme.clone(),
             ))),
             "session" => Some(Box::new(session::SessionModule::new(
