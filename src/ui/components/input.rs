@@ -885,6 +885,14 @@ impl InputArea {
                             "dbg" => {
                                 return Some(AppEvent::DebugContext { command: "$dbg".into(), args: rest_args });
                             }
+                            "agent" | "plan" => {
+                                // Route through to TUI handler (SendMessage)
+                                let full_text = format!("{}{}{}",
+                                    cmd_trigger, cmd_name,
+                                    if rest_args.is_empty() { String::new() } else { format!(" {}", rest_args) }
+                                );
+                                return Some(AppEvent::SendMessage(full_text));
+                            }
                             _ => {}
                         }
                     }
@@ -892,7 +900,7 @@ impl InputArea {
                     if self.mode == Mode::Command || text.starts_with('/') || text.starts_with('$') {
                         self.buffer.clear();
                         self.suggestions.clear();
-                        return Some(AppEvent::SendMessage(format!("{}{}", cmd_trigger, cmd_full)));
+                        return Some(AppEvent::SendMessage(format!("[TOOL_ERROR] Unknown command: {}{}", cmd_trigger, cmd_full)));
                     }
                 } else {
                     self.suggestions.clear();
