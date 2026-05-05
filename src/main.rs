@@ -69,6 +69,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     chat_service_instance.initialize().await?;
 
+    // Load agent registry from config directory
+    let agents_dir = dirs::config_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("lazyllm/agent/agents");
+    if let Err(e) = chat_service_instance.load_agents(&agents_dir) {
+        log::warn!("Failed to load agents from {:?}: {}", agents_dir, e);
+    } else {
+        let count = chat_service_instance.agent_registry().count();
+        log::info!("Loaded {} agents from {:?}", count, agents_dir);
+    }
+
     // Shared IPC channel: tools write AgentCommands here, nvim reads them
     let ipc_tx: SharedCommandTx = create_shared_tx();
     let ipc_ctx = AgentContext::new();

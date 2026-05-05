@@ -15,3 +15,4 @@ pub mod session;
 
 pub mod editor;
 pub mod plan;
+pub mod agent;

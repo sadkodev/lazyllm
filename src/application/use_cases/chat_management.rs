@@ -10,7 +10,7 @@ use tokio::fs;
 use crate::{
     application::ports::llm_provider::LlmProvider,
     application::tool_executor::{ToolExecutor, ToolRequest},
-    domain::{chat::Chat, message::MessageRole, model::Model, tool::Tool, plan::Plan},
+    domain::{agent::{Agent, AgentRegistry}, chat::Chat, message::MessageRole, model::Model, tool::Tool, plan::Plan},
     infrastructure::security::Sandbox,
 };
 
@@ -47,6 +47,8 @@ pub struct ChatService {
     root_path: PathBuf,
     master_prompt: Option<String>,
     editor_context: Option<String>,
+    agent_registry: AgentRegistry,
+    active_agent: Option<String>,
     tool_executor: ToolExecutor,
     current_plan: Option<Plan>,
 }
@@ -69,6 +71,8 @@ impl ChatService {
             root_path: root_path.clone(),
             master_prompt: None,
             editor_context: None,
+            agent_registry: AgentRegistry::new(),
+            active_agent: None,
             tool_executor: ToolExecutor::new(root_path),
             current_plan: None,
         }
@@ -83,6 +87,41 @@ impl ChatService {
 
     pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
         self.tool_executor.register_tool(tool);
+    }
+
+    /// Load agents from the filesystem directory.
+    pub fn load_agents(&mut self, agents_dir: &std::path::Path) -> Result<(), String> {
+        self.agent_registry = AgentRegistry::load_all(agents_dir).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Set the active agent by ID (persistent until reset).
+    pub fn set_active_agent(&mut self, agent_id: &str) -> Result<(), String> {
+        if self.agent_registry.find(agent_id).is_some() {
+            self.active_agent = Some(agent_id.to_string());
+            Ok(())
+        } else {
+            Err(format!("Agent '{}' not found", agent_id))
+        }
+    }
+
+    /// Clear the active agent (return to default orchestrator).
+    pub fn clear_active_agent(&mut self) {
+        self.active_agent = None;
+    }
+
+    /// Get the currently active agent (if any).
+    pub fn active_agent(&self) -> Option<&Agent> {
+        self.active_agent.as_ref().and_then(|id| self.agent_registry.find(id))
+    }
+
+    /// List all available agents.
+    pub fn list_agents(&self) -> Vec<&Agent> {
+        self.agent_registry.list()
+    }
+
+    pub fn agent_registry(&self) -> &AgentRegistry {
+        &self.agent_registry
     }
 
     pub fn set_master_prompt(&mut self, prompt: String) {
