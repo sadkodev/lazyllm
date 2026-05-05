@@ -60,12 +60,33 @@ impl ToolExecutor {
         self.tools.iter().map(|t| t.name().to_string()).collect()
     }
 
-    /// Execute a single tool by name with timeout and validation.
+    /// Execute a single tool by name with timeout, validation,
+    /// and optional tool scoping (hard limit). If `allowed_tools` is set,
+    /// non-whitelisted tools are rejected at the executor level.
     pub async fn execute_single(
         &self,
         name: &str,
         input: Value,
+        allowed_tools: Option<&[Vec<String>]>,
     ) -> Option<ToolResult> {
+        // HARD SCOPE CHECK: reject non-authorized tools at the executor level
+        if let Some(tool_lists) = allowed_tools {
+            let mut authorized = false;
+            for allowed in tool_lists.iter() {
+                if allowed.contains(&name.to_string()) {
+                    authorized = true;
+                    break;
+                }
+            }
+            if !authorized {
+                return Some(ToolResult::error(format!(
+                    "SYSTEM ERROR: Tool '{}' is strictly forbidden for this agent.                     Authorized tools: {}.                     Do NOT attempt to use forbidden tools. Adjust your strategy.",
+                    name,
+                    tool_lists.iter().map(|v| v.join(", ")).collect::<Vec<_>>().join("; ")
+                )));
+            }
+        }
+
         let tool = self.find_tool(name)?;
 
         if let Err(reason) = tool.validate_input(&input) {
@@ -94,10 +115,12 @@ impl ToolExecutor {
         })
     }
 
-    /// Execute multiple independent tool requests in parallel.
+    /// Execute multiple independent tool requests in parallel,
+    /// optionally with tool scoping.
     pub async fn execute_parallel(
         &self,
         requests: Vec<ToolRequest>,
+        allowed_tools: Option<&[Vec<String>]>,
     ) -> Vec<(String, ToolResult)> {
         if requests.is_empty() {
             return Vec::new();
@@ -111,7 +134,12 @@ impl ToolExecutor {
         for _ in 0..self.max_concurrent {
             if let Some(req) = request_iter.next() {
                 if let Some(tool) = self.find_tool(&req.tool_name) {
-                    futures.push(Self::spawn_tool(tool, &self.root_path, self.timeout_secs, req));
+                    let allowed = allowed_tools.map(|lists| {
+                        let mut combined = Vec::new();
+                        for list in lists.iter() { combined.extend(list.iter().cloned()); }
+                        combined
+                    });
+                    futures.push(Self::spawn_tool(tool, &self.root_path, self.timeout_secs, req, allowed));
                 } else {
                     let tool_name = req.tool_name.clone();
                     results.push((
@@ -128,7 +156,12 @@ impl ToolExecutor {
 
             if let Some(req) = request_iter.next() {
                 if let Some(tool) = self.find_tool(&req.tool_name) {
-                    futures.push(Self::spawn_tool(tool, &self.root_path, self.timeout_secs, req));
+                    let allowed = allowed_tools.map(|lists| {
+                        let mut combined = Vec::new();
+                        for list in lists.iter() { combined.extend(list.iter().cloned()); }
+                        combined
+                    });
+                    futures.push(Self::spawn_tool(tool, &self.root_path, self.timeout_secs, req, allowed));
                 } else {
                     let tool_name = req.tool_name.clone();
                     results.push((
@@ -147,6 +180,7 @@ impl ToolExecutor {
         root: &Path,
         timeout_secs: u64,
         req: ToolRequest,
+        allowed: Option<Vec<String>>,
     ) -> JoinHandle<(String, ToolResult)> {
         let tool_arc = Arc::clone(tool);
         let root_buf = root.to_path_buf();

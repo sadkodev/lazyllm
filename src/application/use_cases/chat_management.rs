@@ -271,55 +271,26 @@ impl ChatService {
     fn build_conversation_messages(&self, chat: &Chat) -> Vec<crate::domain::llm::LlmMessage> {
         let mut messages = Vec::new();
         let mut system_content = String::new();
-
         let model_name = self.current_model.name().to_lowercase();
         let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
-
-        // 1. Constitution
-        if let Some(ref master) = self.master_prompt {
-            system_content.push_str(&format!("{}\n\n", master));
-        }
-
-        // 2. Tools
-        let tools = self.tool_executor.tools();
-        if !tools.is_empty() {
-            system_content.push_str("## AVAILABLE TOOLS:\n");
-            for tool in tools {
-                system_content.push_str(&format!("- {}: {}\n", tool.name(), tool.description()));
-            }
-
-            // 3. Execution Rules
-            system_content.push_str("\n## EXECUTION RULES:\n");
-            system_content.push_str("- To use a tool, use: ```tool_call {\"name\": \"...\", \"input\": {...}} ```\n");
-            system_content.push_str("- CRITICAL: Once you get a tool result, answer the user in natural language. PROHIBITED: Do not repeat the data in JSON or code blocks.\n");
-        }
-
-        // 4. Recency Bias: Ground Truth at the end
-        let env_state = crate::infrastructure::security::SystemInfo::get_full_environment();
-        system_content.push_str(&format!("\n## GROUND TRUTH (REALITY):\n{}\n", env_state));
-        system_content.push_str("Trust the data above over your internal training data.\n");
-
-        // Editor context from Neovim IPC
-        if let Some(ref editor_ctx) = self.editor_context {
-            system_content.push_str(&format!("\n## EDITOR CONTEXT (Neovim):\n{}\n", editor_ctx));
-        }
-
+        let max_history = if is_small { 8 } else { 20 };
+        self.build_constitution_block(&mut system_content);
+        self.build_ground_truth_block(&mut system_content);
+        self.build_tools_block(&mut system_content);
+        self.build_editor_context_block(&mut system_content);
+        self.build_agent_role_block(&mut system_content);
         messages.push(crate::domain::llm::LlmMessage {
             role: MessageRole::System,
             content: system_content,
             tool_call_id: None,
             tool_name: None,
         });
-
-        // 5. History
-        let max_history = if is_small { 8 } else { 20 };
         let history = chat.messages();
         let skip = if history.len() > max_history {
             history.len() - max_history
         } else {
             0
         };
-
         for msg in history.iter().skip(skip) {
             messages.push(crate::domain::llm::LlmMessage {
                 role: msg.role().clone(),
@@ -327,11 +298,51 @@ impl ChatService {
                 tool_call_id: msg.tool_call_id.clone(),
                 tool_name: msg.tool_name.clone(),
             });
-
         }
-
         messages
     }
+    fn build_constitution_block(&self, buf: &mut String) {
+        if let Some(ref master) = self.master_prompt {
+            buf.push_str(master);
+            buf.push_str("\n\n");
+        }
+    }
+    fn build_ground_truth_block(&self, buf: &mut String) {
+        let env_state = crate::infrastructure::security::SystemInfo::get_full_environment();
+        buf.push_str("## GROUND TRUTH (REALITY):\n");
+        buf.push_str(&env_state);
+        buf.push_str("\nTrust the data above over your internal training data.\n\n");
+    }
+    fn build_tools_block(&self, buf: &mut String) {
+        let tools = self.tool_executor.tools();
+        if tools.is_empty() {
+            return;
+        }
+        buf.push_str("## AVAILABLE TOOLS:\n");
+        for tool in tools {
+            buf.push_str(&format!("- {}: {}\n", tool.name(), tool.description()));
+        }
+        buf.push_str("\n## EXECUTION RULES:\n");
+        buf.push_str("- To use a tool, use: ```tool_call {\"name\": \"...\", \"input\": {...}} ```\n");
+        buf.push_str("- CRITICAL: Once you get a tool result, answer the user in natural language. PROHIBITED: Do not repeat the data in JSON or code blocks.\n\n");
+    }
+    fn build_editor_context_block(&self, buf: &mut String) {
+        if let Some(ref editor_ctx) = self.editor_context {
+            buf.push_str("## EDITOR CONTEXT (Neovim):\n");
+            buf.push_str(editor_ctx);
+            buf.push('\n');
+        }
+    }
+    fn build_agent_role_block(&self, buf: &mut String) {
+        if let Some(agent) = self.active_agent() {
+            buf.push_str("\n=== ROLE DEFINITION ===\n");
+            buf.push_str(&agent.render_prompt());
+            buf.push_str("\n========================\n");
+            buf.push_str("You MUST operate exclusively as the role above. ");
+            buf.push_str("Your behavior and tool usage are governed by this role.\n");
+        }
+    }
+
 
     /// Sends a user or system message and gets LLM response stream.
     pub async fn send_message_stream(
@@ -439,7 +450,7 @@ impl ChatService {
                 let input = call.get("input").or_else(|| call.get("parameters"));
 
                 if let (Some(name), Some(input)) = (name, input) {
-                    if let Some(result) = self.tool_executor.execute_single(name, input.clone()).await {
+                    if let Some(result) = self.tool_executor.execute_single(name, input.clone(), None).await {
 
                     results.push(format!("Tool Result ({}):\n{}", name, result.output));
                     } else {
@@ -646,7 +657,7 @@ Rules:
         for step in steps_to_run {
             let step_id = step.id.clone();
             if let Some(tool_name) = &step.tool {
-                if let Some(result) = self.tool_executor.execute_single(tool_name, serde_json::json!({"file": step.description.clone()})).await {
+                if let Some(result) = self.tool_executor.execute_single(tool_name, serde_json::json!({"file": step.description.clone()}), None).await {
                     let outcome = if result.is_error {
                         format!("✗ {}: {}", tool_name, result.output)
                     } else {
