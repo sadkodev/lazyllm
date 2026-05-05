@@ -127,6 +127,12 @@ impl From<rusqlite::Error> for SessionError {
     }
 }
 
+impl From<tokio::task::JoinError> for SessionError {
+    fn from(e: tokio::task::JoinError) -> Self {
+        SessionError(format!("Async task error: {}", e))
+    }
+}
+
 pub trait TokenCounter: Send + Sync {
     fn count(&self, text: &str) -> usize;
     fn count_messages(
@@ -146,14 +152,21 @@ pub trait TokenStrategy: Send + Sync {
     ) -> CompactionResult;
 }
 
+#[async_trait::async_trait]
 pub trait StorageBackend: Send + Sync {
-    fn save_session(&self, session: &Session, context: &SessionContext)
-    -> Result<(), SessionError>;
-    fn load_session(&self, id: &str) -> Result<Option<(Session, SessionContext)>, SessionError>;
-    fn delete_session(&self, id: &str) -> Result<(), SessionError>;
-    fn list_sessions(&self) -> Result<Vec<Session>, SessionError>;
-    fn update_session(&self, session: &Session) -> Result<(), SessionError>;
-    fn list_sessions_paginated(
+    async fn save_session(
+        &self,
+        session: &Session,
+        context: &SessionContext,
+    ) -> Result<(), SessionError>;
+    async fn load_session(
+        &self,
+        id: &str,
+    ) -> Result<Option<(Session, SessionContext)>, SessionError>;
+    async fn delete_session(&self, id: &str) -> Result<(), SessionError>;
+    async fn list_sessions(&self) -> Result<Vec<Session>, SessionError>;
+    async fn update_session(&self, session: &Session) -> Result<(), SessionError>;
+    async fn list_sessions_paginated(
         &self,
         offset: usize,
         limit: usize,

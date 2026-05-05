@@ -53,7 +53,7 @@ impl SessionManager {
         self
     }
 
-    pub fn create_session(
+    pub async fn create_session(
         &mut self,
         id: String,
         title: String,
@@ -62,17 +62,17 @@ impl SessionManager {
         let session = Session::new(id.clone(), title, model_name);
         let context = SessionContext::new(id.clone());
 
-        self.storage.save_session(&session, &context)?;
+        self.storage.save_session(&session, &context).await?;
         self.active_session = Some(session.clone());
         self.active_context = Some(context);
 
         Ok(session)
     }
 
-    pub fn load_session(&mut self, id: &str) -> Result<Session, SessionError> {
+    pub async fn load_session(&mut self, id: &str) -> Result<Session, SessionError> {
         let (session, context) = self
             .storage
-            .load_session(id)?
+            .load_session(id).await?
             .ok_or_else(|| SessionError::not_found(id.to_string()))?;
 
         self.active_session = Some(session.clone());
@@ -81,9 +81,9 @@ impl SessionManager {
         Ok(session)
     }
 
-    pub fn save_active_session(&self) -> Result<(), SessionError> {
+    pub async fn save_active_session(&self) -> Result<(), SessionError> {
         if let (Some(session), Some(context)) = (&self.active_session, &self.active_context) {
-            self.storage.save_session(session, context)?;
+            self.storage.save_session(session, context).await?;
         }
         Ok(())
     }
@@ -131,12 +131,19 @@ impl SessionManager {
             session.increment_compaction();
             session.touch();
 
-            self.storage.save_session(session, context)?;
-
             Ok(result)
         } else {
             Err(SessionError::invalid_operation("No active session".into()))
         }
+    }
+
+    /// Flush in-memory state to storage explicitly. Call on shutdown.
+    pub async fn flush(&mut self) -> Result<(), SessionError> {
+        if let (Some(session), Some(context)) = (&mut self.active_session, &mut self.active_context)
+        {
+            self.storage.save_session(session, context).await?;
+        }
+        Ok(())
     }
 
     pub fn set_system_prompt(&mut self, prompt: String) -> Result<(), SessionError> {
@@ -161,19 +168,19 @@ impl SessionManager {
         }
     }
 
-    pub fn delete_session(&self, id: &str) -> Result<(), SessionError> {
-        self.storage.delete_session(id)
+    pub async fn delete_session(&self, id: &str) -> Result<(), SessionError> {
+        self.storage.delete_session(id).await
     }
 
-    pub fn list_sessions(&self) -> Result<Vec<Session>, SessionError> {
-        self.storage.list_sessions()
+    pub async fn list_sessions(&self) -> Result<Vec<Session>, SessionError> {
+        self.storage.list_sessions().await
     }
 
     pub fn get_active_session(&self) -> Option<&Session> {
         self.active_session.as_ref()
     }
 
-    pub fn update_session_title(&mut self, title: String) -> Result<(), SessionError> {
+    pub async fn update_session_title(&mut self, title: String) -> Result<(), SessionError> {
         if let Some(ref mut session) = self.active_session {
             session.title = title;
             session.updated_at = chrono::Utc::now();
@@ -181,7 +188,7 @@ impl SessionManager {
                 .active_context
                 .as_ref()
                 .ok_or_else(|| SessionError::invalid_operation("No active context".to_string()))?;
-            self.storage.save_session(session, context)?;
+            self.storage.save_session(session, context).await?;
             Ok(())
         } else {
             Err(SessionError::invalid_operation(
@@ -190,12 +197,12 @@ impl SessionManager {
         }
     }
 
-    pub fn set_session_model(&mut self, model_name: String) {
+    pub async fn set_session_model(&mut self, model_name: String) {
         if let Some(ref mut session) = self.active_session {
             session.model_name = model_name.clone();
             session.touch();
             if let Some(ref context) = self.active_context {
-                let _ = self.storage.save_session(session, context);
+                let _ = self.storage.save_session(session, context).await;
             }
         }
     }
@@ -227,13 +234,5 @@ impl SessionManager {
 
     pub fn max_context_tokens(&self) -> usize {
         self.max_context_tokens
-    }
-}
-
-impl Drop for SessionManager {
-    fn drop(&mut self) {
-        if let (Some(session), Some(context)) = (&self.active_session, &self.active_context) {
-            let _ = self.storage.save_session(session, context);
-        }
     }
 }

@@ -245,14 +245,14 @@ impl Tui {
 
     async fn initialize_session(&mut self) {
         if let Some(ref mut manager) = self.session_manager {
-            match manager.list_sessions() {
+            match manager.list_sessions() .await {
                 Ok(sessions) if !sessions.is_empty() => {
                     // Load the most recently updated session
                     let mut sorted_sessions = sessions;
                     sorted_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                     let latest = &sorted_sessions[0];
                     
-                    let loaded_session_result = manager.load_session(&latest.id);
+                    let loaded_session_result = manager.load_session(&latest.id).await;
                     match loaded_session_result {
                         Ok(loaded_session) => {
                             self.status_bar.session_id = loaded_session.id.clone();
@@ -366,7 +366,8 @@ impl Tui {
                 }
             }
         }
-        self.shutdown()
+        self.shutdown().await?;
+        self.terminal_manager.shutdown()
     }
 
     fn render(&mut self) -> io::Result<()> {
@@ -632,7 +633,7 @@ impl Tui {
                     return Ok(false);
                 }
                 AppEvent::OpenSessions => {
-                    self.open_sessions_popup();
+                    self.open_sessions_popup().await;
                     return Ok(false);
                 }
                 AppEvent::NewSession => {
@@ -640,7 +641,7 @@ impl Tui {
                     return Ok(false);
                 }
                 AppEvent::DeleteSession => {
-                    self.delete_selected_session();
+                                self.delete_selected_session().await;
                     return Ok(false);
                 }
                 AppEvent::Quit => {
@@ -777,7 +778,7 @@ Debug Args: {}", tool_output, arg_str),
                                 return Ok(false);
                             }
                             event::KeyCode::Char('d') => {
-                                self.delete_selected_session();
+                                self.delete_selected_session().await;
                                 return Ok(false);
                             }
                             event::KeyCode::Esc => {
@@ -808,7 +809,7 @@ Debug Args: {}", tool_output, arg_str),
                                     return Ok(false);
                                 }
                                 event::KeyCode::Char('d') => {
-                                    self.delete_selected_session();
+                                self.delete_selected_session().await;
                                     return Ok(false);
                                 }
                                 event::KeyCode::Esc => {
@@ -1530,9 +1531,9 @@ Actividad reciente:
         })
     }
 
-    fn open_sessions_popup(&mut self) {
+    async fn open_sessions_popup(&mut self) {
         if let Some(ref mut manager) = self.session_manager {
-            match manager.list_sessions() {
+            match manager.list_sessions() .await {
                 Ok(sessions) => {
                     self.session_picker.set_sessions(sessions);
                     self.current_view = View::WithPopup("sessions".to_string());
@@ -1558,7 +1559,7 @@ Actividad reciente:
             let mut model_change: Option<(ModelProvider, String)> = None;
             let mut loaded_session_opt: Option<crate::domain::session::Session> = None;
             if let Some(ref mut manager) = self.session_manager {
-                match manager.load_session(&session.id) {
+                match manager.load_session(&session.id).await {
                     Ok(loaded_session) => {
                         let model_name = loaded_session.model_name.clone();
                         let provider = model_name.parse::<ModelProvider>()
@@ -1626,7 +1627,7 @@ Actividad reciente:
             let title = format!("Session {}", chrono::Local::now().format("%m-%d %H:%M"));
             let model = self.header.data.model.clone();
 
-            match manager.create_session(session_id.clone(), title.clone(), model) {
+            match manager.create_session(session_id.clone(), title.clone(), model).await {
                 Ok(session) => {
                     self.status_bar.session_id = session.id.clone();
                     self.chat_area.clear();
@@ -1661,16 +1662,16 @@ Actividad reciente:
         }
     }
 
-    fn delete_selected_session(&mut self) {
+    async fn delete_selected_session(&mut self) {
         if let Some(session) = self.session_picker.get_selected() {
             if let Some(ref manager) = self.session_manager {
-                match manager.delete_session(&session.id) {
+                match manager.delete_session(&session.id).await {
                     Ok(()) => {
                         self.chat_area.push_message(
                             ChatMessageType::System,
                             format!("Deleted session: {}", session.title),
                         );
-                        if let Ok(sessions) = manager.list_sessions() {
+                        if let Ok(sessions) = manager.list_sessions() .await {
                             self.session_picker.set_sessions(sessions);
                         }
                     }
@@ -1685,9 +1686,9 @@ Actividad reciente:
         }
     }
 
-    fn save_checkpoint(&self) {
+    async fn save_checkpoint(&self) {
         if let Some(ref manager) = self.session_manager {
-            if let Err(e) = manager.save_active_session() {
+            if let Err(e) = manager.save_active_session().await {
                 log::error!("Failed to save session: {}", e);
             }
         }
@@ -1737,7 +1738,7 @@ Actividad reciente:
                 );
 
                 if let Some(ref mut manager) = self.session_manager {
-                    manager.set_session_model(model_name);
+                    manager.set_session_model(model_name).await;
                     manager.set_max_tokens(context_limit);
                     self.status_bar.max_context_tokens = context_limit as u32;
                 }            }
@@ -1810,8 +1811,8 @@ COMMANDS (Type / in Insert Mode or use Command Mode with :)
   $dbg        - Debug and inspect last tool output
 "
     }
-    fn shutdown(self) -> io::Result<()> {
-        self.save_checkpoint();
-        self.terminal_manager.shutdown()
+    async fn shutdown(&self) -> io::Result<()> {
+        self.save_checkpoint().await;
+        Ok(())
     }
 }
