@@ -9,6 +9,7 @@ use tokio::fs;
 
 use crate::{
     application::ports::llm_provider::LlmProvider,
+    application::tool_executor::{ToolExecutor, ToolRequest},
     domain::{chat::Chat, message::MessageRole, model::Model, tool::Tool, plan::Plan},
     infrastructure::security::Sandbox,
 };
@@ -46,7 +47,7 @@ pub struct ChatService {
     root_path: PathBuf,
     master_prompt: Option<String>,
     editor_context: Option<String>,
-    tools: Vec<Arc<dyn Tool>>,
+    tool_executor: ToolExecutor,
     current_plan: Option<Plan>,
 }
 
@@ -65,10 +66,10 @@ impl ChatService {
             secondary_model: None,
             active_chat_id: None,
             chats: HashMap::new(),
-            root_path,
+            root_path: root_path.clone(),
             master_prompt: None,
             editor_context: None,
-            tools: Vec::new(),
+            tool_executor: ToolExecutor::new(root_path),
             current_plan: None,
         }
     }
@@ -77,11 +78,11 @@ impl ChatService {
         self.secondary_model = Some(model);
     }
 
-    pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { &self.tools }
+    pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { self.tool_executor.tools() }
 
 
     pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
-        self.tools.push(tool);
+        self.tool_executor.register_tool(tool);
     }
 
     pub fn set_master_prompt(&mut self, prompt: String) {
@@ -241,9 +242,10 @@ impl ChatService {
         }
 
         // 2. Tools
-        if !self.tools.is_empty() {
+        let tools = self.tool_executor.tools();
+        if !tools.is_empty() {
             system_content.push_str("## AVAILABLE TOOLS:\n");
-            for tool in &self.tools {
+            for tool in tools {
                 system_content.push_str(&format!("- {}: {}\n", tool.name(), tool.description()));
             }
 
@@ -398,9 +400,9 @@ impl ChatService {
                 let input = call.get("input").or_else(|| call.get("parameters"));
 
                 if let (Some(name), Some(input)) = (name, input) {
-                    if let Some(tool) = self.tools.iter().find(|t| t.name() == name) {
-                        let result = tool.execute(input.clone(), &self.root_path).await;
-                        results.push(format!("Tool Result ({}):\n{}", name, result.output));
+                    if let Some(result) = self.tool_executor.execute_single(name, input.clone()).await {
+
+                    results.push(format!("Tool Result ({}):\n{}", name, result.output));
                     } else {
                         results.push(format!("Error: Tool '{}' not found", name));
                     }
@@ -524,7 +526,7 @@ impl ChatService {
     /// --- Planning System (Level 2.5) ---
 
     pub async fn plan(&self, goal: &str) -> Result<Plan, ChatServiceError> {
-        let tool_names: Vec<String> = self.tools.iter().map(|t| t.name().to_string()).collect();
+        let tool_names: Vec<String> = self.tool_executor.tool_names();
         let tools_desc = tool_names.join("\n- ");
         let planning_prompt = format!(
             r#"You are an AI orchestrator. The user wants to achieve this goal:
@@ -604,11 +606,7 @@ Rules:
         for step in steps_to_run {
             let step_id = step.id.clone();
             if let Some(tool_name) = &step.tool {
-                if let Some(tool) = self.tools.iter().find(|t| t.name() == tool_name) {
-                    let input = serde_json::json!({
-                        "file": step.description.clone(),
-                    });
-                    let result = tool.execute(input, &self.root_path).await;
+                if let Some(result) = self.tool_executor.execute_single(tool_name, serde_json::json!({"file": step.description.clone()})).await {
                     let outcome = if result.is_error {
                         format!("✗ {}: {}", tool_name, result.output)
                     } else {
