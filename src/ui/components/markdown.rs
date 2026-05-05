@@ -329,6 +329,7 @@ impl MarkdownRenderer {
         let code_bg = Color::Rgb(2, 4, 8);
         let is_terminal = label.contains("tool_result") || label.contains("stdout") || label.contains("terminal") || label.contains("shell");
         let is_tool_call = label.contains("tool_call");
+        let is_diff = label.starts_with("diff") || label.starts_with("patch");
         
         let border_color = if is_terminal {
             Color::Cyan
@@ -368,15 +369,34 @@ impl MarkdownRenderer {
         for line in code_lines {
             let mut spans = vec![Span::styled("│ ", border_style)];
 
-            if is_terminal {
+            if is_diff {
+                // Delta-style diff rendering
+                let trimmed = line.trim_start();
+                let fg = if trimmed.starts_with("+") && !trimmed.starts_with("+++") {
+                    Color::Rgb(80, 250, 123)
+                } else if trimmed.starts_with("-") && !trimmed.starts_with("---") {
+                    Color::Rgb(255, 85, 85)
+                } else if trimmed.starts_with("@@") {
+                    Color::Rgb(139, 233, 253)
+                } else if trimmed.starts_with("diff ") || trimmed.starts_with("--- ") || trimmed.starts_with("+++ ") || trimmed.starts_with("index ") {
+                    Color::Rgb(189, 147, 249)
+                } else {
+                    Color::Rgb(248, 248, 242)
+                };
+                let text = format!("  {}", line);
+                let row_w = text.chars().count();
+                spans.push(Span::styled(text, Style::default().fg(fg).bg(code_bg)));
+                if row_w < content_width {
+                    spans.push(Span::styled(" ".repeat(content_width - row_w), bg_style));
+                }
+            } else if is_terminal {
                 // Raw green terminal text for results
-                let truncated = if line.width() > content_width {
-                    let mut w = 0;
+                let truncated = if line.chars().count() > content_width {
+                    let mut count = 0;
                     let mut end = 0;
                     for (i, c) in line.char_indices() {
-                        let cw = c.width().unwrap_or(0);
-                        if w + cw > content_width { break; }
-                        w += cw;
+                        if count >= content_width { break; }
+                        count += 1;
                         end = i + c.len_utf8();
                     }
                     format!("{}…", &line[..end])
@@ -385,19 +405,18 @@ impl MarkdownRenderer {
                 };
                 
                 spans.push(Span::styled(truncated.clone(), Style::default().fg(Color::LightGreen).bg(code_bg)));
-                let row_w = truncated.width();
+                let row_w = truncated.chars().count();
                 if row_w < content_width {
                     spans.push(Span::styled(" ".repeat(content_width - row_w), bg_style));
                 }
             } else {
-                let mut current_w = 0;
+                let mut char_count = 0;
                 let mut end_idx = 0;
                 for (idx, c) in line.char_indices() {
-                    let cw = c.width().unwrap_or(0);
-                    if current_w + cw > content_width {
+                    if char_count >= content_width {
                         break;
                     }
-                    current_w += cw;
+                    char_count += 1;
                     end_idx = idx + c.len_utf8();
                 }
                 let truncated_line = &line[..end_idx];

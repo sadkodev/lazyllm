@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::pin::Pin;
 
 use crate::application::ports::llm_provider::{LlmProvider, StatusLLM, ModelInfo};
@@ -12,6 +13,8 @@ pub struct OllamaProvider {
     model: String,
     timeout_secs: u64,
     client: reqwest::Client,
+    /// Cached context limit from the REAL Ollama API (model_info.arch.context_length)
+    cached_context_limit: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -43,6 +46,12 @@ struct OllamaOptions {
 #[derive(Debug, Deserialize)]
 struct OllamaChatStreamResponse {
     message: OllamaMessage,
+    #[serde(default)]
+    done: bool,
+    #[serde(default)]
+    prompt_eval_count: Option<u64>,
+    #[serde(default)]
+    eval_count: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +70,8 @@ struct OllamaShowResponse {
     parameters: Option<String>,
     template: Option<String>,
     system: Option<String>,
+    /// REAL source of truth: model architecture metadata (context_length, embedding_length, etc.)
+    model_info: Option<HashMap<String, Value>>,
 }
 
 impl OllamaProvider {
@@ -70,17 +81,36 @@ impl OllamaProvider {
             model,
             timeout_secs: 60,
             client: reqwest::Client::new(),
+            cached_context_limit: None,
         }
     }
 
+    /// Returns the REAL maximum context length from Ollama.
+    /// Priority: 1) model_info.*.context_length  2) parameters num_ctx  3) heuristic
     async fn fetch_model_context_length(&self, model_name: &str) -> usize {
         let url = format!("{}/api/show", self.base_url);
         let req = json!({ "name": model_name });
-        
+
         if let Ok(resp) = self.client.post(&url).json(&req).send().await {
             if let Ok(show_info) = resp.json::<OllamaShowResponse>().await {
-                // Parse parameters string looking for num_ctx
-                if let Some(params) = show_info.parameters {
+                // --- Priority 1: model_info.<arch>.context_length (REAL architectural max) ---
+                if let Some(info) = &show_info.model_info {
+                    // Look for any key ending with ".context_length"
+                    for (key, val) in info.iter() {
+                        if key.ends_with(".context_length") {
+                            if let Some(ctx) = val.as_u64() {
+                                log::info!(
+                                    "Ollama model_info {} context_length = {} for {}",
+                                    key, ctx, model_name
+                                );
+                                return ctx as usize;
+                            }
+                        }
+                    }
+                }
+
+                // --- Priority 2: parameters string num_ctx (user-configured limit) ---
+                if let Some(params) = &show_info.parameters {
                     for line in params.lines() {
                         if line.contains("num_ctx") {
                             if let Some(val) = line.split_whitespace().last() {
@@ -91,9 +121,9 @@ impl OllamaProvider {
                         }
                     }
                 }
-                
-                // Fallback parsing from modelfile if parameters didn't have it
-                if let Some(mf) = show_info.modelfile {
+
+                // --- Priority 3: modelfile parameter num_ctx ---
+                if let Some(mf) = &show_info.modelfile {
                     for line in mf.lines() {
                         if line.to_lowercase().contains("parameter num_ctx") {
                             if let Some(val) = line.split_whitespace().last() {
@@ -106,11 +136,28 @@ impl OllamaProvider {
                 }
             }
         }
-        
-        // Final smart heuristic fallback if API doesn't provide it
-        if model_name.contains("llama3") || model_name.contains("qwen") { 8192 }
-        else if model_name.contains("phi3") || model_name.contains("mistral") { 32768 }
-        else { 4096 }
+
+        // --- Priority 4: Heuristic fallback (known model families) ---
+        let fallback = if model_name.contains("gemma3") || model_name.contains("gemma-3") {
+            131072
+        } else if model_name.contains("phi3") || model_name.contains("phi4") {
+            131072
+        } else if model_name.contains("llama3") || model_name.contains("llama-3") {
+            131072
+        } else if model_name.contains("mistral") || model_name.contains(" Mixtral") {
+            131072
+        } else if model_name.contains("qwen") {
+            131072
+        } else if model_name.contains("deepseek") {
+            131072
+        } else {
+            8192
+        };
+        log::warn!(
+            "Ollama fallback context limit {} for model '{}'",
+            fallback, model_name
+        );
+        fallback
     }
 }
 
@@ -121,7 +168,7 @@ impl LlmProvider for OllamaProvider {
         request: &LlmRequest,
     ) -> Result<Pin<Box<dyn futures::Stream<Item = Result<String, LlmError>> + Send>>, LlmError> {
         let url = format!("{}/api/chat", self.base_url);
-        
+
         let ollama_messages: Vec<OllamaMessage> = request.messages.iter().map(|msg| {
             let role = match msg.role {
                 crate::domain::message::MessageRole::User => "user".to_string(),
@@ -173,12 +220,24 @@ impl LlmProvider for OllamaProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     let mut result = String::new();
-                    
+                    let mut input_tokens = 0u64;
+                    let mut output_tokens = 0u64;
+                    let mut is_final = false;
+
                     for line in text.lines() {
                         if line.is_empty() { continue; }
                         if let Ok(response) = serde_json::from_str::<OllamaChatStreamResponse>(line) {
                             result.push_str(&response.message.content);
+                            if response.done {
+                                is_final = true;
+                                if let Some(c) = response.prompt_eval_count { input_tokens = c; }
+                                if let Some(c) = response.eval_count { output_tokens = c; }
+                            }
                         }
+                    }
+                    // Embed metrics in the final chunk so TUI can extract them
+                    if is_final && (input_tokens > 0 || output_tokens > 0) {
+                        result.push_str(&format!("__OLLAMA_METRICS__:{},{}\n", input_tokens, output_tokens));
                     }
                     Ok(result)
                 }
@@ -197,7 +256,7 @@ impl LlmProvider for OllamaProvider {
         let url = format!("{}/api/tags", self.base_url);
         let resp = self.client.get(&url).send().await
             .map_err(|e| LlmError::Transport(e.to_string()))?;
-        
+
         if resp.status().is_success() {
             let tags: OllamaTagsResponse = resp.json().await
                 .map_err(|e| LlmError::Parse(e.to_string()))?;
@@ -207,41 +266,48 @@ impl LlmProvider for OllamaProvider {
         }
     }
 
+    /// Fetch detailed model info concurrently (parallel /api/show calls).
     async fn list_models_detailed(&self) -> Result<Vec<ModelInfo>, LlmError> {
         let url = format!("{}/api/tags", self.base_url);
         let resp = self.client.get(&url).send().await
             .map_err(|e| LlmError::Transport(e.to_string()))?;
-        
-        if resp.status().is_success() {
-            let tags: OllamaTagsResponse = resp.json().await
-                .map_err(|e| LlmError::Parse(e.to_string()))?;
-            
-            let mut infos = Vec::new();
-            for m in tags.models {
-                // REAL FETCH: Get info for each model concurrently (ideally)
-                // For now, we fetch sequentially but from the REAL Ollama API
-                let ctx_len = self.fetch_model_context_length(&m.name).await;
 
-                infos.push(ModelInfo {
+        if !resp.status().is_success() {
+            return Ok(vec![ModelInfo {
+                name: self.model.clone(),
+                context_length: Some(8192),
+            }]);
+        }
+
+        let tags: OllamaTagsResponse = resp.json().await
+            .map_err(|e| LlmError::Parse(e.to_string()))?;
+
+        // Fetch all model details CONCURRENTLY
+        let fetches: Vec<_> = tags.models.into_iter().map(|m| {
+            let provider = self; // borrow
+            async move {
+                let ctx_len = provider.fetch_model_context_length(&m.name).await;
+                ModelInfo {
                     name: m.name,
                     context_length: Some(ctx_len),
-                });
+                }
             }
-            Ok(infos)
-        } else {
-            Ok(vec![ModelInfo {
-                name: self.model.clone(),
-                context_length: Some(4096),
-            }])
-        }
+        }).collect();
+
+        let infos = futures::future::join_all(fetches).await;
+        Ok(infos)
     }
 
     fn get_context_limit(&self) -> usize {
-        // Since get_context_limit is sync, we use a heuristic or we should have 
-        // cached it during initialization. For now, keep heuristic for the bar,
-        // but the PICKER will show the truth.
-        if self.model.contains("llama3") || self.model.contains("qwen") { 8192 }
-        else if self.model.contains("phi3") { 128000 }
-        else { 4096 }
+        // Return the REAL cached limit if available; heuristic otherwise.
+        self.cached_context_limit.unwrap_or_else(|| {
+            if self.model.contains("gemma3") || self.model.contains("gemma-3") { 131072 }
+            else if self.model.contains("phi3") || self.model.contains("phi4") { 131072 }
+            else if self.model.contains("llama3") || self.model.contains("llama-3") { 131072 }
+            else if self.model.contains("mistral") || self.model.contains(" Mixtral") { 131072 }
+            else if self.model.contains("qwen") { 131072 }
+            else if self.model.contains("deepseek") { 131072 }
+            else { 8192 }
+        })
     }
 }

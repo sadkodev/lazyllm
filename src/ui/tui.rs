@@ -1122,6 +1122,55 @@ Debug Args: {}", tool_output, arg_str),
                         self.clear_active_session().await;
                         return Ok(false);
                     }
+
+                    // /plan command: structured planning + execution
+                    if let Some(goal) = text.strip_prefix("/plan ") {
+                        let goal = goal.to_string();
+                        if goal.trim().is_empty() {
+                            self.chat_area.push_message(ChatMessageType::System, "Usage: /plan <goal> — Generate a structured execution plan.".to_string());
+                            return Ok(false);
+                        }
+                        let chat_service_clone = Arc::clone(&self.chat_service);
+                        let event_sender_clone = self.event_sender.clone();
+                        tokio::spawn(async move {
+                            let mut guard = chat_service_clone.lock().await;
+                            match guard.plan(&goal).await {
+                                Ok(plan) => {
+                                    let markdown = plan.to_markdown();
+                                    let _ = event_sender_clone.send(AppEvent::SendMessage(
+                                        format!("[PLAN] {}", markdown)
+                                    )).await;
+                                    guard.set_plan(plan.clone());
+                                    match guard.execute_plan().await {
+                                        Ok(results) => {
+                                            let mut combined = String::new();
+                                            for (step_id, result) in results {
+                                                combined.push_str(&format!("**{}**: {}
+
+", step_id, result));
+                                            }
+                                            let _ = event_sender_clone.send(AppEvent::SendMessage(
+                                                format!("[TOOL_OUTPUT] Plan execution results:
+
+{}", combined)
+                                            )).await;
+                                        }
+                                        Err(e) => {
+                                            let _ = event_sender_clone.send(AppEvent::SendMessage(
+                                                format!("[TOOL_ERROR] Plan execution failed: {}", e)
+                                            )).await;
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = event_sender_clone.send(AppEvent::SendMessage(
+                                        format!("[TOOL_ERROR] Planning failed: {}", e)
+                                    )).await;
+                                }
+                            }
+                        });
+                        return Ok(false);
+                    }
                     
                     if let Some(model_name) = text.strip_prefix("/model ") {
                         let provider = self.global_config.default_provider.parse::<ModelProvider>().unwrap_or(ModelProvider::Ollama);
@@ -1133,7 +1182,10 @@ Debug Args: {}", tool_output, arg_str),
                         return Ok(false);
                     }
 
-                    let (role, display_type, clean_text, should_trigger_llm, visual_indicator) = if let Some(stripped) = text.strip_prefix("[TOOL_OUTPUT] ") {
+                    let (role, display_type, clean_text, should_trigger_llm, visual_indicator) = if let Some(stripped) = text.strip_prefix("[PLAN] ") {
+                        self.last_tool_output = stripped.to_string();
+                        (crate::domain::message::MessageRole::System, ChatMessageType::System, stripped.to_string(), false, Some("📋 Plan".to_string()))
+                    } else if let Some(stripped) = text.strip_prefix("[TOOL_OUTPUT] ") {
                         self.last_tool_output = stripped.to_string();
                         
                         // --- LOOP TRIGGER ---
@@ -1166,6 +1218,8 @@ Debug Args: {}", tool_output, arg_str),
                     if !should_trigger_llm {
                         if let Some(ref mut manager) = self.session_manager {
                             let _ = manager.add_message(role, clean_text.clone());
+                            self.status_bar.context_tokens = manager.active_token_count() as u32;
+                            self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
                         }
                         if let Some(indicator) = visual_indicator {
                             self.chat_area.push_message(display_type, indicator);
@@ -1186,6 +1240,8 @@ Debug Args: {}", tool_output, arg_str),
                             clean_text.clone()
                         };
                         let _ = manager.add_message(role.clone(), raw_content);
+                        self.status_bar.context_tokens = manager.active_token_count() as u32;
+                        self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
                     }
 
                     // For visual display: Filter out pure tool calls/JSON
@@ -1322,7 +1378,12 @@ Actividad reciente:
                             ],
                         );
                     } else {
-                        self.chat_area.append_to_ai_buffer(&chunk);
+                        let (chunk_input, chunk_output) = self.chat_area.append_to_ai_buffer(&chunk);
+                        // Accumulate partial metrics from streaming chunks
+                        if chunk_input > 0 || chunk_output > 0 {
+                            self.status_bar.input_tokens += chunk_input as u32;
+                            self.status_bar.output_tokens += chunk_output as u32;
+                        }
                     }
                 }
                 AppEvent::LlmResponseEnd {
@@ -1334,13 +1395,19 @@ Actividad reciente:
                     // Add AI message to session manager for persistence
                     if let Some(ref mut manager) = self.session_manager {
                         let _ = manager.add_message(crate::domain::message::MessageRole::Assistant, ai_content.clone());
+                        self.status_bar.context_tokens = manager.active_token_count() as u32;
+                        self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
                     }
 
                     self.chat_area
                         .push_message(ChatMessageType::AI, ai_content.clone());
                     self.chat_area.clear_ai_buffer();
-                    self.status_bar.input_tokens += input_tokens;
-                    self.status_bar.output_tokens += output_tokens;
+                    // Use Ollama metrics if available, fall back to event-provided counts
+                    let (chat_input, chat_output) = self.chat_area.last_token_counts();
+                    let effective_input = if chat_input > 0 { chat_input as u32 } else { input_tokens };
+                    let effective_output = if chat_output > 0 { chat_output as u32 } else { output_tokens };
+                    self.status_bar.input_tokens += effective_input;
+                    self.status_bar.output_tokens += effective_output;
                     
                     // Update cumulative context tokens
                     if let Some(ref manager) = self.session_manager {
@@ -1628,25 +1695,23 @@ Actividad reciente:
 
     async fn clear_active_session(&mut self) {
         if let Some(ref mut manager) = self.session_manager {
-            if let Err(e) = manager.clear_active_session() {
-                self.chat_area.push_message(
-                    ChatMessageType::System,
-                    format!("Failed to clear session: {}", e),
-                );
-            } else {
-                // Clear ChatService history too
-                let mut guard = self.chat_service.lock().await;
-                let _ = guard.clear_chat().await;
+            // In-memory clear only (fast, no DB blocking)
+            let _ = manager.clear_active_session();
+            
+            // Clear ChatService history too
+            let mut guard = self.chat_service.lock().await;
+            let _ = guard.clear_chat().await;
 
-                // Reset TUI counters
-                self.status_bar.context_tokens = 0;
-                self.status_bar.input_tokens = 0;
-                self.status_bar.output_tokens = 0;
+            // Reset TUI counters
+            self.status_bar.context_tokens = 0;
+            self.status_bar.input_tokens = 0;
+            self.status_bar.output_tokens = 0;
 
-                self.chat_area.clear();
-                self.chat_area
-                    .push_message(ChatMessageType::System, "Session cleared and context reset".to_string());
-            }
+            self.chat_area.clear();
+            self.chat_area.push_message(
+                ChatMessageType::System,
+                "Session cleared and context reset".to_string()
+            );
         }
     }
 

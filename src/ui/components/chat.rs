@@ -22,6 +22,8 @@ pub enum ChatMessageType {
 pub struct ChatArea {
     messages: Vec<(ChatMessageType, String)>,
     ai_buffer: String,
+    last_input_tokens: u64,
+    last_output_tokens: u64,
     renderer: MarkdownRenderer,
     pub list_state: ListState,
     auto_scroll: bool,
@@ -53,6 +55,8 @@ impl ChatArea {
         Self {
             messages: Vec::new(),
             ai_buffer: String::new(),
+            last_input_tokens: 0,
+            last_output_tokens: 0,
             renderer: MarkdownRenderer::new(),
             list_state: state,
             auto_scroll: true,
@@ -473,8 +477,35 @@ impl ChatArea {
         self.scroll_offset = 0;
     }
 
-    pub fn append_to_ai_buffer(&mut self, text: &str) {
-        self.ai_buffer.push_str(text);
+    /// Append to AI buffer, stripping any embedded Ollama metrics.
+    /// Returns the parsed (input_tokens, output_tokens) if found.
+    pub fn append_to_ai_buffer(&mut self, text: &str) -> (u64, u64) {
+        let mut input_tokens = 0u64;
+        let mut output_tokens = 0u64;
+        let mut cleaned = String::with_capacity(text.len());
+        let mut first = true;
+        
+        for line in text.lines() {
+            if let Some(metrics) = line.strip_prefix("__OLLAMA_METRICS__:") {
+                let parts: Vec<&str> = metrics.split(',').collect();
+                if parts.len() == 2 {
+                    if let Ok(i) = parts[0].parse::<u64>() { input_tokens = i; }
+                    if let Ok(o) = parts[1].parse::<u64>() { output_tokens = o; }
+                }
+            } else {
+                if !first { cleaned.push('\n'); }
+                cleaned.push_str(line);
+                first = false;
+            }
+        }
+        self.ai_buffer.push_str(&cleaned);
+        self.last_input_tokens = input_tokens;
+        self.last_output_tokens = output_tokens;
+        (input_tokens, output_tokens)
+    }
+
+    pub fn last_token_counts(&self) -> (u64, u64) {
+        (self.last_input_tokens, self.last_output_tokens)
     }
 
     pub fn clear_ai_buffer(&mut self) {
