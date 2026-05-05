@@ -140,6 +140,9 @@ pub trait TokenCounter: Send + Sync {
         messages: &[crate::domain::Message],
         system_prompt: Option<&str>,
     ) -> usize;
+    /// Update the counter for a specific model (heuristic tuning).
+    /// Default no-op for counters that don't need model awareness.
+    fn set_model(&self, _model_name: &str) {}
 }
 
 pub trait TokenStrategy: Send + Sync {

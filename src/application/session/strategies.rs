@@ -1,7 +1,96 @@
 use std::collections::HashMap;
+use std::sync::RwLock;
 
 use crate::domain::message::MessageRole;
 use crate::domain::session::{CompactionResult, SessionContext, TokenCounter, TokenStrategy};
+
+
+
+/// Model-aware token counter with per-model heuristic factors.
+/// Replaces the hardcoded 4.0 chars/token heuristic.
+pub struct AdaptiveTokenCounter {
+    chars_per_token: RwLock<f32>,
+}
+
+impl AdaptiveTokenCounter {
+    pub fn new() -> Self {
+        Self {
+            chars_per_token: RwLock::new(4.0),
+        }
+    }
+
+    /// Update the heuristic factor based on model name substring matching.
+    /// Falls back to 4.0 for unknown models.
+    pub fn set_model(&self, model_name: &str) {
+        let lower = model_name.to_lowercase();
+        let factor = if lower.contains("gemma3") || lower.contains("gemma-3") {
+            3.2
+        } else if lower.contains("qwen") {
+            3.0
+        } else if lower.contains("codellama") || lower.contains("code-llama") {
+            2.8
+        } else if lower.contains("llama3") || lower.contains("llama-3") {
+            3.5
+        } else if lower.contains("phi") || lower.contains("phi4") {
+            3.3
+        } else if lower.contains("mistral") {
+            3.4
+        } else if lower.contains("deepseek") {
+            2.9
+        } else if lower.contains("gemini") {
+            3.5
+        } else if lower.contains("gpt-4") || lower.contains("gpt4") {
+            3.2
+        } else {
+            4.0
+        };
+
+        if let Ok(mut guard) = self.chars_per_token.write() {
+            *guard = factor;
+        }
+    }
+
+    pub fn current_factor(&self) -> f32 {
+        match self.chars_per_token.read() {
+            Ok(guard) => *guard,
+            Err(_) => 4.0,
+        }
+    }
+}
+
+impl Default for AdaptiveTokenCounter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TokenCounter for AdaptiveTokenCounter {
+    fn count(&self, text: &str) -> usize {
+        let factor = self.current_factor();
+        let chars = text.chars().count();
+        (chars as f32 / factor).ceil() as usize
+    }
+
+    fn set_model(&self, model_name: &str) {
+        AdaptiveTokenCounter::set_model(self, model_name);
+    }
+
+    fn count_messages(
+        &self,
+        messages: &[crate::domain::Message],
+        system_prompt: Option<&str>,
+    ) -> usize {
+        let mut total = 0;
+        if let Some(prompt) = system_prompt {
+            total += self.count(prompt);
+        }
+        for msg in messages {
+            total += self.count(msg.content());
+            total += 4;
+        }
+        total
+    }
+}
 
 pub struct SimpleTokenCounter {
     chars_per_token: f32,

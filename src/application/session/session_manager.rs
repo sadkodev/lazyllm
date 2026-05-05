@@ -232,6 +232,10 @@ impl SessionManager {
         self.active_token_count() > threshold
     }
 
+    pub fn set_token_counter_model(&self, model_name: &str) {
+        self.token_counter.set_model(model_name);
+    }
+
     pub fn max_context_tokens(&self) -> usize {
         self.max_context_tokens
     }

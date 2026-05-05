@@ -1738,8 +1738,9 @@ Actividad reciente:
                 );
 
                 if let Some(ref mut manager) = self.session_manager {
-                    manager.set_session_model(model_name).await;
+                    manager.set_session_model(model_name.clone()).await;
                     manager.set_max_tokens(context_limit);
+                    manager.set_token_counter_model(&model_name);
                     self.status_bar.max_context_tokens = context_limit as u32;
                 }            }
         }
