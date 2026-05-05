@@ -1,5 +1,7 @@
-use crate::domain::model::ModelProvider;
 use crate::application::ports::llm_provider::ModelInfo;
+use crate::domain::config::IconConfig;
+use crate::domain::model::ModelProvider;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -69,7 +71,7 @@ impl ModelPicker {
                 } else {
                     Style::default().fg(Color::Gray)
                 };
-                ListItem::new(format!(" > {}", p)).style(style)
+                ListItem::new(format!(" - {}", p)).style(style)
             })
             .collect();
 

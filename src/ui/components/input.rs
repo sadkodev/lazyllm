@@ -892,7 +892,7 @@ impl InputArea {
                     if self.mode == Mode::Command || text.starts_with('/') || text.starts_with('$') {
                         self.buffer.clear();
                         self.suggestions.clear();
-                        return Some(AppEvent::SendMessage(format!("[TOOL_ERROR] Unknown command: {}{}", cmd_trigger, cmd_full)));
+                        return Some(AppEvent::SendMessage(format!("{}{}", cmd_trigger, cmd_full)));
                     }
                 } else {
                     self.suggestions.clear();
