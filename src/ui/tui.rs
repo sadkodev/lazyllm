@@ -158,6 +158,7 @@ impl Tui {
                     status: CallStatus::Idle,
                     spinner_frame: 0,
                     nvim_connected: false,
+                    active_agent: None,
                 },
                 theme: theme.clone(),
                 icons: config.ui.icons.clone(),
@@ -1173,6 +1174,79 @@ Debug Args: {}", tool_output, arg_str),
                         return Ok(false);
                     }
                     
+                    // /agent commands
+                    if text == "/agent list" {
+                        let chat_service_clone = Arc::clone(&self.chat_service);
+                        let event_sender_clone = self.event_sender.clone();
+                        tokio::spawn(async move {
+                            let guard = chat_service_clone.lock().await;
+                            let agents = guard.list_agents();
+                            let mut msg = String::from("[AGENT_LIST]
+");
+                            for a in &agents {
+                                let tool_str = a.tools.join(", ");
+                                msg.push_str(&format!("- **{}** ({}) — tools: [{}]
+", a.id, a.description, tool_str));
+                            }
+                            if agents.is_empty() {
+                                msg.push_str("No agents configured. Create .md files in ~/.config/lazyllm/agent/agents/");
+                            }
+                            let _ = event_sender_clone.send(AppEvent::SendMessage(msg)).await;
+                        });
+                        return Ok(false);
+                    }
+                    if let Some(agent_name) = text.strip_prefix("/agent ") {
+                        let agent_name = agent_name.trim().to_string();
+                        if agent_name == "reset" || agent_name == "default" {
+                            {
+                                let mut guard = self.chat_service.lock().await;
+                                guard.clear_active_agent();
+                            }
+                            let _ = self.event_sender.send(AppEvent::AgentChanged(None)).await;
+                            self.chat_area.push_message(ChatMessageType::System, "[AGENT] Reset to default orchestrator".to_string());
+                            return Ok(false);
+                        }
+                        if agent_name == "info" {
+                            let guard = self.chat_service.lock().await;
+                            let msg = if let Some(agent) = guard.active_agent() {
+                                let tools_str = agent.tools.join(", ");
+                                format!("[AGENT_INFO] Active: **{}** ({})
+Tools: [{}]
+Timeout multiplier: {}x
+Auto-approve: {}",
+                                    agent.name, agent.description, tools_str,
+                                    agent.timeout_multiplier, agent.auto_approve)
+                            } else {
+                                "[AGENT_INFO] No active agent (default orchestrator)".to_string()
+                            };
+                            let _ = self.event_sender.send(AppEvent::SendMessage(msg)).await;
+                            return Ok(false);
+                        }
+                        // /agent <name> — activate an agent
+                        {
+                            let mut guard = self.chat_service.lock().await;
+                            match guard.set_active_agent(&agent_name) {
+                                Ok(()) => {
+                                    let agent = guard.active_agent().unwrap();
+                                    let tools_str = agent.tools.join(", ");
+                                    self.chat_area.push_message(ChatMessageType::System,
+                                        format!("[AGENT] Activated: **{}** ({})
+Tools: [{}]
+Auto-approve: {}",
+                                            agent.name, agent.description, tools_str, agent.auto_approve));
+                                    let _ = self.event_sender.send(AppEvent::AgentChanged(
+                                        Some(agent.name.clone())
+                                    )).await;
+                                }
+                                Err(e) => {
+                                    self.chat_area.push_message(ChatMessageType::System,
+                                        format!("[AGENT] Error: {}
+Use /agent list to see available agents", e));
+                                }
+                            }
+                        }
+                        return Ok(false);
+                    }
                     if let Some(model_name) = text.strip_prefix("/model ") {
                         let provider = self.global_config.default_provider.parse::<ModelProvider>().unwrap_or(ModelProvider::Ollama);
                         self.apply_model_change(provider, model_name.trim().to_string()).await;
@@ -1500,6 +1574,10 @@ Actividad reciente:
                         });
                     }
                     self.current_view = View::Normal;
+                    return Ok(false);
+                }
+                AppEvent::AgentChanged(agent_name) => {
+                    self.header.data.active_agent = agent_name;
                     return Ok(false);
                 }
                 AppEvent::SetToolActive(active) => {

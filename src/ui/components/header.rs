@@ -21,6 +21,7 @@ pub struct HeaderData {
     pub status: CallStatus,
     pub spinner_frame: usize,
     pub nvim_connected: bool,
+    pub active_agent: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -83,8 +84,8 @@ impl Header {
             f,
             widget_chunks[0],
             &self.icons.agent,
-            &format!("{}", self.data.agents_count),
-            "agent",
+            &if let Some(ref name) = self.data.active_agent { name.clone() } else { format!("{}", self.data.agents_count) },
+            if self.data.active_agent.is_some() { "agent" } else { "agents" },
         );
         self.render_widget_cell(
             f,

@@ -27,6 +27,7 @@ pub enum AppEvent {
     ToolActionConfirmed,
     ModelsLoaded(Vec<crate::application::ports::llm_provider::ModelInfo>),
     SetToolActive(bool),
+    AgentChanged(Option<String>),
     Error(String),
     Tick,
     Quit,
