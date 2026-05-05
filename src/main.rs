@@ -91,6 +91,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     chat_service_instance.register_tool(Arc::new(
         lazyllm::infrastructure::tools::NvimReadFileTool::new(ipc_ctx.clone()),
     ));
+    chat_service_instance.register_tool(Arc::new(
+        lazyllm::infrastructure::tools::NvimExecCommandTool::new(ipc_tx.clone()),
+    ));
+    chat_service_instance.register_tool(Arc::new(
+        lazyllm::infrastructure::tools::NvimGetDiagnosticsTool::new(ipc_tx.clone(), ipc_ctx.clone()),
+    ));
 
     let chat_service = Arc::new(tokio::sync::Mutex::new(chat_service_instance));
 

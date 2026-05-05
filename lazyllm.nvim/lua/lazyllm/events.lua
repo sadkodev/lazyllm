@@ -51,14 +51,12 @@ local function compute_changes(old_lines, new_lines, file)
 
 	while i <= max_lines do
 		if old_lines[i] ~= new_lines[i] then
-			-- Find end of change block
 			local start_i = i
 			while i <= max_lines and old_lines[i] ~= new_lines[i] do
 				i = i + 1
 			end
 			local end_i = i - 1
 
-			-- Determine kind based on new lines
 			local kind = "modified"
 			local descriptions = {}
 			for j = start_i, end_i do
@@ -67,7 +65,6 @@ local function compute_changes(old_lines, new_lines, file)
 				end
 			end
 
-			-- Pick dominant kind
 			local counts = {}
 			for _, d in ipairs(descriptions) do
 				counts[d] = (counts[d] or 0) + 1
@@ -80,7 +77,6 @@ local function compute_changes(old_lines, new_lines, file)
 				end
 			end
 
-			-- If more new lines than old, it's an insertion
 			local new_count = 0
 			for j = start_i, end_i do
 				if new_lines[j] then new_count = new_count + 1 end
@@ -161,12 +157,10 @@ function M.setup_autocmds(config)
 			local file = vim.api.nvim_buf_get_name(buf)
 			if file == "" then return end
 
-			-- Get new snapshot and compare with old
 			local old_lines = buffer_snapshots[buf] or {}
 			local new_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 			local changes = compute_changes(old_lines, new_lines, file)
 
-			-- Update snapshot
 			buffer_snapshots[buf] = new_lines
 
 			ipc.send({
