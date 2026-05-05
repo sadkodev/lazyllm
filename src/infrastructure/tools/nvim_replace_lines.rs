@@ -41,8 +41,8 @@ impl Tool for NvimReplaceLinesTool {
             "properties": {
                 "file": { "type": "string", "description": "Absolute path of the file" },
                 "buffer_nr": { "type": "integer", "description": "Neovim buffer number" },
-                "start_line": { "type": "integer", "description": "0-indexed start line" },
-                "end_line": { "type": "integer", "description": "0-indexed exclusive end line" },
+                "start_line": { "type": "integer", "description": "1-indexed start line (will be converted to 0-indexed internally)" },
+                "end_line": { "type": "integer", "description": "1-indexed exclusive end line (will be converted to 0-indexed internally)" },
                 "new_lines": {
                     "type": "array",
                     "items": { "type": "string" },
@@ -59,9 +59,10 @@ impl Tool for NvimReplaceLinesTool {
             if let Some(v) = map.remove("startLine") { map.insert("start_line".to_string(), v); }
             if let Some(v) = map.remove("endLine") { map.insert("end_line".to_string(), v); }
             if let Some(v) = map.remove("lines") { map.insert("new_lines".to_string(), v); }
-            // Convert scalar text to array new_lines if new_lines missing
+            // Convert scalar text/new_text to array new_lines if new_lines missing
             if !map.contains_key("new_lines") {
-                if let Some(text) = map.remove("text") {
+                let text_value = map.remove("new_text").or_else(|| map.remove("text"));
+                if let Some(text) = text_value {
                     map.insert("new_lines".to_string(), Value::Array(
                         text.as_str().unwrap_or("").lines().map(|l| Value::String(l.to_string())).collect()
                     ));
@@ -87,11 +88,20 @@ impl Tool for NvimReplaceLinesTool {
             .or_else(|| current_pos.as_ref().map(|p| p.buffer_nr))
             .unwrap_or(0);
         
-        let start_line = input["start_line"].as_u64().unwrap_or(0) as usize;
-        let end_line = input["end_line"].as_u64().unwrap_or(0) as usize;
+        let start_line_1 = input["start_line"].as_u64().unwrap_or(1) as usize;
+        let end_line_1 = input["end_line"].as_u64().unwrap_or(1) as usize;
+        // Convert 1-indexed to 0-indexed for nvim_buf_set_lines
+        let start_line = start_line_1.saturating_sub(1);
+        let end_line = end_line_1.saturating_sub(1);
         let new_lines = input["new_lines"].as_array()
             .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect::<Vec<_>>())
             .unwrap_or_default();
+
+        if new_lines.is_empty() {
+            return ToolResult::error(
+                "Empty new_lines — make sure you pass the 'new_lines' field (array of strings) or 'new_text'/'text' (string).".to_string()
+            );
+        }
 
         if !file.is_empty() {
             self.agent_ctx.wait_for_idle(&file).await;

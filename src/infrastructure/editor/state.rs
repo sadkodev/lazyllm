@@ -4,6 +4,7 @@ use crate::domain::editor::EditorPosition;
 use super::interpreter::EditorChangeInterpreter;
 use std::sync::Arc;
 use std::time::Instant;
+use std::time::Duration;
 use tokio::sync::{Notify, RwLock};
 
 /// State of a file being watched by the agent
@@ -107,11 +108,18 @@ impl AgentContext {
         );
     }
 
-    /// Wait until a file is not UserActive (blocks until CursorHold or timeout)
+    /// Wait until a file is not UserActive.
+    /// Blocks until the user goes idle OR a maximum of 30 seconds,
+    /// after which the agent proceeds regardless.
     pub async fn wait_for_idle(&self, file: impl AsRef<Path>) {
         let path = file.as_ref().to_path_buf();
+        let deadline = Instant::now() + Duration::from_secs(30);
         log::debug!("Agent waiting for {:?} to become idle...", path);
         loop {
+            if Instant::now() >= deadline {
+                log::warn!("Agent timeout waiting for {:?} to become idle — proceeding anyway", path);
+                break;
+            }
             let state = self
                 .file_states
                 .read()

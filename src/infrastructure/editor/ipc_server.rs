@@ -1,4 +1,5 @@
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use futures::StreamExt;
@@ -41,6 +42,11 @@ impl IpcServer {
     pub async fn run(self) -> io::Result<()> {
         let _ = std::fs::remove_file(&self.socket_path);
         let listener = UnixListener::bind(&self.socket_path)?;
+        // Restrict socket to owner only (read/write)
+        let metadata = std::fs::metadata(&self.socket_path)?;
+        let mut permissions = metadata.permissions();
+        permissions.set_mode(0o600);
+        std::fs::set_permissions(&self.socket_path, permissions)?;
         log::info!("IPC server listening on {:?}", self.socket_path);
 
         loop {

@@ -40,9 +40,9 @@ impl Tool for NvimInsertTool {
             "properties": {
                 "file": { "type": "string", "description": "Absolute path" },
                 "buffer_nr": { "type": "integer" },
-                "line": { "type": "integer", "description": "0-indexed line" },
-                "column": { "type": "integer", "description": "0-indexed column" },
-                "text": { "type": "string" }
+                "line": { "type": "integer", "description": "1-indexed line (will be converted to 0-indexed internally)" },
+                "column": { "type": "integer", "description": "1-indexed column (will be converted to 0-indexed internally)" },
+                "text": { "type": "string", "description": "Text to insert" }
             },
             "required": ["file", "buffer_nr", "line", "column", "text"]
         })
@@ -54,6 +54,7 @@ impl Tool for NvimInsertTool {
             if let Some(v) = map.remove("lineNumber") { map.insert("line".to_string(), v); }
             if let Some(v) = map.remove("col") { map.insert("column".to_string(), v); }
             if let Some(v) = map.remove("content") { map.insert("text".to_string(), v); }
+            if let Some(v) = map.remove("new_text") { map.insert("text".to_string(), v); }
         }
         input
     }
@@ -74,9 +75,15 @@ impl Tool for NvimInsertTool {
             .or_else(|| current_pos.as_ref().map(|p| p.buffer_nr))
             .unwrap_or(0);
         
-        let line = input["line"].as_u64().unwrap_or(0) as usize;
-        let column = input["column"].as_u64().unwrap_or(0) as usize;
+        let line_1 = input["line"].as_u64().unwrap_or(1) as usize;
+        let column_1 = input["column"].as_u64().unwrap_or(1) as usize;
+        let line = line_1.saturating_sub(1);
+        let column = column_1.saturating_sub(1);
         let text = input["text"].as_str().unwrap_or("").to_string();
+
+        if text.is_empty() {
+            return ToolResult::error("Empty text — use the 'text' field to provide content to insert.".to_string());
+        }
 
         if !file.is_empty() {
             self.agent_ctx.wait_for_idle(&file).await;
@@ -94,8 +101,8 @@ impl Tool for NvimInsertTool {
                 };
                 match sender.send(cmd).await {
                     Ok(()) => ToolResult::success(format!(
-                        "Inserted at buffer {} line {} via IPC",
-                        buffer_nr, line,
+                        "Inserted {} characters at buffer {} line {} via IPC",
+                        text.len(), buffer_nr, line_1,
                     )),
                     Err(e) => ToolResult::error(format!("Failed to send to nvim: {}", e)),
                 }
