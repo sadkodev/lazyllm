@@ -9,7 +9,7 @@ use tokio::fs;
 
 use crate::{
     application::ports::llm_provider::LlmProvider,
-    domain::{chat::Chat, message::MessageRole, model::Model, tool::Tool},
+    domain::{chat::Chat, message::MessageRole, model::Model, tool::Tool, plan::Plan},
     infrastructure::security::Sandbox,
 };
 
@@ -47,6 +47,7 @@ pub struct ChatService {
     master_prompt: Option<String>,
     editor_context: Option<String>,
     tools: Vec<Arc<dyn Tool>>,
+    current_plan: Option<Plan>,
 }
 
 impl ChatService {
@@ -68,12 +69,16 @@ impl ChatService {
             master_prompt: None,
             editor_context: None,
             tools: Vec::new(),
+            current_plan: None,
         }
     }
 
     pub fn set_secondary_model(&mut self, model: Model) {
         self.secondary_model = Some(model);
     }
+
+    pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { &self.tools }
+
 
     pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
         self.tools.push(tool);
@@ -85,6 +90,18 @@ impl ChatService {
 
     pub fn set_editor_context(&mut self, context: String) {
         self.editor_context = Some(context);
+    }
+
+    pub fn set_plan(&mut self, plan: Plan) {
+        self.current_plan = Some(plan);
+    }
+
+    pub fn get_plan(&self) -> Option<&Plan> {
+        self.current_plan.as_ref()
+    }
+
+    pub fn clear_plan(&mut self) {
+        self.current_plan = None;
     }
 
     /// Replaces the active LLM provider (hot-swap).
@@ -447,10 +464,6 @@ impl ChatService {
             .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
 
         chat.clear();
-        self.chat_repository
-            .save_chat(&chat)
-            .await
-            .map_err(ChatServiceError::RepositoryError)?;
         self.chats.insert(active_id, chat);
         Ok(())
     }
@@ -507,4 +520,132 @@ impl ChatService {
     pub async fn get_available_models(&self) -> Vec<String> {
         self.llm_provider.list_models().await.unwrap_or_default()
     }
+
+    /// --- Planning System (Level 2.5) ---
+
+    pub async fn plan(&self, goal: &str) -> Result<Plan, ChatServiceError> {
+        let tool_names: Vec<String> = self.tools.iter().map(|t| t.name().to_string()).collect();
+        let tools_desc = tool_names.join("\n- ");
+        let planning_prompt = format!(
+            r#"You are an AI orchestrator. The user wants to achieve this goal:
+
+"{}"
+
+Available tools:
+- {}
+
+Create a concrete execution plan. Output ONLY a JSON object in this exact format (no markdown, no explanation):
+
+{{"thought_process": "your reasoning here", "steps": [{{"id": "1", "description": "what to do", "tool": "tool_name or null", "reasoning": "why this step"}}]}}
+
+Rules:
+- Each step must be concrete and verifiable.
+- Only use tool names from the available list.
+- If no tool is needed, use "tool": null.
+- Keep the plan to 3-7 steps.
+- thought_process must explain the strategy.
+"#,
+            goal, tools_desc
+        );
+
+        let request = crate::domain::llm::LlmRequest {
+            messages: vec![crate::domain::llm::LlmMessage {
+                role: MessageRole::System,
+                content: planning_prompt,
+                tool_call_id: None,
+                tool_name: None,
+            }],
+            max_tokens: 2048,
+            temperature: 0.2,
+        };
+
+        let mut stream = self.llm_provider.generate_response_stream(&request).await
+            .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
+
+        let mut output = String::new();
+        while let Some(chunk_res) = stream.next().await {
+            if let Ok(chunk) = chunk_res {
+                output.push_str(&chunk);
+            }
+        }
+
+        let json_start = output.find('{').unwrap_or(0);
+        let json_end = output.rfind('}').unwrap_or(output.len().saturating_sub(1));
+        if json_start > json_end {
+            return Err(ChatServiceError::DomainError("Plan response contained no JSON".to_string()));
+        }
+        let clean_json = &output[json_start..=json_end];
+
+        #[derive(serde::Deserialize)]
+        struct RawPlan { thought_process: String, steps: Vec<RawStep> }
+        #[derive(serde::Deserialize)]
+        struct RawStep { id: String, description: String, #[serde(default)] tool: Option<String>, reasoning: String }
+
+        let raw: RawPlan = serde_json::from_str(clean_json)
+            .map_err(|e| ChatServiceError::DomainError(format!("Plan parse error: {}", e)))?;
+
+        let mut plan = Plan::new(goal.to_string(), raw.thought_process);
+        for s in raw.steps {
+            plan.add_step(s.id, s.description, s.tool, s.reasoning);
+        }
+        plan.finalized = true;
+
+        Ok(plan)
+    }
+
+    pub async fn execute_plan(&self) -> Result<Vec<(String, String)>, ChatServiceError> {
+        let mut results = Vec::new();
+
+        let plan = self.current_plan.as_ref()
+            .ok_or_else(|| ChatServiceError::DomainError("No active plan".to_string()))?;
+
+        let steps_to_run: Vec<crate::domain::plan::PlanStep> = plan.steps.clone();
+
+        for step in steps_to_run {
+            let step_id = step.id.clone();
+            if let Some(tool_name) = &step.tool {
+                if let Some(tool) = self.tools.iter().find(|t| t.name() == tool_name) {
+                    let input = serde_json::json!({
+                        "file": step.description.clone(),
+                    });
+                    let result = tool.execute(input, &self.root_path).await;
+                    let outcome = if result.is_error {
+                        format!("✗ {}: {}", tool_name, result.output)
+                    } else {
+                        format!("✓ {}: {}", tool_name, result.output)
+                    };
+                    results.push((step_id, outcome));
+                } else {
+                    results.push((step_id, format!("✗ Tool '{}' not found", tool_name)));
+                }
+            } else {
+                let sub_prompt = format!(
+                    "Sub-task: {}\nReasoning: {}\n\nComplete this sub-task concisely.",
+                    step.description, step.reasoning
+                );
+                let sub_request = crate::domain::llm::LlmRequest {
+                    messages: vec![crate::domain::llm::LlmMessage {
+                        role: MessageRole::System,
+                        content: sub_prompt,
+                        tool_call_id: None,
+                        tool_name: None,
+                    }],
+                    max_tokens: 1024,
+                    temperature: 0.3,
+                };
+                let mut sub_stream = self.llm_provider.generate_response_stream(&sub_request).await
+                    .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
+                let mut sub_output = String::new();
+                while let Some(chunk_res) = sub_stream.next().await {
+                    if let Ok(chunk) = chunk_res {
+                        sub_output.push_str(&chunk);
+                    }
+                }
+                results.push((step_id, format!("✓ {}", sub_output)));
+            }
+        }
+
+        Ok(results)
+    }
+
 }

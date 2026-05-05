@@ -1,6 +1,7 @@
 use ratatui::style::Color;
 
 use super::BarModule;
+use crate::domain::config::IconConfig;
 use crate::domain::theme::Theme;
 
 pub struct TokensModule {
@@ -8,18 +9,31 @@ pub struct TokensModule {
     output_tokens: u32,
     context_tokens: u32,
     max_context_tokens: u32,
+    icons: IconConfig,
     theme: Theme,
 }
 
 impl TokensModule {
-    pub fn new(input_tokens: u32, output_tokens: u32, context_tokens: u32, max_context_tokens: u32, theme: Theme) -> Self {
-        Self { input_tokens, output_tokens, context_tokens, max_context_tokens, theme }
+    pub fn new(input_tokens: u32, output_tokens: u32, context_tokens: u32, max_context_tokens: u32, icons: IconConfig, theme: Theme) -> Self {
+        Self { input_tokens, output_tokens, context_tokens, max_context_tokens, icons, theme }
+    }
+
+    /// Compact human-readable token count.
+    ///  ≥1M → "2.1M" | ≥1K → "45.4K" | else → raw number
+    fn format_tokens(n: u32) -> String {
+        if n >= 1_000_000 {
+            format!("{:.1}M", n as f32 / 1_000_000.0)
+        } else if n >= 1_000 {
+            format!("{:.1}K", n as f32 / 1_000.0)
+        } else {
+            n.to_string()
+        }
     }
 }
 
 impl BarModule for TokensModule {
     fn icon(&self) -> &str {
-        "󱥸" // Thinking/Token icon
+        self.icons.ctx.as_str()
     }
 
     fn content(&self) -> String {
@@ -29,9 +43,8 @@ impl BarModule for TokensModule {
             0.0
         };
 
-        format!(" CTX:{}/{} ({:.1}%)", 
-            self.context_tokens,
-            self.max_context_tokens,
+        format!(" {} / {:.0}%",
+            Self::format_tokens(self.context_tokens),
             percentage
         )
     }
