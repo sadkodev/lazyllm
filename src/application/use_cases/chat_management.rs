@@ -544,6 +544,7 @@ Rules:
 - Each step must be concrete and verifiable.
 - Only use tool names from the available list.
 - If no tool is needed, use "tool": null.
+- "depends_on" is an array of step IDs that must finish before this step runs. Use [] if independent.
 - Keep the plan to 3-7 steps.
 - thought_process must explain the strategy.
 "#,
@@ -581,14 +582,14 @@ Rules:
         #[derive(serde::Deserialize)]
         struct RawPlan { thought_process: String, steps: Vec<RawStep> }
         #[derive(serde::Deserialize)]
-        struct RawStep { id: String, description: String, #[serde(default)] tool: Option<String>, reasoning: String }
+        struct RawStep { id: String, description: String, #[serde(default)] tool: Option<String>, reasoning: String, #[serde(default)] depends_on: Vec<String> }
 
         let raw: RawPlan = serde_json::from_str(clean_json)
             .map_err(|e| ChatServiceError::DomainError(format!("Plan parse error: {}", e)))?;
 
         let mut plan = Plan::new(goal.to_string(), raw.thought_process);
         for s in raw.steps {
-            plan.add_step(s.id, s.description, s.tool, s.reasoning);
+            plan.add_step(s.id, s.description, s.tool, s.reasoning, s.depends_on);
         }
         plan.finalized = true;
 

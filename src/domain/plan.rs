@@ -21,6 +21,9 @@ pub struct PlanStep {
     pub reasoning: String,
     pub status: StepStatus,
     pub result: Option<String>,
+    /// Step IDs that must complete before this step can run.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
 }
 
 /// A structured plan created by the agent before acting
@@ -52,6 +55,7 @@ impl Plan {
         description: impl Into<String>,
         tool: Option<String>,
         reasoning: impl Into<String>,
+        depends_on: Vec<String>,
     ) {
         self.steps.push(PlanStep {
             id: id.into(),
@@ -60,6 +64,7 @@ impl Plan {
             reasoning: reasoning.into(),
             status: StepStatus::Pending,
             result: None,
+            depends_on,
         });
     }
 
@@ -97,6 +102,43 @@ impl Plan {
 
     pub fn is_complete(&self) -> bool {
         self.current_step >= self.steps.len()
+    }
+
+    /// Return indices of steps whose dependencies are all satisfied
+    /// (Done, Failed, or Skipped) and are still Pending.
+    pub fn get_ready_step_indices(&self) -> Vec<usize> {
+        let completed_ids: std::collections::HashSet<String> = self
+            .steps
+            .iter()
+            .filter(|s| matches!(s.status, StepStatus::Done | StepStatus::Failed | StepStatus::Skipped))
+            .map(|s| s.id.clone())
+            .collect();
+
+        self.steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.status == StepStatus::Pending
+                    && s.depends_on.iter().all(|dep| completed_ids.contains(dep))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Mark a specific step as Done by index.
+    pub fn mark_step_done(&mut self, index: usize, result: impl Into<String>) {
+        if let Some(step) = self.steps.get_mut(index) {
+            step.status = StepStatus::Done;
+            step.result = Some(result.into());
+        }
+    }
+
+    /// Mark a specific step as Failed by index.
+    pub fn mark_step_failed(&mut self, index: usize, error: impl Into<String>) {
+        if let Some(step) = self.steps.get_mut(index) {
+            step.status = StepStatus::Failed;
+            step.result = Some(error.into());
+        }
     }
 
     pub fn step_count(&self) -> usize {
