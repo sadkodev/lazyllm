@@ -2,7 +2,7 @@ use crate::domain::config::ShortcutMode;
 use crate::domain::shortcut::{ShortcutAction, key_event_to_string};
 use crate::domain::theme::Theme;
 use crate::domain::config::IconConfig;
-use super::centered_rect;
+use super::{centered_rect, BORDER_COLOR};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
@@ -128,7 +128,7 @@ impl ShortcutPicker {
 
         let emulator_bg = Color::Rgb(2, 4, 8);
         let selection_bg = Color::Rgb(12, 17, 23);
-        let border_color = Color::Rgb(40, 40, 40);
+        let border_color = BORDER_COLOR;
         let accent = Theme::to_ratatui_color(theme.colors.accent_primary);
         let dim_color = Color::Rgb(100, 110, 120);
 
@@ -154,7 +154,7 @@ impl ShortcutPicker {
             };
             let tab = Span::styled(format!(" {} ", label), style);
             let sep = if i < self.mode_labels.len() - 1 {
-                Span::styled(" │ ", Style::default().fg(Color::Rgb(40, 40, 40)).bg(emulator_bg))
+                Span::styled(" │ ", Style::default().fg(BORDER_COLOR).bg(emulator_bg))
             } else {
                 Span::styled(" ", Style::default().bg(emulator_bg))
             };

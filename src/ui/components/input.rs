@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
 
 use super::Mode;
+use super::{EMULATOR_BG, SELECTION_BG, BORDER_COLOR};
 use crate::application::use_cases::shortcut_management::ShortcutEngine;
 use crate::domain::config::{CommandsConfig, ShortcutConfig, ShortcutMode};
 use crate::domain::context::{ContextTrigger, Suggestion};
@@ -555,9 +556,9 @@ impl InputArea {
             height: popup_height,
         };
 
-        let emulator_bg = Color::Rgb(2, 4, 8);
+        let emulator_bg = EMULATOR_BG;
         let selection_bg = Color::Rgb(12, 17, 23);
-        let border_color = Color::Rgb(40, 40, 40);
+        let border_color = BORDER_COLOR;
         let accent = Theme::to_ratatui_color(self.theme.colors.accent_primary);
         let desc_color = Color::Rgb(100, 110, 120);
 
@@ -655,7 +656,7 @@ impl InputArea {
                     let sep_style = if is_selected {
                         Style::default().fg(Color::Rgb(60, 60, 60)).bg(selection_bg)
                     } else {
-                        Style::default().fg(Color::Rgb(40, 40, 40)).bg(emulator_bg)
+                        Style::default().fg(BORDER_COLOR).bg(emulator_bg)
                     };
                     spans.push(Span::styled(" \u{2502} ".to_string(), sep_style));
                     spans.push(Span::styled(desc.to_string(), desc_style));

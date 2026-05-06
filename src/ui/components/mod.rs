@@ -45,6 +45,15 @@ pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
         .split(popup_layout[1])[1]
 }
 
+
+use ratatui::style::Color;
+
+/// Shared color tokens for consistent styling across components.
+pub const EMULATOR_BG: Color = Color::Rgb(2, 4, 8);
+pub const SELECTION_BG: Color = Color::Rgb(30, 40, 70);
+pub const BORDER_COLOR: Color = Color::Rgb(40, 40, 40);
+pub const POPUP_BORDER: Color = Color::Rgb(60, 75, 95);
+
 pub mod widget_cell;
 pub mod footer_hint;
 pub mod action_menu;

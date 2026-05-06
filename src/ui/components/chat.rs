@@ -1,4 +1,5 @@
 use super::MarkdownRenderer;
+use super::{centered_rect, EMULATOR_BG, SELECTION_BG};
 use crate::domain::theme::Theme;
 use crate::ui::icons::SPINNER_FRAMES;
 use ratatui::{
@@ -41,8 +42,6 @@ pub struct ChatArea {
     current_match_idx: usize,
 }
 
-const EMULATOR_BG: Color = Color::Rgb(2, 4, 8);
-const SELECTION_BG: Color = Color::Rgb(30, 40, 70);
 const CURSOR_BG: Color = Color::Rgb(40, 55, 90);
 const HIGHLIGHT_BG: Color = Color::Rgb(25, 35, 65);
 const LINE_NUM_FG: Color = Color::Rgb(70, 80, 110);

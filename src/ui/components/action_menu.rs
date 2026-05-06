@@ -1,5 +1,5 @@
 use crate::domain::config::IconConfig;
-use super::centered_rect;
+use super::{centered_rect, EMULATOR_BG, POPUP_BORDER};
 
 use ratatui::{
     Frame,
@@ -75,8 +75,8 @@ impl ActionMenu {
             Block::default()
                 .borders(Borders::ALL)
                 .title(format!(" {} ", self.title))
-                .border_style(Style::default().fg(Color::Rgb(60, 75, 95)))
-                .style(Style::default().bg(Color::Rgb(2, 4, 8))),
+                .border_style(Style::default().fg(POPUP_BORDER))
+                .style(Style::default().bg(EMULATOR_BG)),
         );
 
         f.render_widget(list, menu_area);
