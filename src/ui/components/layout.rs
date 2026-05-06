@@ -6,6 +6,7 @@ use ratatui::{
 };
 
 use super::{ChatArea, Header, InputArea, StatusBar, ThinkingBar};
+use super::centered_rect;
 
 pub struct LayoutManager;
 
@@ -39,6 +40,7 @@ impl LayoutManager {
 
     pub fn render_help_screen(f: &mut Frame, help_text: &str) {
         use ratatui::widgets::Wrap;
+use super::centered_rect;
 
         let help = Paragraph::new(help_text)
             .block(Block::default().title("Help").borders(Borders::ALL))
@@ -68,7 +70,7 @@ impl LayoutManager {
             f.area().width,
         );
 
-        let area = Self::centered_rect(80, 60, f.area());
+        let area = centered_rect(80, 60, f.area());
         f.render_widget(Clear, area);
 
         let block = Block::default()
@@ -111,7 +113,7 @@ impl LayoutManager {
         tool_name: &str,
         area: Rect,
     ) {
-        let popup_area = Self::centered_rect(60, 40, area);
+        let popup_area = centered_rect(60, 40, area);
         f.render_widget(Clear, popup_area);
 
         let block = Block::default()
@@ -145,25 +147,5 @@ impl LayoutManager {
             .alignment(ratatui::layout::Alignment::Center)
             .style(Style::default().fg(Color::Yellow));
         f.render_widget(hint, chunks[1]);
-    }
-
-    fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-        let popup_layout = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Percentage((100 - percent_y) / 2),
-                Constraint::Percentage(percent_y),
-                Constraint::Percentage((100 - percent_y) / 2),
-            ])
-            .split(r);
-
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage((100 - percent_x) / 2),
-                Constraint::Percentage(percent_x),
-                Constraint::Percentage((100 - percent_x) / 2),
-            ])
-            .split(popup_layout[1])[1]
     }
 }

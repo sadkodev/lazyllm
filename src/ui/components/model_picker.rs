@@ -9,6 +9,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
 };
 use std::collections::HashMap;
+use super::centered_rect;
 
 pub struct ModelPicker {
     pub providers: HashMap<ModelProvider, Vec<ModelInfo>>,
@@ -42,7 +43,7 @@ impl ModelPicker {
             return;
         } // SAFETY: Area too small
 
-        let picker_area = self.centered_rect(60, 60, area);
+        let picker_area = centered_rect(60, 60, area);
         f.render_widget(Clear, picker_area);
 
         let chunks = Layout::default()
@@ -77,7 +78,7 @@ impl ModelPicker {
 
         let provider_list = List::new(provider_items)
             .block(Block::default().borders(Borders::ALL).title(" Providers "))
-            .highlight_symbol(">> ");
+            .highlight_symbol(crate::ui::icons::ICON_CURSOR);
         f.render_widget(provider_list, chunks[0]);
 
         // 2. RENDER MODELS
@@ -184,25 +185,5 @@ impl ModelPicker {
         }
         let model_info = models.get(self.selected_model_idx)?;
         Some((provider, model_info.name.clone()))
-    }
-
-    fn centered_rect(&self, percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-        let popup_layout = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Percentage((100 - percent_y) / 2),
-                Constraint::Percentage(percent_y),
-                Constraint::Percentage((100 - percent_y) / 2),
-            ])
-            .split(r);
-
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage((100 - percent_x) / 2),
-                Constraint::Percentage(percent_x),
-                Constraint::Percentage((100 - percent_x) / 2),
-            ])
-            .split(popup_layout[1])[1]
     }
 }

@@ -1,4 +1,6 @@
 use crate::domain::config::IconConfig;
+use super::centered_rect;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -44,7 +46,7 @@ impl ActionMenu {
     }
 
     pub fn render(&self, f: &mut Frame, area: Rect, icons: &IconConfig) {
-        let menu_area = self.centered_rect(40, 40, area);
+        let menu_area = centered_rect(40, 40, area);
         f.render_widget(Clear, menu_area);
 
         let items: Vec<ListItem> = self
@@ -78,25 +80,5 @@ impl ActionMenu {
         );
 
         f.render_widget(list, menu_area);
-    }
-
-    fn centered_rect(&self, percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-        let popup_layout = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Percentage((100 - percent_y) / 2),
-                Constraint::Percentage(percent_y),
-                Constraint::Percentage((100 - percent_y) / 2),
-            ])
-            .split(r);
-
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage((100 - percent_x) / 2),
-                Constraint::Percentage(percent_x),
-                Constraint::Percentage((100 - percent_x) / 2),
-            ])
-            .split(popup_layout[1])[1]
     }
 }

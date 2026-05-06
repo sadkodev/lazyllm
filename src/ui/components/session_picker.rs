@@ -1,5 +1,7 @@
 use crate::domain::session::Session;
 use crate::domain::theme::Theme;
+use super::centered_rect;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -36,7 +38,7 @@ impl SessionPicker {
             return;
         }
 
-        let picker_area = self.centered_rect(70, 70, area);
+        let picker_area = centered_rect(70, 70, area);
         let border_color = Theme::to_ratatui_color(theme.colors.border);
         f.render_widget(Clear, picker_area);
 
@@ -75,7 +77,7 @@ impl SessionPicker {
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol(">> ");
+            .highlight_symbol(crate::ui::icons::ICON_CURSOR);
 
         f.render_widget(list, picker_area);
 
@@ -166,25 +168,5 @@ impl SessionPicker {
 
     pub fn get_selected(&self) -> Option<&Session> {
         self.sessions.get(self.selected_idx)
-    }
-
-    fn centered_rect(&self, percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-        let popup_layout = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Percentage((100 - percent_y) / 2),
-                Constraint::Percentage(percent_y),
-                Constraint::Percentage((100 - percent_y) / 2),
-            ])
-            .split(r);
-
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage((100 - percent_x) / 2),
-                Constraint::Percentage(percent_x),
-                Constraint::Percentage((100 - percent_x) / 2),
-            ])
-            .split(popup_layout[1])[1]
     }
 }

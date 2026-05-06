@@ -33,3 +33,7 @@ pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", 
 pub const ICON_NVIM: &str = " ";
 
 pub const BANNER_1: &str = "LAZYLLM";
+
+pub const ICON_PWD: &str = "󰉋 ";
+pub const ICON_SESSION: &str = "󰓩 ";
+pub const ICON_ERROR: &str = " ";

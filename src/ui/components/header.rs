@@ -148,7 +148,7 @@ impl Header {
                 let frame = SPINNER_FRAMES[self.data.spinner_frame % SPINNER_FRAMES.len()];
                 (frame, "CALLING", Color::Yellow)
             }
-            CallStatus::Error(_) => (" ", "ERROR", Color::Red),
+            CallStatus::Error(_) => (self.icons.error.as_str(), "ERROR", Color::Red),
         };
 
         let status_lines = vec![

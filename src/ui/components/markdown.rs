@@ -5,6 +5,7 @@ use ratatui::{
 use syntect::easy::HighlightLines;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::SyntaxSet;
+use crate::ui::icons::{BOX_TOP_LEFT, BOX_TOP_RIGHT, BOX_BOTTOM_LEFT, BOX_BOTTOM_RIGHT, BOX_HORIZONTAL, BOX_VERTICAL};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub struct MarkdownRenderer {
@@ -354,7 +355,7 @@ impl MarkdownRenderer {
 
         let label_w = display_label.width();
         let dashes = total_box_width.saturating_sub(label_w + 5);
-        let top_line = format!("╭─ {} {:─<width$}╮", display_label, "", width = dashes);
+        let top_line = format!("{}─ {} {:─<width$}{}", BOX_TOP_LEFT, display_label, "", BOX_TOP_RIGHT, width = dashes);
         lines.push(Line::from(vec![Span::styled(top_line, border_style)]));
 
         let lang = label.split(' ').next().unwrap_or("txt");
@@ -367,7 +368,7 @@ impl MarkdownRenderer {
         let content_width = total_box_width.saturating_sub(4);
 
         for line in code_lines {
-            let mut spans = vec![Span::styled("│ ", border_style)];
+            let mut spans = vec![Span::styled(format!("{} ", BOX_VERTICAL), border_style)];
 
             if is_diff {
                 // Delta-style diff rendering
@@ -439,13 +440,13 @@ impl MarkdownRenderer {
                 }
             }
 
-            spans.push(Span::styled(" │", border_style));
+            spans.push(Span::styled(format!(" {}", BOX_VERTICAL), border_style));
             lines.push(Line::from(spans));
         }
 
         let bottom_line = format!(
-            "╰{:─<width$}╯",
-            "",
+            "{}{:─<width$}{}",
+            BOX_BOTTOM_LEFT, "", BOX_BOTTOM_RIGHT,
             width = total_box_width.saturating_sub(2)
         );
         lines.push(Line::from(vec![Span::styled(bottom_line, border_style)]));

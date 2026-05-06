@@ -21,7 +21,7 @@ impl SessionModule {
 
 impl BarModule for SessionModule {
     fn icon(&self) -> &str {
-        ""
+        crate::ui::icons::ICON_SESSION
     }
 
     fn content(&self) -> String {

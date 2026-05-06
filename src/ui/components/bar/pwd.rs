@@ -18,7 +18,7 @@ impl PwdModule {
 
 impl BarModule for PwdModule {
     fn icon(&self) -> &str {
-        self.icons.ready.as_str()
+        self.icons.pwd.as_str()
     }
 
     fn content(&self) -> String {

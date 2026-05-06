@@ -6,7 +6,8 @@ use crate::{
     domain::model::ModelProvider,
     ui::icons::{
         ICON_AGENT, ICON_AI, ICON_COMMAND, ICON_CURSOR, ICON_CTX, ICON_MCP, ICON_MODEL, ICON_MODULE_GIT,
-        ICON_NVIM, ICON_PROMPT, ICON_READY, ICON_SKILL, ICON_SYSTEM, ICON_THINKING, ICON_USER, ICON_VISUAL,
+        ICON_NVIM, ICON_PROMPT, ICON_READY, ICON_SESSION, ICON_SKILL, ICON_SYSTEM, ICON_THINKING, ICON_USER, ICON_VISUAL,
+        ICON_PWD, ICON_ERROR,
     },
 };
 
@@ -594,6 +595,9 @@ pub struct IconConfig {
     pub git: String,
     pub nvim: String,
     pub ctx: String,
+    pub pwd: String,
+    pub session: String,
+    pub error: String,
 }
 
 impl Default for IconConfig {
@@ -615,6 +619,9 @@ impl Default for IconConfig {
             git: ICON_MODULE_GIT.to_string(),
             nvim: ICON_NVIM.to_string(),
             ctx: ICON_CTX.to_string(),
+            pwd: ICON_PWD.to_string(),
+            session: ICON_SESSION.to_string(),
+            error: ICON_ERROR.to_string(),
         }
     }
 }
