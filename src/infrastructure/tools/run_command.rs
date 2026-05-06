@@ -48,6 +48,16 @@ impl Tool for RunCommandTool {
         })
     }
 
+    fn normalize_input(&self, mut input: Value) -> Value {
+        if let Some(map) = input.as_object_mut() {
+            // Alias: 'cmd' -> 'command'
+            if let Some(v) = map.remove("cmd") {
+                map.insert("command".to_string(), v);
+            }
+        }
+        input
+    }
+
     async fn execute(&self, input: Value, root_path: &Path) -> ToolResult {
         let input: RunCommandInput = match serde_json::from_value(input) {
             Ok(i) => i,

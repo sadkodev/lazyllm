@@ -313,19 +313,86 @@ impl ChatService {
         buf.push_str(&env_state);
         buf.push_str("\nTrust the data above over your internal training data.\n\n");
     }
-    fn build_tools_block(&self, buf: &mut String) {
+        fn build_tools_block(&self, buf: &mut String) {
         let tools = self.tool_executor.tools();
         if tools.is_empty() {
             return;
         }
-        buf.push_str("## AVAILABLE TOOLS:\n");
+        buf.push_str("## AVAILABLE TOOLS (with exact input format):\n");
         for tool in tools {
-            buf.push_str(&format!("- {}: {}\n", tool.name(), tool.description()));
+            buf.push_str(&format!("- **{}**: {}\n", tool.name(), tool.description()));
+
+            let schema = tool.input_schema();
+            if let Some(properties) = schema.get("properties").and_then(|p| p.as_object()) {
+                let required: Vec<&str> = schema
+                    .get("required")
+                    .and_then(|r| r.as_array())
+                    .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                    .unwrap_or_default();
+
+                buf.push_str("  Fields:\n");
+                for (field_name, field_def) in properties.iter() {
+                    let is_required = required.iter().any(|r| r == field_name);
+                    let typ = field_def.get("type").and_then(|t| t.as_str()).unwrap_or("any");
+                    let desc = field_def.get("description").and_then(|d| d.as_str()).unwrap_or("");
+                    let req_marker = if is_required { " REQUIRED" } else { " optional" };
+                    let mut type_str = typ.to_string();
+                    if typ == "array" {
+                        if let Some(items) = field_def.get("items") {
+                            if let Some(item_type) = items.get("type").and_then(|t| t.as_str()) {
+                                type_str = format!("array of {}", item_type);
+                            }
+                        }
+                    }
+                    buf.push_str(&format!("    - `{}`:{} ({}) - {}\n",
+                        field_name, req_marker, type_str, desc));
+                }
+            }
+
+            if let Some(example) = Self::build_tool_example(tool.as_ref()) {
+                buf.push_str(&format!("  Example: {}\n", example));
+            }
         }
         buf.push_str("\n## EXECUTION RULES:\n");
-        buf.push_str("- To use a tool, use: ```tool_call {\"name\": \"...\", \"input\": {...}} ```\n");
-        buf.push_str("- CRITICAL: Once you get a tool result, answer the user in natural language. PROHIBITED: Do not repeat the data in JSON or code blocks.\n\n");
+        buf.push_str("- To use a tool, use EXACTLY the field names shown above. Do NOT invent field names.\n");
+        buf.push_str("- Tool call format: ```tool_call { \"name\": \"...\", \"input\": {...} }```\n");
+        buf.push_str("- CRITICAL: Once you get a tool result, answer the user in natural language.\n");
+        buf.push_str("- If the tool returns 'Missing required fields', read the Fields list above and correct your args.\n\n");
     }
+
+    fn build_tool_example(tool: &dyn crate::domain::tool::Tool) -> Option<String> {
+        let schema = tool.input_schema();
+        let properties = schema.get("properties").and_then(|p| p.as_object())?;
+        let mut ex = String::from("{");
+        for (field_name, field_def) in properties.iter() {
+            let typ = field_def.get("type").and_then(|t| t.as_str()).unwrap_or("any");
+            let placeholder = match typ {
+                "string" => {
+                    let desc = field_def.get("description").and_then(|d| d.as_str()).unwrap_or("");
+                    if desc.contains("path") { "/path/to/file".to_string() }
+                    else if desc.contains("command") || desc.contains("executable") { "ls".to_string() }
+                    else { "\"...\"".to_string() }
+                },
+                "integer" => "1".to_string(),
+                "boolean" => "true".to_string(),
+                "object" => "{}".to_string(),
+                "array" => "[\"...\"]".to_string(),
+                _ => "\"...\"".to_string(),
+            };
+            ex.push_str(&format!("\"{}\":{},", field_name, placeholder));
+        }
+        if ex.ends_with(',') {
+            ex.pop();
+        }
+        ex.push('}');
+        if !properties.is_empty() {
+            Some(format!("tool_call {{\"name\": \"{}\", \"input\": {}}}", tool.name(), ex))
+        } else {
+            None
+        }
+    }
+
+
     fn build_editor_context_block(&self, buf: &mut String) {
         if let Some(ref editor_ctx) = self.editor_context {
             buf.push_str("## EDITOR CONTEXT (Neovim):\n");
