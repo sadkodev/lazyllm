@@ -80,34 +80,23 @@ impl Header {
             ])
             .split(main_chunks[1]);
 
-        self.render_widget_cell(
-            f,
-            widget_chunks[0],
-            &self.icons.agent,
-            &if let Some(ref name) = self.data.active_agent { name.clone() } else { format!("{}", self.data.agents_count) },
-            if self.data.active_agent.is_some() { "agent" } else { "agents" },
-        );
-        self.render_widget_cell(
-            f,
-            widget_chunks[1],
-            &self.icons.skill,
-            &format!("{}", self.data.skills_count),
-            "skill",
-        );
-        self.render_widget_cell(
-            f,
-            widget_chunks[2],
-            &self.icons.mcp,
-            &format!("{}", self.data.mcp_count),
-            "mcp",
-        );
-        self.render_widget_cell(
-            f,
-            widget_chunks[3],
-            &self.icons.model,
-            &self.data.model,
-            "model",
-        );
+        let agent_value = if let Some(ref name) = self.data.active_agent {
+            name.clone()
+        } else {
+            format!("{}", self.data.agents_count)
+        };
+        let agent_label = if self.data.active_agent.is_some() { "agent" } else { "agents" };
+        super::widget_cell::WidgetCell::new(&self.icons.agent, agent_value, agent_label)
+            .render(f, widget_chunks[0]);
+        super::widget_cell::WidgetCell::new(
+            &self.icons.skill, format!("{}", self.data.skills_count), "skill"
+        ).render(f, widget_chunks[1]);
+        super::widget_cell::WidgetCell::new(
+            &self.icons.mcp, format!("{}", self.data.mcp_count), "mcp"
+        ).render(f, widget_chunks[2]);
+        super::widget_cell::WidgetCell::new(
+            &self.icons.model, &self.data.model, "model"
+        ).render(f, widget_chunks[3]);
 
         // 3. NVIM CONNECTION PANEL
         let (nvim_icon, nvim_text, nvim_color) = if self.data.nvim_connected {
@@ -177,25 +166,6 @@ impl Header {
         );
     }
 
-    fn render_widget_cell(&self,
-        f: &mut Frame,
-        area: Rect,
-        icon: &str,
-        value: &str,
-        label: &str,
-    ) {
-        let text = vec![
-            Line::from(vec![
-                Span::styled(format!("{} ", icon), Style::default().fg(Color::Gray)),
-                Span::styled(value, Style::default().add_modifier(Modifier::BOLD)),
-            ]),
-            Line::from(vec![Span::styled(
-                format!("/{}", label),
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::DIM),
-            )]),
-        ];
-        f.render_widget(Paragraph::new(text).alignment(Alignment::Center), area);
-    }
+
+
 }

@@ -81,22 +81,11 @@ impl SessionPicker {
 
         f.render_widget(list, picker_area);
 
-        let footer_hint =
-            Paragraph::new(" ↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close ")
-                .style(Style::default().fg(Theme::to_ratatui_color(
-                    theme.colors.inactive.unwrap_or([120, 120, 120]),
-                )))
-                .alignment(ratatui::layout::Alignment::Center);
-
-        if picker_area.y + picker_area.height < area.height {
-            let footer_area = Rect {
-                x: picker_area.x,
-                y: picker_area.y + picker_area.height,
-                width: picker_area.width,
-                height: 1,
-            };
-            f.render_widget(footer_hint, footer_area);
-        }
+        super::footer_hint::render_footer_hint(
+            f, area, picker_area,
+            " ↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close ",
+            Theme::to_ratatui_color(theme.colors.inactive.unwrap_or([120, 120, 120])),
+        );
     }
 
     fn render_session_item(

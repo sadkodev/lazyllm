@@ -2,6 +2,7 @@ use crate::application::ports::llm_provider::ModelInfo;
 use crate::domain::config::IconConfig;
 use crate::domain::model::ModelProvider;
 
+use super::centered_rect;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -9,7 +10,6 @@ use ratatui::{
     widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
 };
 use std::collections::HashMap;
-use super::centered_rect;
 
 pub struct ModelPicker {
     pub providers: HashMap<ModelProvider, Vec<ModelInfo>>,
@@ -115,7 +115,7 @@ impl ModelPicker {
                     None => "".to_string(),
                 };
 
-                ListItem::new(format!("  {} {}", m.name, ctx_info)).style(style)
+                ListItem::new(format!(" * {} {}", m.name, ctx_info)).style(style)
             })
             .collect();
 
@@ -124,21 +124,12 @@ impl ModelPicker {
             List::new(model_items).block(Block::default().borders(Borders::ALL).title(model_title));
         f.render_widget(model_list, chunks[1]);
 
-        // 3. FOOTER HINT (SAFETY: Check if there is room below)
-        if picker_area.y + picker_area.height < area.height {
-            let footer_hint = Paragraph::new(
-                " Tab / hl: Switch Side | jk: Navigate | Enter: Select | Esc: Close ",
-            )
-            .style(Style::default().fg(Color::DarkGray))
-            .alignment(ratatui::layout::Alignment::Center);
-            let footer_area = Rect {
-                x: picker_area.x,
-                y: picker_area.y + picker_area.height,
-                width: picker_area.width,
-                height: 1,
-            };
-            f.render_widget(footer_hint, footer_area);
-        }
+        // 3. FOOTER HINT
+        super::footer_hint::render_footer_hint(
+            f, area, picker_area,
+            " Tab / hl: Switch Side | jk: Navigate | Enter: Select | Esc: Close ",
+            Color::DarkGray,
+        );
     }
 
     pub fn next_provider(&mut self) {

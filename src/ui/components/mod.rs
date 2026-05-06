@@ -45,6 +45,8 @@ pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
         .split(popup_layout[1])[1]
 }
 
+pub mod widget_cell;
+pub mod footer_hint;
 pub mod action_menu;
 pub mod bar;
 pub mod chat;
