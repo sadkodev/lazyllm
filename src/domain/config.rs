@@ -5,9 +5,9 @@ use thiserror::Error;
 use crate::{
     domain::model::ModelProvider,
     ui::icons::{
-        ICON_AGENT, ICON_AI, ICON_COMMAND, ICON_CURSOR, ICON_CTX, ICON_MCP, ICON_MODEL, ICON_MODULE_GIT,
+        ICON_AGENT, ICON_AI, ICON_COMMAND, ICON_CURSOR, ICON_CTX, ICON_TERMINAL, ICON_TOOL_ACTION, ICON_MCP, ICON_MODEL, ICON_MODULE_GIT,
         ICON_NVIM, ICON_PROMPT, ICON_READY, ICON_SESSION, ICON_SKILL, ICON_SYSTEM, ICON_THINKING, ICON_USER, ICON_VISUAL,
-        ICON_PWD, ICON_ERROR,
+        ICON_LIST_BULLET, ICON_SESSION_ACTIVE, ICON_SESSION_ARCHIVED, ICON_SESSION_COMPACTED, ICON_PWD, ICON_ERROR,
     },
 };
 
@@ -598,6 +598,9 @@ pub struct IconConfig {
     pub pwd: String,
     pub session: String,
     pub error: String,
+    pub list_bullet: String,
+    pub terminal: String,
+    pub tool_action: String,
 }
 
 impl Default for IconConfig {
@@ -622,6 +625,9 @@ impl Default for IconConfig {
             pwd: ICON_PWD.to_string(),
             session: ICON_SESSION.to_string(),
             error: ICON_ERROR.to_string(),
+            list_bullet: ICON_LIST_BULLET.to_string(),
+            terminal: ICON_TERMINAL.to_string(),
+            tool_action: ICON_TOOL_ACTION.to_string(),
         }
     }
 }

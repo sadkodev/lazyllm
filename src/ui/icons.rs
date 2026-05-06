@@ -37,3 +37,10 @@ pub const BANNER_1: &str = "LAZYLLM";
 pub const ICON_PWD: &str = "󰉋 ";
 pub const ICON_SESSION: &str = "󰓩 ";
 pub const ICON_ERROR: &str = " ";
+
+pub const ICON_LIST_BULLET: &str = " ";
+pub const ICON_TERMINAL: &str = "  ";
+pub const ICON_TOOL_ACTION: &str = " ";
+pub const ICON_SESSION_ACTIVE: &str = "●";
+pub const ICON_SESSION_ARCHIVED: &str = "○";
+pub const ICON_SESSION_COMPACTED: &str = "◐";

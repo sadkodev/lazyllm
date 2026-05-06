@@ -95,9 +95,9 @@ impl SessionPicker {
         _theme: &Theme,
     ) -> ListItem<'_> {
         let status_icon = match session.status {
-            crate::domain::session::SessionStatus::Active => "●",
-            crate::domain::session::SessionStatus::Archived => "○",
-            crate::domain::session::SessionStatus::Compacted => "◐",
+            crate::domain::session::SessionStatus::Active => crate::ui::icons::ICON_SESSION_ACTIVE,
+            crate::domain::session::SessionStatus::Archived => crate::ui::icons::ICON_SESSION_ARCHIVED,
+            crate::domain::session::SessionStatus::Compacted => crate::ui::icons::ICON_SESSION_COMPACTED,
         };
 
         let updated = session.updated_at.format("%m-%d %H:%M").to_string();

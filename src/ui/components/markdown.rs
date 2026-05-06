@@ -5,7 +5,7 @@ use ratatui::{
 use syntect::easy::HighlightLines;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::SyntaxSet;
-use crate::ui::icons::{BOX_TOP_LEFT, BOX_TOP_RIGHT, BOX_BOTTOM_LEFT, BOX_BOTTOM_RIGHT, BOX_HORIZONTAL, BOX_VERTICAL};
+use crate::ui::icons::{ICON_LIST_BULLET, ICON_TERMINAL, ICON_TOOL_ACTION,BOX_TOP_LEFT, BOX_TOP_RIGHT, BOX_BOTTOM_LEFT, BOX_BOTTOM_RIGHT, BOX_HORIZONTAL, BOX_VERTICAL};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub struct MarkdownRenderer {
@@ -91,7 +91,7 @@ impl MarkdownRenderer {
                             .add_modifier(Modifier::BOLD),
                     )]));
                 } else if raw_line.starts_with("- ") || raw_line.starts_with("* ") {
-                    lines.extend(Self::wrap_list_item(&raw_line[2..], "  • ", content_width));
+                    lines.extend(Self::wrap_list_item(&raw_line[2..], ICON_LIST_BULLET, content_width));
                 } else {
                     lines.extend(Self::wrap_rich_text(raw_line, content_width));
                 }
@@ -344,9 +344,9 @@ impl MarkdownRenderer {
         let bg_style = Style::default().bg(code_bg);
 
         let display_label = if is_terminal {
-            "   TERMINAL ".to_string()
+            format!(" {}TERMINAL ", ICON_TERMINAL)
         } else if is_tool_call {
-            " ⚙  AGENT ACTION ".to_string()
+            format!(" {}AGENT ACTION ", ICON_TOOL_ACTION)
         } else if label.width() > total_box_width.saturating_sub(10) {
             format!("{}...", &label[..total_box_width.saturating_sub(13)])
         } else {
