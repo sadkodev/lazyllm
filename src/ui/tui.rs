@@ -5,6 +5,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crossterm::event;
+use regex::Regex;
+use tracing::info;
 use futures::{FutureExt, StreamExt};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
@@ -129,7 +131,7 @@ impl Tui {
             );
             tokio::spawn(async move {
                 if let Err(e) = _srv.run().await {
-                    log::error!("IPC server error: {}", e);
+                    tracing::error!("IPC server error: {}", e);
                 }
             });
         }
@@ -206,15 +208,7 @@ impl Tui {
     fn init_session_manager(config: &GlobalConfig) -> Option<SessionManager> {
         let storage = match &config.session.storage_type {
             crate::domain::config::SessionStorageType::Sqlite => {
-                let db_path = config.session.sqlite_path.clone().unwrap_or_else(|| {
-                    // Project-local session storage by default
-                    let local_path = PathBuf::from(".lazyllm");
-                    if !local_path.exists() {
-                        let _ = std::fs::create_dir_all(&local_path);
-                    }
-                    local_path.join("sessions.db").to_string_lossy().to_string()
-                });
-                Arc::new(SqliteSessionStorage::new(&db_path).ok()?)
+                Arc::new(SqliteSessionStorage::in_memory().ok()?)
             }
             crate::domain::config::SessionStorageType::Postgres => {
                 return None;
@@ -731,7 +725,7 @@ Debug Args: {}", tool_output, arg_str),
                     // Auto-enter Watch mode on successful handshake
                     if matches!(event, crate::domain::editor::EditorEvent::Handshake { .. }) {
                         if self.current_view != View::Watch {
-                            log::info!("Auto-entering Watch mode from handshake");
+                            tracing::info!("Auto-entering Watch mode from handshake");
                             self.input_area.set_mode(Mode::Watch);
                             self.current_view = View::Watch;
                             self.header.data.nvim_connected = true;
@@ -742,7 +736,7 @@ Debug Args: {}", tool_output, arg_str),
                     return Ok(false);
                 }
                 AppEvent::StartWatchMode => {
-                    log::info!("Entering Watch mode");
+                    tracing::info!("Entering Watch mode");
                     self.input_area.set_mode(Mode::Watch);
                     self.current_view = View::Watch;
                     return Ok(false);
@@ -1290,6 +1284,18 @@ Use /agent list to see available agents", e));
                         (crate::domain::message::MessageRole::User, ChatMessageType::User, text.clone(), true, None)
                     };
 
+                    let role_label = match role {
+                        crate::domain::message::MessageRole::User => "User",
+                        crate::domain::message::MessageRole::System => "System",
+                        crate::domain::message::MessageRole::Tool => "Tool",
+                        crate::domain::message::MessageRole::Assistant => "Assistant",
+                    };
+                    info!(
+                        "EVENT SendMessage | role={} | trigger_llm={} | preview={}",
+                        role_label, should_trigger_llm,
+                        text.lines().next().unwrap_or("").chars().take(80).collect::<String>()
+                    );
+
                     if !should_trigger_llm {
                         if let Some(ref mut manager) = self.session_manager {
                             let _ = manager.add_message(role, clean_text.clone());
@@ -1384,6 +1390,11 @@ Actividad reciente:
                     let prompt_to_send = clean_text;
                     let role_to_send = role;
 
+                    info!(
+                        "STREAM_SPAWN | prompt_chars={} | role={}",
+                        prompt_to_send.len(), role_label
+                    );
+
                     tokio::spawn(async move {
                         tokio::select! {
                             _ = task_token.cancelled() => {}
@@ -1399,7 +1410,11 @@ Actividad reciente:
                                                     accumulated_response.push_str(&chunk);
                                                     let _ = event_sender_clone.send(AppEvent::LlmResponseChunk(chunk)).await;
                                                 }
-                                                Err(e) => { let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Stream Error: {}", e))).await; break; }
+                                                Err(e) => {
+                                                    info!("STREAM_ERR | error={} | accumulated_chars={}", e, accumulated_response.len());
+                                                    let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Stream Error: {}", e))).await;
+                                                    break;
+                                                }
                                             }
                                         }
                                         if !accumulated_response.is_empty() && !task_token.is_cancelled() {
@@ -1407,7 +1422,10 @@ Actividad reciente:
                                         }
                                         let _ = event_sender_clone.send(AppEvent::LlmResponseEnd { input_tokens: 0, output_tokens: 0 }).await;
                                     }
-                                    Err(e) => { let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Service Error: {}", e))).await; }
+                                    Err(e) => {
+                                        info!("STREAM_SPAWN_ERR | error={}", e);
+                                        let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Service Error: {}", e))).await;
+                                    }
                                 }
                             } => {}
                         }
@@ -1466,16 +1484,32 @@ Actividad reciente:
                     output_tokens,
                 } => {
                     let ai_content = self.chat_area.ai_buffer_content();
-                    
+
+                    let before_len = ai_content.len();
+                    let re = Regex::new(r"<\|channel\|>thought[\s\S]*?<channel\|>").unwrap();
+                    let clean_content = re.replace_all(&ai_content, "").to_string();
+                    let after_len = clean_content.len();
+                    let blocks_removed = if before_len > after_len { 1 } else { 0 };
+                    info!(
+                        "THINK_STRIP | before={}chars | after={}chars | blocks_removed={}",
+                        before_len, after_len, blocks_removed
+                    );
+
+                    let has_tool_calls = clean_content.contains("```tool_call") || clean_content.contains("```json");
+                    info!(
+                        "EVENT ResponseEnd | clean_chars={} | has_tool_calls={}",
+                        after_len, has_tool_calls
+                    );
+
                     // Add AI message to session manager for persistence
                     if let Some(ref mut manager) = self.session_manager {
-                        let _ = manager.add_message(crate::domain::message::MessageRole::Assistant, ai_content.clone());
+                        let _ = manager.add_message(crate::domain::message::MessageRole::Assistant, clean_content.clone());
                         self.status_bar.context_tokens = manager.active_token_count() as u32;
                         self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
                     }
 
                     self.chat_area
-                        .push_message(ChatMessageType::AI, ai_content.clone());
+                        .push_message(ChatMessageType::AI, clean_content.clone());
                     self.chat_area.clear_ai_buffer();
                     // Use Ollama metrics if available, fall back to event-provided counts
                     let (chat_input, chat_output) = self.chat_area.last_token_counts();
@@ -1499,7 +1533,7 @@ Actividad reciente:
                     // Handle Tool Calls
                     let chat_service_clone = Arc::clone(&self.chat_service);
                     let event_sender_clone = self.event_sender.clone();
-                    let tool_input = ai_content.clone();
+                    let tool_input = clean_content.clone();
                     
                     tokio::spawn(async move {
                         let mut guard = chat_service_clone.lock().await;
@@ -1509,10 +1543,11 @@ Actividad reciente:
                             if tool_results.trim().is_empty() {
                                 tool_results = "The tool executed successfully but returned no output.".to_string();
                             }
-                            let is_error = tool_results.contains("Error");
+                            let is_error = tool_results.contains("__TOOL_FAIL__");
                             
                             let prefix = if is_error { "[TOOL_ERROR]" } else { "[TOOL_OUTPUT]" };
-                            let message = format!("{} {}", prefix, tool_results);
+                            let display = tool_results.replace("__TOOL_FAIL__: ", "");
+                            let message = format!("{} {}", prefix, display);
                             
                             let _ = event_sender_clone.send(AppEvent::SendMessage(message)).await;
                         } else {
@@ -1767,7 +1802,7 @@ Actividad reciente:
     async fn save_checkpoint(&self) {
         if let Some(ref manager) = self.session_manager {
             if let Err(e) = manager.save_active_session().await {
-                log::error!("Failed to save session: {}", e);
+                tracing::error!("Failed to save session: {}", e);
             }
         }
     }

@@ -31,7 +31,7 @@ impl Decoder for MessagePackCodec {
         match rmp_serde::from_slice(&payload) {
             Ok(event) => Ok(Some(event)),
             Err(e) => {
-                log::error!("MessagePack decode error: {}", e);
+                tracing::error!("MessagePack decode error: {}", e);
                 Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("msgpack decode error: {}", e),

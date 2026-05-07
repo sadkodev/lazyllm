@@ -8,6 +8,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration};
 
 use crate::domain::tool::{Tool, ToolResult};
+use tracing::{info, warn};
 
 /// A request to execute a single tool.
 #[derive(Debug, Clone)]
@@ -69,6 +70,8 @@ impl ToolExecutor {
         input: Value,
         allowed_tools: Option<&[Vec<String>]>,
     ) -> Option<ToolResult> {
+        info!("TOOL_EXEC | name={} | timeout={}s | scoped={}", name, self.timeout_secs, allowed_tools.is_some());
+
         // HARD SCOPE CHECK: reject non-authorized tools at the executor level
         if let Some(tool_lists) = allowed_tools {
             let mut authorized = false;
@@ -79,39 +82,68 @@ impl ToolExecutor {
                 }
             }
             if !authorized {
+                let auth_list: Vec<String> = tool_lists.iter().map(|v| v.join(", ")).collect();
+                warn!("TOOL_SCOPE_DENY | name={} | authorized={}", name, auth_list.join("; "));
                 return Some(ToolResult::error(format!(
                     "SYSTEM ERROR: Tool '{}' is strictly forbidden for this agent.                     Authorized tools: {}.                     Do NOT attempt to use forbidden tools. Adjust your strategy.",
                     name,
-                    tool_lists.iter().map(|v| v.join(", ")).collect::<Vec<_>>().join("; ")
+                    auth_list.join("; ")
                 )));
             }
         }
 
-        let tool = self.find_tool(name)?;
+        let tool = match self.find_tool(name) {
+            Some(t) => {
+                info!("TOOL_FIND | name={} | found=true", name);
+                t
+            }
+            None => {
+                warn!("TOOL_NOT_FOUND | name={}", name);
+                return None;
+            }
+        };
 
         if let Err(reason) = tool.validate_input(&input) {
+            warn!("TOOL_VALIDATE_FAIL | name={} | reason={}", name, reason);
             return Some(ToolResult::error(format!("Invalid input: {}", reason)));
         }
+        info!("TOOL_VALIDATE | name={} | input_valid=true", name);
 
         let normalized = tool.normalize_input(input);
+        info!("TOOL_NORMALIZE | normalized");
 
         let root = self.root_path.clone();
         let tool_clone = Arc::clone(tool);
         let timeout_secs = self.timeout_secs;
         let name_owned = name.to_string();
 
+        info!("TOOL_EXECUTING | name={} | timeout={}s", name_owned, timeout_secs);
+        let exec_start = std::time::Instant::now();
         let result = timeout(
             Duration::from_secs(timeout_secs),
             tool_clone.execute(normalized, &root),
         )
         .await;
+        let exec_elapsed_ms = exec_start.elapsed().as_millis();
 
         Some(match result {
-            Ok(tool_result) => tool_result,
-            Err(_) => ToolResult::error(format!(
-                "Tool '{}' timed out after {}s",
-                name_owned, timeout_secs
-            )),
+            Ok(tool_result) => {
+                info!(
+                    "TOOL_DONE | name={} | dur_ms={} | output={}bytes | is_error={}",
+                    name_owned, exec_elapsed_ms, tool_result.output.len(), tool_result.is_error
+                );
+                tool_result
+            }
+            Err(_) => {
+                warn!(
+                    "TOOL_TIMEOUT | name={} | exceeded_secs={} | elapsed_ms={}",
+                    name_owned, timeout_secs, exec_elapsed_ms
+                );
+                ToolResult::error(format!(
+                    "Tool '{}' timed out after {}s",
+                    name_owned, timeout_secs
+                ))
+            }
         })
     }
 

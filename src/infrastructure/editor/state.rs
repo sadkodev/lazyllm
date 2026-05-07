@@ -39,7 +39,7 @@ impl AgentContext {
 
     /// Transition a file to UserActive (cursor moved / text changed)
     pub async fn user_active(&self, file: impl AsRef<Path>, line: usize) {
-        log::info!("File {:?} -> UserActive (line {})", file.as_ref(), line);
+        tracing::info!("File {:?} -> UserActive (line {})", file.as_ref(), line);
         let mut states = self.file_states.write().await;
         states.insert(
             file.as_ref().to_path_buf(),
@@ -65,7 +65,7 @@ impl AgentContext {
             FileState::Idle { since: Instant::now() },
         );
         if changed {
-            log::info!("File {:?} -> Idle{}", path, if was_active { " (CursorHold)" } else { "" });
+            tracing::info!("File {:?} -> Idle{}", path, if was_active { " (CursorHold)" } else { "" });
             drop(states);
             self.idle_notify.notify_waiters();
         }
@@ -90,9 +90,9 @@ impl AgentContext {
             }
         };
         if acquired {
-            log::info!("Agent {} acquired lock on {:?}", agent_id, path);
+            tracing::info!("Agent {} acquired lock on {:?}", agent_id, path);
         } else {
-            log::debug!("Agent {} blocked on {:?} (user active)", agent_id, path);
+            tracing::debug!("Agent {} blocked on {:?} (user active)", agent_id, path);
         }
         acquired
     }
@@ -100,7 +100,7 @@ impl AgentContext {
     /// Release agent lock
     pub async fn release(&self, file: impl AsRef<Path>) {
         let path = file.as_ref().to_path_buf();
-        log::info!("Agent lock released on {:?}", path);
+        tracing::info!("Agent lock released on {:?}", path);
         let mut states = self.file_states.write().await;
         states.insert(
             path,
@@ -114,10 +114,10 @@ impl AgentContext {
     pub async fn wait_for_idle(&self, file: impl AsRef<Path>) {
         let path = file.as_ref().to_path_buf();
         let deadline = Instant::now() + Duration::from_secs(30);
-        log::debug!("Agent waiting for {:?} to become idle...", path);
+        tracing::debug!("Agent waiting for {:?} to become idle...", path);
         loop {
             if Instant::now() >= deadline {
-                log::warn!("Agent timeout waiting for {:?} to become idle — proceeding anyway", path);
+                tracing::warn!("Agent timeout waiting for {:?} to become idle — proceeding anyway", path);
                 break;
             }
             let state = self
@@ -134,7 +134,7 @@ impl AgentContext {
                     }
                 }
                 _ => {
-                    log::debug!("Agent continuing on {:?} (idle)", path);
+                    tracing::debug!("Agent continuing on {:?} (idle)", path);
                     break;
                 }
             }

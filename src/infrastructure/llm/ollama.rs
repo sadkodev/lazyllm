@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::pin::Pin;
 
 use crate::application::ports::llm_provider::{LlmProvider, StatusLLM, ModelInfo};
+use tracing::{info, warn, error};
 use crate::domain::llm::{LlmError, LlmRequest};
 
 pub struct OllamaProvider {
@@ -41,6 +42,10 @@ struct OllamaChatRequest {
 struct OllamaOptions {
     temperature: Option<f32>,
     num_predict: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_k: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,7 +104,7 @@ impl OllamaProvider {
                     for (key, val) in info.iter() {
                         if key.ends_with(".context_length") {
                             if let Some(ctx) = val.as_u64() {
-                                log::info!(
+                                tracing::info!(
                                     "Ollama model_info {} context_length = {} for {}",
                                     key, ctx, model_name
                                 );
@@ -138,7 +143,9 @@ impl OllamaProvider {
         }
 
         // --- Priority 4: Heuristic fallback (known model families) ---
-        let fallback = if model_name.contains("gemma3") || model_name.contains("gemma-3") {
+        let fallback = if model_name.contains("gemma4") || model_name.contains("gemma-4") {
+            131072
+        } else if model_name.contains("gemma3") || model_name.contains("gemma-3") {
             131072
         } else if model_name.contains("phi3") || model_name.contains("phi4") {
             131072
@@ -153,7 +160,7 @@ impl OllamaProvider {
         } else {
             8192
         };
-        log::warn!(
+        tracing::warn!(
             "Ollama fallback context limit {} for model '{}'",
             fallback, model_name
         );
@@ -185,16 +192,28 @@ impl LlmProvider for OllamaProvider {
             }
         }).collect();
 
+        let is_gemma4 = self.model.contains("gemma4") || self.model.contains("gemma-4");
+        let ollama_options = OllamaOptions {
+            temperature: Some(request.temperature),
+            num_predict: Some(request.max_tokens),
+            top_p: if is_gemma4 { Some(0.95) } else { None },
+            top_k: if is_gemma4 { Some(64) } else { None },
+        };
+
         let ollama_req = OllamaChatRequest {
             model: self.model.clone(),
             messages: ollama_messages,
             tools: None,
-            options: Some(OllamaOptions {
-                temperature: Some(request.temperature),
-                num_predict: Some(request.max_tokens),
-            }),
+            options: Some(ollama_options),
             stream: true,
         };
+
+        info!(
+            "LLM_REQ → POST {} | model={} | msgs={} | max_tok={} | temp={:.1} | top_p={:?} | top_k={:?}",
+            url, self.model, request.messages.len(), request.max_tokens, request.temperature,
+            if is_gemma4 { Some(0.95_f32) } else { None::<f32> },
+            if is_gemma4 { Some(64_u32) } else { None::<u32> }
+        );
 
         let resp = self
             .client
@@ -205,9 +224,20 @@ impl LlmProvider for OllamaProvider {
             .await
             .map_err(|e| LlmError::Transport(e.to_string()))?;
 
+        info!(
+            "LLM_REQ ← status={} | content_type={:?}",
+            resp.status(),
+            resp.headers().get("content-type").map(|v| v.to_str().unwrap_or("?"))
+        );
+
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp.text().await.unwrap_or_default();
+            error!(
+                "LLM_ERR | status={} | body_preview={}",
+                status,
+                &err_text.chars().take(200).collect::<String>()
+            );
             return Err(LlmError::Provider(format!(
                 "Ollama error ({}): {}",
                 status,
@@ -301,7 +331,8 @@ impl LlmProvider for OllamaProvider {
     fn get_context_limit(&self) -> usize {
         // Return the REAL cached limit if available; heuristic otherwise.
         self.cached_context_limit.unwrap_or_else(|| {
-            if self.model.contains("gemma3") || self.model.contains("gemma-3") { 131072 }
+            if self.model.contains("gemma4") || self.model.contains("gemma-4") { 131072 }
+            else if self.model.contains("gemma3") || self.model.contains("gemma-3") { 131072 }
             else if self.model.contains("phi3") || self.model.contains("phi4") { 131072 }
             else if self.model.contains("llama3") || self.model.contains("llama-3") { 131072 }
             else if self.model.contains("mistral") || self.model.contains(" Mixtral") { 131072 }

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use tracing::{info, warn};
 use futures::{Stream, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -272,8 +273,12 @@ impl ChatService {
         let mut messages = Vec::new();
         let mut system_content = String::new();
         let model_name = self.current_model.name().to_lowercase();
+        let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
         let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
         let max_history = if is_small { 8 } else { 20 };
+        if is_gemma4 {
+            system_content.push_str("<|think|>\n");
+        }
         self.build_constitution_block(&mut system_content);
         self.build_ground_truth_block(&mut system_content);
         self.build_tools_block(&mut system_content);
@@ -449,11 +454,23 @@ impl ChatService {
             }
         }
 
+        let model_name = self.current_model.name();
+        let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
+
+        let base_max_tokens = active_chat.model().max_tokens().unwrap_or(2048);
+        let max_tokens = if is_gemma4 { base_max_tokens * 2 } else { base_max_tokens };
+
         let request = crate::domain::llm::LlmRequest {
             messages,
-            max_tokens: active_chat.model().max_tokens().unwrap_or(2048),
+            max_tokens,
             temperature: active_chat.model().temperature(),
         };
+
+        let sys_content = request.messages.first().map(|m| m.content.len()).unwrap_or(0);
+        info!(
+            "REQ_BUILD | model={} | history_msgs={} | sys_prompt_chars={} | gemma4_think={}",
+            model_name, request.messages.len(), sys_content, is_gemma4
+        );
 
         self.chats.insert(active_id_clone.clone(), active_chat);
 
@@ -547,6 +564,42 @@ impl ChatService {
         }, i))
     }
 
+    fn strip_thinking_blocks(text: &str) -> (String, usize) {
+        let mut result = String::with_capacity(text.len());
+        let mut thinking_content = String::new();
+        let mut skip = false;
+        let mut in_thought = false;
+        let mut i = 0;
+        let chars: Vec<char> = text.chars().collect();
+        while i < chars.len() {
+            if i + 11 < chars.len()
+                && chars[i..i+11].iter().collect::<String>() == "<|channel|>"
+            {
+                skip = true;
+                in_thought = true;
+                i += 11;
+                continue;
+            }
+            if i + 10 < chars.len()
+                && chars[i..i+10].iter().collect::<String>() == "<channel|>"
+            {
+                skip = false;
+                in_thought = false;
+                i += 10;
+                continue;
+            }
+            if in_thought {
+                thinking_content.push(chars[i]);
+            }
+            if !skip {
+                result.push(chars[i]);
+            }
+            i += 1;
+        }
+        let removed = text.len().saturating_sub(result.len());
+        (result, removed)
+    }
+
     pub async fn finalize_ai_response(
         &mut self,
         full_response: String,
@@ -561,7 +614,20 @@ impl ChatService {
             .remove(&active_id)
             .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
 
-        chat.add_message(MessageRole::Assistant, &full_response)
+        let raw_len = full_response.len();
+        let (cleaned, stripped_chars) = Self::strip_thinking_blocks(&full_response);
+        let clean_len = cleaned.len();
+        info!(
+            "LLM_FINALIZE | raw={}chars | clean={}chars | stripped={}chars",
+            raw_len, clean_len, stripped_chars
+        );
+        let cleaned = if clean_len == 0 && stripped_chars > 0 {
+            info!("LLM_FINALIZE | EMPTY after stripping — falling back to raw response");
+            full_response.clone()
+        } else {
+            cleaned
+        };
+        chat.add_message(MessageRole::Assistant, &cleaned)
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
         self.chat_repository
             .save_chat(&chat)

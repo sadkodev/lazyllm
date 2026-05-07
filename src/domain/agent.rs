@@ -100,7 +100,7 @@ impl AgentRegistry {
                             registry.agents.insert(agent.id.clone(), agent);
                         }
                         Err(e) => {
-                            log::warn!("Failed to parse agent file {:?}: {}", path, e);
+                            tracing::warn!("Failed to parse agent file {:?}: {}", path, e);
                         }
                     }
                 }

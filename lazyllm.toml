@@ -7,6 +7,18 @@ default_model = "qwen3:4b"
 models = ["qwen3:4b", "cursor_p:latest"]
 timeout = 30
 
+[models.overrides."gemma4:e4b"]
+auto_think = true
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
+[models.overrides.gemma4]
+auto_think = true
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
 [ui]
 theme = "piponight"
 vim_mode = true

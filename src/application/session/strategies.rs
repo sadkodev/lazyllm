@@ -23,7 +23,9 @@ impl AdaptiveTokenCounter {
     /// Falls back to 4.0 for unknown models.
     pub fn set_model(&self, model_name: &str) {
         let lower = model_name.to_lowercase();
-        let factor = if lower.contains("gemma3") || lower.contains("gemma-3") {
+        let factor = if lower.contains("gemma4") || lower.contains("gemma-4") {
+            3.2
+        } else if lower.contains("gemma3") || lower.contains("gemma-3") {
             3.2
         } else if lower.contains("qwen") {
             3.0

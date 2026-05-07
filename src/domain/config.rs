@@ -41,6 +41,8 @@ pub struct GlobalConfig {
     pub session: SessionConfig,
     #[serde(default)]
     pub commands: CommandsConfig,
+    #[serde(default)]
+    pub models: ModelOverridesConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -220,7 +222,7 @@ impl CommandsConfig {
             _ => return None,
         };
         let name_lower = name.to_lowercase();
-        log::debug!("find_command: looking for '{}' trigger='{}' user_count={} builtin_count={}",
+        tracing::debug!("find_command: looking for '{}' trigger='{}' user_count={} builtin_count={}",
             name, trigger, user_commands.len(), builtin.len());
         let result = user_commands.iter()
             .chain(builtin.iter())
@@ -229,7 +231,7 @@ impl CommandsConfig {
                     || c.aliases.iter().any(|a| a.to_lowercase() == name_lower)
             })
             .cloned();
-        log::debug!("find_command: result={:?}", result.as_ref().map(|c| &c.name));
+        tracing::debug!("find_command: result={:?}", result.as_ref().map(|c| &c.name));
         result
     }
 
@@ -524,6 +526,20 @@ impl Default for CommandModeShortcuts {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ModelOverride {
+    pub auto_think: Option<bool>,
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub top_k: Option<u32>,
+    pub max_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ModelOverridesConfig {
+    pub overrides: HashMap<String, ModelOverride>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum SessionStorageType {
     #[serde(rename = "sqlite")]
@@ -707,6 +723,7 @@ impl Default for GlobalConfig {
             shortcuts: ShortcutConfig::default(),
             session: SessionConfig::default(),
             commands: CommandsConfig::default(),
+            models: ModelOverridesConfig::default(),
         }
     }
 }

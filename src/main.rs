@@ -27,7 +27,7 @@ fn cleanup_terminal() {
 fn setup_panic_hook() {
     std::panic::set_hook(Box::new(|panic_info| {
         cleanup_terminal();
-        log::error!("Application panicked: {}", panic_info);
+        tracing::error!("Application panicked: {}", panic_info);
         std::process::exit(1);
     }));
 }
@@ -37,13 +37,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     if cli.debug {
-        env_logger::Builder::new()
-            .filter_level(log::LevelFilter::Debug)
-            .filter_level(log::LevelFilter::Info)
-            .format_timestamp_secs()
-            .target(env_logger::Target::Stderr)
+        use tracing_subscriber::prelude::*;
+        use tracing_subscriber::fmt;
+
+        let log_dir = std::path::PathBuf::from("/tmp/opencode");
+        std::fs::create_dir_all(&log_dir).ok();
+        let file_appender = tracing_appender::rolling::never(&log_dir, "request.log");
+        let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+        Box::leak(Box::new(guard));
+
+        let file_layer = fmt::layer()
+            .with_writer(non_blocking)
+            .with_ansi(false)
+            .with_target(false)
+            .with_thread_ids(false)
+            .compact();
+
+        tracing_subscriber::registry()
+            .with(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .with(file_layer)
             .init();
-        log::info!("Debug logging enabled (--debug)");
     }
 
     setup_panic_hook();
@@ -74,10 +87,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("lazyllm/agent/agents");
     if let Err(e) = chat_service_instance.load_agents(&agents_dir) {
-        log::warn!("Failed to load agents from {:?}: {}", agents_dir, e);
+        tracing::warn!("Failed to load agents from {:?}: {}", agents_dir, e);
     } else {
         let count = chat_service_instance.agent_registry().count();
-        log::info!("Loaded {} agents from {:?}", count, agents_dir);
+        tracing::info!("Loaded {} agents from {:?}", count, agents_dir);
     }
 
     // Shared IPC channel: tools write AgentCommands here, nvim reads them

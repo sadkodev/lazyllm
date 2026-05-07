@@ -47,11 +47,11 @@ impl IpcServer {
         let mut permissions = metadata.permissions();
         permissions.set_mode(0o600);
         std::fs::set_permissions(&self.socket_path, permissions)?;
-        log::info!("IPC server listening on {:?}", self.socket_path);
+        tracing::info!("IPC server listening on {:?}", self.socket_path);
 
         loop {
             let (stream, _) = listener.accept().await?;
-            log::info!("Neovim client connecting...");
+            tracing::info!("Neovim client connecting...");
 
             let ctx = self.agent_ctx.clone();
             let tx = self.event_tx.clone();
@@ -68,7 +68,7 @@ fn encode_cmd(cmd: &AgentCommand) -> Vec<u8> {
     buf.extend_from_slice(&len.to_be_bytes());
     buf.extend_from_slice(&bytes);
     let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
-    log::debug!("encode_cmd {} bytes: {}", hex.len()/2, hex);
+    tracing::debug!("encode_cmd {} bytes: {}", hex.len()/2, hex);
     buf
 }
 
@@ -100,12 +100,12 @@ async fn handle(
     let nvim_cwd = match read_msg(&mut stream).await {
         Ok(EditorEvent::Handshake { cwd }) => cwd,
         Ok(other) => {
-            log::warn!("Expected Handshake, got {:?}", other);
+            tracing::warn!("Expected Handshake, got {:?}", other);
             let _ = event_tx.send(AppEvent::EditorEvent(other)).await;
             String::new()
         }
         Err(e) => {
-            log::error!("Handshake read error: {}", e);
+            tracing::error!("Handshake read error: {}", e);
             let _ = stream.write_all(&encode_cmd(&AgentCommand::HandshakeResult {
                 accepted: false,
                 our_cwd,
@@ -121,7 +121,7 @@ async fn handle(
 
     let accepted = nvim_canon == our_canon;
 
-    log::info!(
+    tracing::info!(
         "Handshake: nvim={} our={} accepted={}",
         nvim_canon.display(), our_canon.display(), accepted
     );
@@ -131,19 +131,19 @@ async fn handle(
         accepted,
         our_cwd: our_cwd.clone(),
     })).await {
-        log::error!("Failed to send handshake result: {}", e);
+        tracing::error!("Failed to send handshake result: {}", e);
         return;
     }
 
     if !accepted {
-        log::info!(
+        tracing::info!(
             "Rejected connection: project mismatch (nvim={}, lazyllm={})",
             nvim_canon.display(), our_canon.display()
         );
         return;
     }
 
-    log::info!("Handshake accepted");
+    tracing::info!("Handshake accepted");
     let _ = event_tx.send(AppEvent::EditorEvent(
         EditorEvent::Handshake { cwd: our_cwd }
     )).await;
@@ -163,7 +163,7 @@ async fn handle(
         let mut rx = per_client_rx;
         while let Some(cmd) = rx.recv().await {
             if let Err(e) = write_half.write_all(&encode_cmd(&cmd)).await {
-                log::error!("Write error: {}", e);
+                tracing::error!("Write error: {}", e);
                 break;
             }
         }
@@ -174,24 +174,24 @@ async fn handle(
     while let Some(result) = framed.next().await {
         match result {
             Ok(event) => {
-                log::info!("📝 nvim event: {:?}", event);
+                tracing::info!("📝 nvim event: {:?}", event);
                 process_event(&event, &agent_ctx).await;
                 let _ = event_tx.send(AppEvent::EditorEvent(event)).await;
             }
             Err(e) => {
-                log::error!("Read error: {}", e);
+                tracing::error!("Read error: {}", e);
                 break;
             }
         }
     }
 
-    log::info!("Neovim client disconnected");
+    tracing::info!("Neovim client disconnected");
 }
 
 async fn process_event(event: &EditorEvent, ctx: &AgentContext) {
     match event {
         EditorEvent::Handshake { .. } => {
-            log::debug!("Handshake event in process_event (should not reach here)");
+            tracing::debug!("Handshake event in process_event (should not reach here)");
         }
         EditorEvent::CursorMoved { position, .. } => {
             ctx.set_position(position.clone()).await;
