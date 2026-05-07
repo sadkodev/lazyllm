@@ -1509,7 +1509,17 @@ Actividad reciente:
                     }
 
                     self.chat_area
-                        .push_message(ChatMessageType::AI, clean_content.clone());
+                        .push_message(ChatMessageType::AI, if clean_content.is_empty() {
+                            "".to_string()
+                        } else {
+                            clean_content.clone()
+                        });
+                    if clean_content.is_empty() {
+                        self.chat_area.push_message(
+                            ChatMessageType::System,
+                            "ℹ The model returned an empty response (all tokens consumed by thinking). Try a more specific question.".to_string()
+                        );
+                    }
                     self.chat_area.clear_ai_buffer();
                     // Use Ollama metrics if available, fall back to event-provided counts
                     let (chat_input, chat_output) = self.chat_area.last_token_counts();

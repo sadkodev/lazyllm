@@ -454,11 +454,24 @@ impl ChatService {
             }
         }
 
-        let model_name = self.current_model.name();
+        let model_name = self.current_model.name().to_string();
         let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
 
-        let base_max_tokens = active_chat.model().max_tokens().unwrap_or(2048);
-        let max_tokens = if is_gemma4 { base_max_tokens * 2 } else { base_max_tokens };
+        let context_limit = self.llm_provider.get_context_limit();
+
+        let prompt_chars: usize = messages.iter().map(|m| m.content.len()).sum();
+        let estimated_prompt_tokens = (prompt_chars as f32 / 4.0).ceil() as usize;
+
+        let safety_margin = 500;
+
+        let available = context_limit.saturating_sub(estimated_prompt_tokens + safety_margin);
+        let max_tokens = available.min(16384).max(512) as u32;
+
+        info!(
+            "REQ_BUILD | model={} | msgs={} | prompt_chars={} | prompt_tok_approx={} | ctx_limit={} | max_tok={} | gemma4={}",
+            model_name, messages.len(), prompt_chars,
+            estimated_prompt_tokens, context_limit, max_tokens, is_gemma4
+        );
 
         let request = crate::domain::llm::LlmRequest {
             messages,
@@ -466,11 +479,7 @@ impl ChatService {
             temperature: active_chat.model().temperature(),
         };
 
-        let sys_content = request.messages.first().map(|m| m.content.len()).unwrap_or(0);
-        info!(
-            "REQ_BUILD | model={} | history_msgs={} | sys_prompt_chars={} | gemma4_think={}",
-            model_name, request.messages.len(), sys_content, is_gemma4
-        );
+        // REQ_BUILD logged above with dynamic max_tokens
 
         self.chats.insert(active_id_clone.clone(), active_chat);
 
@@ -614,20 +623,26 @@ impl ChatService {
             .remove(&active_id)
             .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
 
-        let raw_len = full_response.len();
-        let (cleaned, stripped_chars) = Self::strip_thinking_blocks(&full_response);
+        let stripped_metrics = full_response
+            .lines()
+            .filter(|l| !l.starts_with("__OLLAMA_METRICS__:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let raw_len = stripped_metrics.len();
+        let (cleaned, stripped_chars) = Self::strip_thinking_blocks(&stripped_metrics);
         let clean_len = cleaned.len();
         info!(
-            "LLM_FINALIZE | raw={}chars | clean={}chars | stripped={}chars",
-            raw_len, clean_len, stripped_chars
+            "LLM_FINALIZE | raw={}chars | metrics_stripped={}chars | clean={}chars | thinking_stripped={}chars",
+            full_response.len(), raw_len, clean_len, stripped_chars
         );
-        let cleaned = if clean_len == 0 && stripped_chars > 0 {
+        let final_response = if clean_len == 0 && stripped_chars > 0 {
             info!("LLM_FINALIZE | EMPTY after stripping — falling back to raw response");
-            full_response.clone()
+            stripped_metrics
         } else {
             cleaned
         };
-        chat.add_message(MessageRole::Assistant, &cleaned)
+        chat.add_message(MessageRole::Assistant, &final_response)
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
         self.chat_repository
             .save_chat(&chat)
