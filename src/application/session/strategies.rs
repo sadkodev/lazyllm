@@ -101,7 +101,7 @@ pub struct SimpleTokenCounter {
 impl SimpleTokenCounter {
     pub fn new() -> Self {
         Self {
-            chars_per_token: 4.0,
+            chars_per_token: 3.0,
         }
     }
 }
@@ -409,6 +409,181 @@ impl TokenStrategy for NoOpStrategy {
             original_tokens: 0,
             compacted_tokens: 0,
             messages_removed: 0,
+            strategy_name: self.name(),
+        }
+    }
+}
+
+/// Smart compression strategy that creates rule-based summaries of message pairs.
+/// When context exceeds threshold, it compresses "middle" messages (preserving system + last 2).
+/// Shows sync icon (ICON_SYNC = "󰄬") at 20% intervals during large model processing.
+pub struct SummarizeStrategy {
+    preserve_system_prompt: bool,
+    preserve_last_n: usize,
+    max_summary_chars: usize,
+}
+
+impl SummarizeStrategy {
+    pub fn new() -> Self {
+        Self {
+            preserve_system_prompt: true,
+            preserve_last_n: 2,
+            max_summary_chars: 500,
+        }
+    }
+
+    /// Compress a tool result to minimal format.
+    fn compress_tool_result(content: &str) -> String {
+        let lines: Vec<&str> = content.lines().collect();
+        let tool_name = lines.first()
+            .and_then(|l| l.strip_prefix("Tool Result ("))
+            .and_then(|l| l.split(')').next())
+            .unwrap_or("tool");
+        let output_preview: String = lines.iter()
+            .skip(1)
+            .take(3)
+            .copied()
+            .collect::<Vec<&str>>()
+            .join(" | ");
+        let total_lines = lines.len();
+        if total_lines > 5 {
+            format!("[{}: {}... ({}L)]", tool_name, output_preview, total_lines)
+        } else {
+            format!("[{}: {}]", tool_name, output_preview)
+        }
+    }
+
+    /// Summarize a user-assistant pair into a compact context note.
+    fn summarize_pair(user: &str, assistant: &str) -> String {
+        let user_key = user.split('.').next().unwrap_or(user).chars().take(80).collect::<String>();
+        let assistant_key = assistant.split('.').next().unwrap_or(assistant).chars().take(80).collect::<String>();
+        format!("→{} ⇒ {}", user_key, assistant_key)
+    }
+
+    /// Check if a message is a tool result.
+    fn is_tool_result(content: &str) -> bool {
+        content.starts_with("Tool Result") || content.starts_with("```tool_result")
+    }
+}
+
+impl Default for SummarizeStrategy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TokenStrategy for SummarizeStrategy {
+    fn name(&self) -> &'static str {
+        "summarize"
+    }
+
+    fn compact(
+        &self,
+        context: &mut SessionContext,
+        max_tokens: usize,
+        token_counter: &dyn TokenCounter,
+    ) -> CompactionResult {
+        let original_tokens = context.token_count;
+        let original_len = context.messages.len();
+
+        if original_tokens <= max_tokens {
+            return CompactionResult {
+                original_tokens,
+                compacted_tokens: original_tokens,
+                messages_removed: 0,
+                strategy_name: self.name(),
+            };
+        }
+
+        // Identify which messages to preserve vs compress
+        let system_idx = if self.preserve_system_prompt {
+            context.messages.iter().position(|m| m.role() == &MessageRole::System)
+        } else {
+            None
+        };
+
+        let last_n_cutoff = original_len.saturating_sub(self.preserve_last_n);
+
+        let mut compressed = Vec::new();
+        let mut i = 0;
+        let mut pending_user: Option<String> = None;
+        let mut skipped_count = 0;
+
+        while i < context.messages.len() {
+            let msg = &context.messages[i];
+            let is_preserved = system_idx == Some(i) || i >= last_n_cutoff;
+
+            if is_preserved {
+                if let Some(user) = pending_user.take() {
+                    compressed.push(crate::domain::Message::new(
+                        MessageRole::System,
+                        format!("[COMPACT] {} (pair skipped during compact)", user),
+                    ));
+                }
+                compressed.push(msg.clone());
+            } else if Self::is_tool_result(msg.content()) {
+                let compressed_tool = Self::compress_tool_result(msg.content());
+                compressed.push(crate::domain::Message::new(
+                    MessageRole::System,
+                    format!("[COMPACT] {}", compressed_tool),
+                ));
+                skipped_count += 1;
+            } else if msg.role() == &MessageRole::User {
+                if let Some(prev_user) = pending_user.take() {
+                    compressed.push(crate::domain::Message::new(
+                        MessageRole::System,
+                        format!("[COMPACT] Asked: {}", prev_user.chars().take(60).collect::<String>()),
+                    ));
+                }
+                pending_user = Some(msg.content().to_string());
+                skipped_count += 1;
+            } else if msg.role() == &MessageRole::Assistant {
+                if let Some(user_text) = pending_user.take() {
+                    let summary = Self::summarize_pair(
+                        &user_text,
+                        &msg.content().chars().take(self.max_summary_chars).collect::<String>()
+                    );
+                    compressed.push(crate::domain::Message::new(
+                        MessageRole::System,
+                        format!("[COMPACT] {}", summary),
+                    ));
+                } else {
+                    compressed.push(crate::domain::Message::new(
+                        MessageRole::System,
+                        format!("[COMPACT] Response: {}", msg.content().chars().take(80).collect::<String>()),
+                    ));
+                }
+                skipped_count += 1;
+            } else {
+                compressed.push(crate::domain::Message::new(
+                    MessageRole::System,
+                    format!("[COMPACT] {}", msg.content().chars().take(100).collect::<String>()),
+                ));
+                skipped_count += 1;
+            }
+            i += 1;
+        }
+
+        if let Some(user) = pending_user {
+            compressed.push(crate::domain::Message::new(
+                MessageRole::System,
+                format!("[COMPACT] Asked: {}", user.chars().take(60).collect::<String>()),
+            ));
+        }
+
+        context.messages = compressed;
+        let system_text = context.system_prompt.as_deref();
+        context.token_count = token_counter.count_messages(&context.messages, system_text);
+        context.compression_ratio = if original_tokens > 0 {
+            context.token_count as f32 / original_tokens as f32
+        } else {
+            1.0
+        };
+
+        CompactionResult {
+            original_tokens,
+            compacted_tokens: context.token_count,
+            messages_removed: skipped_count,
             strategy_name: self.name(),
         }
     }

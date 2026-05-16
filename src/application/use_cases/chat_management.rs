@@ -1,7 +1,6 @@
 use async_trait::async_trait;
-use tracing::{info, warn};
+use tracing::info;
 use futures::{Stream, StreamExt};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,12 +9,20 @@ use tokio::fs;
 
 use crate::{
     application::ports::llm_provider::LlmProvider,
-    application::tool_executor::{ToolExecutor, ToolRequest},
-    domain::{agent::{Agent, AgentRegistry}, chat::Chat, message::MessageRole, model::Model, tool::Tool, plan::Plan},
+    application::tool_executor::ToolExecutor,
+    application::background::{BgTask, OllamaEmbedder, RagRetriever},
+    application::agent_router::{AgentRouter, PipelineType},
+    application::pipeline_executor::PipelineExecutor,
+    application::agent_loop::AgentLoop,
+    domain::{agent::{Agent, AgentRegistry}, chat::Chat, message::MessageRole, model::Model, plan::Plan},
+    domain::llm::ToolDefinition,
     infrastructure::security::Sandbox,
+    ui::event::AppEvent,
+    ui::tool_permissions::ToolPermissions,
 };
+use crate::tool_system::tool_trait::Tool;
+use crate::ui::components::AgentMode;
 
-/// Errors that can occur in the chat service.
 #[derive(Debug, Error)]
 pub enum ChatServiceError {
     #[error("Chat not found: {0}")]
@@ -28,7 +35,6 @@ pub enum ChatServiceError {
     RepositoryError(String),
 }
 
-/// Abstraction for chat persistence.
 #[async_trait]
 pub trait ChatRepository {
     async fn save_chat(&self, chat: &Chat) -> Result<(), String>;
@@ -37,7 +43,6 @@ pub trait ChatRepository {
     async fn list_chats(&self) -> Result<Vec<String>, String>;
 }
 
-/// Service for managing chat interactions.
 pub struct ChatService {
     llm_provider: Box<dyn LlmProvider + Send + Sync>,
     chat_repository: Box<dyn ChatRepository + Send + Sync>,
@@ -47,15 +52,23 @@ pub struct ChatService {
     chats: HashMap<String, Chat>,
     root_path: PathBuf,
     master_prompt: Option<String>,
-    editor_context: Option<String>,
     agent_registry: AgentRegistry,
     active_agent: Option<String>,
     tool_executor: ToolExecutor,
     current_plan: Option<Plan>,
+    last_system_prompt_tokens: usize,
+    bg_tx: Option<tokio::sync::mpsc::Sender<BgTask>>,
+    rag_retriever: Option<RagRetriever>,
+    vector_store: Option<Arc<tokio::sync::Mutex<dyn crate::infrastructure::rag::VectorStore>>>,
+    embedder: OllamaEmbedder,
+    user_profile_ctx: Option<String>,
+    agent_router: AgentRouter,
+    pipeline_executor: Option<PipelineExecutor>,
+    experimental_multi_agent: bool,
+    tool_permissions: std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>,
 }
 
 impl ChatService {
-    /// Creates a new chat service.
     pub fn new(
         llm_provider: Box<dyn LlmProvider + Send + Sync>,
         chat_repository: Box<dyn ChatRepository + Send + Sync>,
@@ -71,11 +84,20 @@ impl ChatService {
             chats: HashMap::new(),
             root_path: root_path.clone(),
             master_prompt: None,
-            editor_context: None,
             agent_registry: AgentRegistry::new(),
             active_agent: None,
             tool_executor: ToolExecutor::new(root_path),
             current_plan: None,
+            last_system_prompt_tokens: 0,
+            bg_tx: None,
+            rag_retriever: Some(RagRetriever::new()),
+            vector_store: None,
+            embedder: OllamaEmbedder::new(),
+            user_profile_ctx: None,
+            agent_router: AgentRouter::new(),
+            pipeline_executor: None,
+            experimental_multi_agent: false,
+            tool_permissions: std::sync::Arc::new(tokio::sync::Mutex::new(ToolPermissions::new())),
         }
     }
 
@@ -83,20 +105,62 @@ impl ChatService {
         self.secondary_model = Some(model);
     }
 
-    pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { self.tool_executor.tools() }
+    pub fn attach_background(&mut self, tx: tokio::sync::mpsc::Sender<BgTask>) {
+        self.bg_tx = Some(tx);
+    }
 
+    pub fn set_user_profile_ctx(&mut self, ctx: String) {
+        self.user_profile_ctx = Some(ctx);
+    }
+
+    pub fn attach_vector_store(
+        &mut self,
+        store: Arc<tokio::sync::Mutex<dyn crate::infrastructure::rag::VectorStore>>,
+    ) {
+        self.vector_store = Some(store);
+    }
+
+    pub fn set_tool_permissions(&mut self, perms: std::sync::Arc<tokio::sync::Mutex<crate::ui::tool_permissions::ToolPermissions>>) {
+        self.tool_permissions = perms;
+    }
+
+    pub fn enable_multi_agent(&mut self, experimental: bool) {
+        self.experimental_multi_agent = experimental;
+        if experimental {
+            let tool_exec = Arc::new(self.tool_executor.clone());
+            let pipeline_exec = PipelineExecutor::new(tool_exec);
+            self.pipeline_executor = Some(pipeline_exec);
+            tracing::info!("MULTI_AGENT | enabled with PipelineExecutor");
+        } else {
+            self.pipeline_executor = None;
+        }
+    }
+
+    pub fn is_multi_agent_enabled(&self) -> bool {
+        self.experimental_multi_agent
+    }
+
+    pub fn route_message(&self, user_message: &str) -> PipelineType {
+        self.agent_router.route(user_message, "")
+    }
+
+    pub fn enqueue_index(&self, task: BgTask) {
+        if let Some(ref tx) = self.bg_tx {
+            let _ = tx.try_send(task);
+        }
+    }
+
+    pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { self.tool_executor.tools() }
 
     pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
         self.tool_executor.register_tool(tool);
     }
 
-    /// Load agents from the filesystem directory.
     pub fn load_agents(&mut self, agents_dir: &std::path::Path) -> Result<(), String> {
         self.agent_registry = AgentRegistry::load_all(agents_dir).map_err(|e| e.to_string())?;
         Ok(())
     }
 
-    /// Set the active agent by ID (persistent until reset).
     pub fn set_active_agent(&mut self, agent_id: &str) -> Result<(), String> {
         if self.agent_registry.find(agent_id).is_some() {
             self.active_agent = Some(agent_id.to_string());
@@ -106,17 +170,14 @@ impl ChatService {
         }
     }
 
-    /// Clear the active agent (return to default orchestrator).
     pub fn clear_active_agent(&mut self) {
         self.active_agent = None;
     }
 
-    /// Get the currently active agent (if any).
     pub fn active_agent(&self) -> Option<&Agent> {
         self.active_agent.as_ref().and_then(|id| self.agent_registry.find(id))
     }
 
-    /// List all available agents.
     pub fn list_agents(&self) -> Vec<&Agent> {
         self.agent_registry.list()
     }
@@ -127,10 +188,6 @@ impl ChatService {
 
     pub fn set_master_prompt(&mut self, prompt: String) {
         self.master_prompt = Some(prompt);
-    }
-
-    pub fn set_editor_context(&mut self, context: String) {
-        self.editor_context = Some(context);
     }
 
     pub fn set_plan(&mut self, plan: Plan) {
@@ -145,12 +202,10 @@ impl ChatService {
         self.current_plan = None;
     }
 
-    /// Replaces the active LLM provider (hot-swap).
     pub fn set_provider(&mut self, provider: Box<dyn LlmProvider + Send + Sync>) {
         self.llm_provider = provider;
     }
 
-    /// Initializes the chat service by loading existing chats or creating a default one.
     pub async fn initialize(&mut self) -> Result<(), ChatServiceError> {
         let chat_ids = self
             .chat_repository
@@ -181,10 +236,10 @@ impl ChatService {
                 self.set_active_chat(new_chat_id)?;
             }
         }
+        self.warm_cache().await;
         Ok(())
     }
 
-    /// Resolves @mentions in the content and returns the enriched prompt.
     async fn process_mentions(&self, content: &str) -> String {
         let mut enriched_content = content.to_string();
         let mut attachments = String::new();
@@ -210,7 +265,6 @@ impl ChatService {
         enriched_content
     }
 
-    /// Creates a new chat session and sets it as active.
     pub async fn create_new_chat_session(&mut self, id: String) -> Result<(), ChatServiceError> {
         if self.chats.contains_key(&id) {
             return Err(ChatServiceError::DomainError(format!(
@@ -269,26 +323,80 @@ impl ChatService {
             .map_err(|e| ChatServiceError::ProviderError(e.to_string()))
     }
 
-    fn build_conversation_messages(&self, chat: &Chat) -> Vec<crate::domain::llm::LlmMessage> {
+    async fn build_conversation_messages(&self, chat: &Chat, agent_mode: AgentMode) -> Result<(Vec<crate::domain::llm::LlmMessage>, usize), ChatServiceError> {
         let mut messages = Vec::new();
         let mut system_content = String::new();
         let model_name = self.current_model.name().to_lowercase();
         let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
         let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
-        let max_history = if is_small { 8 } else { 20 };
+        let context_limit = self.llm_provider.get_context_limit();
+        let max_history = if is_small { 6 } else { 16 };
+
         if is_gemma4 {
             system_content.push_str("<|think|>\n");
         }
-        self.build_constitution_block(&mut system_content);
-        self.build_ground_truth_block(&mut system_content);
-        self.build_tools_block(&mut system_content);
-        self.build_editor_context_block(&mut system_content);
-        self.build_agent_role_block(&mut system_content);
+
+        if is_small {
+            system_content.push_str("You are lazyllm, a CLI coding assistant.
+Use the provided tool calling mechanism to run commands, edit code, and write files.
+If unsure about flags, run --help first. Never invent arguments.
+Before searching: ls/tree the directory first. Never guess file locations.
+Never search in dist/, build/, target/, node_modules/ — those are build output. Source is in src/.
+Show every command you run using shell_command with a $ prefix. Always end with a summary of what you did.
+
+");
+        } else {
+            system_content.push_str("You are lazyllm, a CLI coding assistant. Help with software engineering using the tools available.
+
+# Output Style
+Show every command you execute with a $ prefix (e.g., `$ git diff --stat`). Include the output inline below each command. Add a short 1-line narration between steps explaining what you are checking or doing next. Use backticks for file paths, command names, and code references. Always end your response with a bullet-point summary of changes, actions taken, or key results. Be direct and structured — no filler, but always show your process.
+
+# Tools
+Use the native tool calling mechanism when you need to inspect, edit, or run code. You will receive the result, then respond.
+
+# Explore First
+Before searching or editing, ALWAYS explore the relevant directory with `ls`, `tree`, or `find` to understand the project structure. Never guess file locations or run broad searches without first scoping the codebase.
+
+# Ignore Directories
+NEVER search or edit in build/ignored directories listed in ENV `Ignore:` (e.g. dist/, build/, target/, node_modules/). Source code lives in src/, lib/, app/ — search there first.
+
+# Workflow
+When the user asks you to DO something (edit, write, create, fix), do it. When the user asks a QUESTION, answer it.
+For complex multi-step tasks: state your plan in 1 line, then execute. Don't ask for permission — just do it.
+Show every command you run and its output. After all commands complete, summarize what was done with bullet points listing files changed, key decisions, or results.
+If a tool call fails, try a different approach. Don't repeat the same failed call.
+
+# Tool discipline
+Only call tool functions that are listed in your available tools. If a tool name is not in your tool list, it does NOT exist — do NOT invent tool names like \"cat\", \"file_read\", \"grep\", etc. To read a file, use read_file (not shell_command cat). To run shell commands (ls, grep, find, tree, etc.), use the shell_command tool with a \"command\" parameter. To write files, use file_write. To replace lines, use file_replace.
+
+# Hardcoding Audit
+When asked to check for hardcoding: use read_file to inspect component files, then compare labels, URLs, and text against the i18n/translations file. Report findings as a table with columns: Line | Hardcoded text | Should be | Translation key. Never claim no hardcoding without actually reading the files with read_file.
+");
+            self.build_constitution_block(&mut system_content);
+            if context_limit != 8192 {
+                self.build_ground_truth_block(&mut system_content);
+            }
+            self.build_agent_role_block(&mut system_content);
+            self.build_mode_block(&mut system_content, agent_mode);
+        }
+
+        if let Some(ref profile_ctx) = self.user_profile_ctx {
+            if !profile_ctx.is_empty() {
+                system_content.push_str("\n## USER CONTEXT (learned from your work):\n");
+                system_content.push_str(profile_ctx);
+                system_content.push('\n');
+            }
+        }
+
+        let system_prompt_tokens = system_content.len() / 3;
+        let sys_len = system_content.len();
+
         messages.push(crate::domain::llm::LlmMessage {
             role: MessageRole::System,
             content: system_content,
             tool_call_id: None,
             tool_name: None,
+            tool_calls: None,
         });
         let history = chat.messages();
         let skip = if history.len() > max_history {
@@ -296,15 +404,134 @@ impl ChatService {
         } else {
             0
         };
-        for msg in history.iter().skip(skip) {
+        const TOOL_RESULT_BUDGET: usize = 10_000;
+        const TOOL_RESULT_MAX_PER_MSG: usize = 2_000;
+        const DEDUP_MIN_LEN: usize = 100;
+        let mut tool_budget_used: usize = 0;
+        let history_slice = &history[skip..];
+        let last_idx = history_slice.len().saturating_sub(1);
+
+        let tool_msg_indices: Vec<usize> = history_slice.iter().enumerate()
+            .filter(|(_, m)| m.role() == &MessageRole::Tool)
+            .map(|(i, _)| i)
+            .collect();
+        let mut collapsed: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for &idx in &tool_msg_indices {
+            if collapsed.contains(&idx) { continue; }
+            let content = history_slice[idx].content();
+            if content.len() < DEDUP_MIN_LEN { continue; }
+            let fingerprint = &content[..content.ceil_char_boundary(DEDUP_MIN_LEN.min(content.len()))];
+            for &later_idx in &tool_msg_indices {
+                if later_idx <= idx { continue; }
+                if history_slice[later_idx].content().contains(fingerprint) {
+                    collapsed.insert(idx);
+                    break;
+                }
+            }
+        }
+
+        for (i, msg) in history_slice.iter().enumerate() {
+            let is_recent = i >= last_idx.saturating_sub(2);
+            let content = match msg.role() {
+                MessageRole::Tool => {
+                    let raw = msg.content();
+                    if collapsed.contains(&i) && !is_recent {
+                        format!("[Duplicate tool result omitted — see later output]")
+                    } else if is_recent {
+                        raw.to_string()
+                    } else if raw.len() > TOOL_RESULT_MAX_PER_MSG {
+                        let truncated = format!(
+                            "{}\n[...truncated {} chars, use shell_command cat to inspect]",
+                            &raw[..raw.ceil_char_boundary(TOOL_RESULT_MAX_PER_MSG)],
+                            raw.len().saturating_sub(TOOL_RESULT_MAX_PER_MSG)
+                        );
+                        truncated
+                    } else {
+                        raw.to_string()
+                    }
+                }
+                MessageRole::Assistant => {
+                    let raw = msg.content();
+                    if !is_recent && raw.contains("<thinking>") {
+                        crate::ui::strip_thinking_blocks(raw).0
+                    } else {
+                        raw.to_string()
+                    }
+                }
+                _ => msg.content().to_string(),
+            };
+            let final_content = if msg.role() == &MessageRole::Tool && !is_recent {
+                let content_len = content.len();
+                if tool_budget_used + content_len > TOOL_RESULT_BUDGET {
+                    let remaining = TOOL_RESULT_BUDGET.saturating_sub(tool_budget_used);
+                    if remaining > 200 {
+                        format!("{}\n[...budget exceeded]", &content[..content.ceil_char_boundary(remaining)])
+                    } else {
+                        "[Tool result omitted to save context]".to_string()
+                    }
+                } else {
+                    tool_budget_used += content_len;
+                    content
+                }
+            } else {
+                content
+            };
             messages.push(crate::domain::llm::LlmMessage {
                 role: msg.role().clone(),
-                content: msg.content().to_string(),
+                content: final_content,
                 tool_call_id: msg.tool_call_id.clone(),
                 tool_name: msg.tool_name.clone(),
+                tool_calls: None,
             });
         }
-        messages
+        {
+            let history_len: usize = history_slice.iter().map(|m| m.content().len()).sum();
+            let total_prompt_chars = sys_len + history_len;
+            info!(
+                "PROMPT_BUDGET | sys={}chars/~{}tok | history={}msgs/{}chars | total={}chars | max_history={} | tool_budget={}/{} | dedup_collapsed={}",
+                sys_len, system_prompt_tokens,
+                history_slice.len(), history_len,
+                total_prompt_chars,
+                max_history,
+                tool_budget_used, TOOL_RESULT_BUDGET,
+                collapsed.len()
+            );
+        }
+        if let (Some(retriever), Some(store)) = (
+            self.rag_retriever.as_ref(),
+            self.vector_store.as_ref(),
+        ) {
+            let recent_user: Vec<&str> = history.iter()
+                .rev()
+                .take(5)
+                .filter(|m| m.role == MessageRole::User)
+                .map(|m| m.content())
+                .collect();
+            if !recent_user.is_empty() {
+                let query = recent_user.join(" ");
+                match retriever.retrieve(&query, store, &self.embedder, 3).await {
+                    Ok(results) if !results.is_empty() => {
+                        tracing::info!("RAG_RETRIEVED | query_chars={} | hits={}", query.len(), results.len());
+                        let mut rag_block = format!("
+## RELEVANT PAST CONTEXT (from previous conversations):
+");
+                        for (i, r) in results.iter().take(3).enumerate() {
+                            rag_block.push_str(&format!("{}) {}
+", i + 1, &r.text[..r.text.len().min(300)]));
+                        }
+                        if let Some(first) = messages.first_mut() {
+                            if first.role == MessageRole::System {
+                                first.content.push_str(&rag_block);
+                            }
+                        }
+                    }
+                    Ok(_) => tracing::debug!("RAG_NO_HITS | query='{}'", &query[..query.len().min(40)]),
+                    Err(e) => tracing::warn!("RAG_RETRIEVE_ERR | {}", e),
+                }
+            }
+        }
+
+        Ok((messages, system_prompt_tokens))
     }
     fn build_constitution_block(&self, buf: &mut String) {
         if let Some(ref master) = self.master_prompt {
@@ -314,109 +541,61 @@ impl ChatService {
     }
     fn build_ground_truth_block(&self, buf: &mut String) {
         let env_state = crate::infrastructure::security::SystemInfo::get_full_environment();
-        buf.push_str("## GROUND TRUTH (REALITY):\n");
+        buf.push_str("## ENV: ");
         buf.push_str(&env_state);
-        buf.push_str("\nTrust the data above over your internal training data.\n\n");
-    }
-        fn build_tools_block(&self, buf: &mut String) {
-        let tools = self.tool_executor.tools();
-        if tools.is_empty() {
-            return;
-        }
-        buf.push_str("## AVAILABLE TOOLS (with exact input format):\n");
-        for tool in tools {
-            buf.push_str(&format!("- **{}**: {}\n", tool.name(), tool.description()));
-
-            let schema = tool.input_schema();
-            if let Some(properties) = schema.get("properties").and_then(|p| p.as_object()) {
-                let required: Vec<&str> = schema
-                    .get("required")
-                    .and_then(|r| r.as_array())
-                    .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-                    .unwrap_or_default();
-
-                buf.push_str("  Fields:\n");
-                for (field_name, field_def) in properties.iter() {
-                    let is_required = required.iter().any(|r| r == field_name);
-                    let typ = field_def.get("type").and_then(|t| t.as_str()).unwrap_or("any");
-                    let desc = field_def.get("description").and_then(|d| d.as_str()).unwrap_or("");
-                    let req_marker = if is_required { " REQUIRED" } else { " optional" };
-                    let mut type_str = typ.to_string();
-                    if typ == "array" {
-                        if let Some(items) = field_def.get("items") {
-                            if let Some(item_type) = items.get("type").and_then(|t| t.as_str()) {
-                                type_str = format!("array of {}", item_type);
-                            }
-                        }
-                    }
-                    buf.push_str(&format!("    - `{}`:{} ({}) - {}\n",
-                        field_name, req_marker, type_str, desc));
-                }
-            }
-
-            if let Some(example) = Self::build_tool_example(tool.as_ref()) {
-                buf.push_str(&format!("  Example: {}\n", example));
-            }
-        }
-        buf.push_str("\n## EXECUTION RULES:\n");
-        buf.push_str("- To use a tool, use EXACTLY the field names shown above. Do NOT invent field names.\n");
-        buf.push_str("- Tool call format: ```tool_call { \"name\": \"...\", \"input\": {...} }```\n");
-        buf.push_str("- CRITICAL: Once you get a tool result, answer the user in natural language.\n");
-        buf.push_str("- If the tool returns 'Missing required fields', read the Fields list above and correct your args.\n\n");
+        buf.push_str("\n\n");
     }
 
-    fn build_tool_example(tool: &dyn crate::domain::tool::Tool) -> Option<String> {
-        let schema = tool.input_schema();
-        let properties = schema.get("properties").and_then(|p| p.as_object())?;
-        let mut ex = String::from("{");
-        for (field_name, field_def) in properties.iter() {
-            let typ = field_def.get("type").and_then(|t| t.as_str()).unwrap_or("any");
-            let placeholder = match typ {
-                "string" => {
-                    let desc = field_def.get("description").and_then(|d| d.as_str()).unwrap_or("");
-                    if desc.contains("path") { "/path/to/file".to_string() }
-                    else if desc.contains("command") || desc.contains("executable") { "ls".to_string() }
-                    else { "\"...\"".to_string() }
-                },
-                "integer" => "1".to_string(),
-                "boolean" => "true".to_string(),
-                "object" => "{}".to_string(),
-                "array" => "[\"...\"]".to_string(),
-                _ => "\"...\"".to_string(),
-            };
-            ex.push_str(&format!("\"{}\":{},", field_name, placeholder));
-        }
-        if ex.ends_with(',') {
-            ex.pop();
-        }
-        ex.push('}');
-        if !properties.is_empty() {
-            Some(format!("tool_call {{\"name\": \"{}\", \"input\": {}}}", tool.name(), ex))
-        } else {
-            None
-        }
-    }
-
-
-    fn build_editor_context_block(&self, buf: &mut String) {
-        if let Some(ref editor_ctx) = self.editor_context {
-            buf.push_str("## EDITOR CONTEXT (Neovim):\n");
-            buf.push_str(editor_ctx);
+    fn build_agent_role_block(&self, buf: &mut String) {
+        if let Some(agent) = self.active_agent() {
+            buf.push_str("\n## ROLE: ");
+            buf.push_str(&agent.render_prompt());
             buf.push('\n');
         }
     }
-    fn build_agent_role_block(&self, buf: &mut String) {
-        if let Some(agent) = self.active_agent() {
-            buf.push_str("\n=== ROLE DEFINITION ===\n");
-            buf.push_str(&agent.render_prompt());
-            buf.push_str("\n========================\n");
-            buf.push_str("You MUST operate exclusively as the role above. ");
-            buf.push_str("Your behavior and tool usage are governed by this role.\n");
+
+
+    fn build_mode_block(&self, buf: &mut String, mode: AgentMode) {
+        match mode {
+            AgentMode::None => {
+                buf.push_str("\n## MODE: CHAT\n");
+                buf.push_str("You are in CHAT mode — a general-purpose conversational assistant.\n");
+                buf.push_str("Answer questions conversationally. You have access to all tools but should use them sparingly — only for research or information lookup when needed.\n");
+                buf.push_str("This mode is NOT the coding agent. For focused coding tasks, switch modes:\n");
+                buf.push_str("- Press Tab to switch to PLAN (read + plan, no editing)\n");
+                buf.push_str("- Press Tab to switch to BUILD (full edit capabilities)\n");
+                buf.push_str("- Press Tab to switch to EXPLORE (deep codebase research)\n");
+                buf.push_str("When the user asks a direct question, answer it. When they ask you to modify code, suggest switching to BUILD mode.\n");
+            },
+            AgentMode::Plan => {
+                buf.push_str("\n## MODE: PLAN (READ-ONLY)\n");
+                buf.push_str("You are in PLAN mode — you CAN read and explore files but CANNOT edit them.\n\n");
+                buf.push_str("Available tools (ONLY these): read_file, shell_command, background_research.\n");
+                buf.push_str("You CANNOT use: file_write, file_replace, nvim_insert, nvim_replace_lines.\n\n");
+                buf.push_str("Rules:\n");
+                buf.push_str("- Respond with a numbered PLAN of steps to take.\n");
+                buf.push_str("- You MAY use read_file and shell_command to inspect the codebase and gather information.\n");
+                buf.push_str("- Use FUTURE tense for any write/edit actions: we would need to modify..., the next step would be to create...\n");
+                buf.push_str("- Never use past tense or fake completion markers for edits.\n");
+                buf.push_str("- NEVER write or edit files — you are PLANNING, not executing changes.\n");
+                buf.push_str("- Each step must mention specific files in backticks.\n");
+                buf.push_str("- End with: Press Tab to switch to Build mode to execute this plan.\n");
+            },
+            AgentMode::Build => {
+                buf.push_str("\n## MODE: BUILD\n");
+                buf.push_str("Available tools (ONLY these): read_file, shell_command, file_write, file_replace, nvim_read_file, nvim_insert, nvim_replace_lines, nvim_exec_command, nvim_get_diagnostics. You CANNOT use: background_research. NEVER invent tool names - use ONLY shell_command for all shell operations. Use read_file to read files instead of shell_command cat. If a task requires deep exploration first, say: \"Press Tab to switch to Explore mode.\"\n");
+            },
+            AgentMode::Explore => {
+                buf.push_str("\n## MODE: EXPLORE\n");
+                buf.push_str("Available tools (ONLY these): read_file, shell_command, background_research, nvim_read_file, nvim_get_diagnostics. You CANNOT use: file_write, file_replace, nvim_insert, nvim_replace_lines, nvim_exec_command. NEVER edit or create files. NEVER invent tool names - use read_file to read files, shell_command for ls, grep, find, tree. If the user asks you to edit code, say: \"Press Tab to switch to Build mode.\"\n");
+            },
         }
     }
 
 
-    /// Sends a user or system message and gets LLM response stream.
+    /// Sends a user message and streams the LLM response.
+    /// Returns a stream of content strings for backward compatibility with
+    /// internal callers (analyze_text, plan, agents).
     pub async fn send_message_stream(
         &mut self,
         content: impl Into<String>,
@@ -426,25 +605,40 @@ impl ChatService {
         ChatServiceError,
     > {
         let original_content = content.into();
-        
-        let active_id_clone = self
+
+        let active_id = self
             .active_chat_id
             .as_ref()
             .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
             .clone();
-        
+
         let mut active_chat = self
             .chats
-            .remove(&active_id_clone)
-            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id_clone.clone()))?;
+            .get(&active_id)
+            .cloned()
+            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
 
         active_chat
             .add_message(role.clone(), &original_content)
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
 
-        let mut messages = self.build_conversation_messages(&active_chat);
+        self.enqueue_index(BgTask::IndexMessage {
+            session_id: active_id.clone(),
+            workspace: String::new(),
+            role: role.clone(),
+            content: original_content.clone(),
+            message_index: active_chat.messages().len().saturating_sub(1),
+        });
 
-        // If it was a user message, enrichment with mentions is only for that role
+        if role == MessageRole::User {
+            if let Some(ref retriever) = self.rag_retriever {
+                tracing::info!("RAG_RETRIEVE | user_message_chars={}", original_content.len());
+            }
+        }
+
+        let (mut messages, system_tokens) = self.build_conversation_messages(&active_chat, AgentMode::None).await?;
+        self.last_system_prompt_tokens = system_tokens;
+
         if role == MessageRole::User {
             let processed_content = self.process_mentions(&original_content).await;
             if let Some(last) = messages.last_mut() {
@@ -456,14 +650,12 @@ impl ChatService {
 
         let model_name = self.current_model.name().to_string();
         let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
-
+        let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
         let context_limit = self.llm_provider.get_context_limit();
-
+        let system_prompt_tokens = self.last_system_prompt_tokens;
         let prompt_chars: usize = messages.iter().map(|m| m.content.len()).sum();
         let estimated_prompt_tokens = (prompt_chars as f32 / 4.0).ceil() as usize;
-
         let safety_margin = 500;
-
         let available = context_limit.saturating_sub(estimated_prompt_tokens + safety_margin);
         let max_tokens = available.min(16384).max(512) as u32;
 
@@ -473,15 +665,21 @@ impl ChatService {
             estimated_prompt_tokens, context_limit, max_tokens, is_gemma4
         );
 
+        let tool_definitions = if is_small {
+            Vec::new()
+        } else {
+            self.get_tool_definitions()
+        };
+
         let request = crate::domain::llm::LlmRequest {
             messages,
             max_tokens,
             temperature: active_chat.model().temperature(),
+            tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions) },
+            tool_choice: None,
         };
 
-        // REQ_BUILD logged above with dynamic max_tokens
-
-        self.chats.insert(active_id_clone.clone(), active_chat);
+        self.chats.insert(active_id, active_chat);
 
         let llm_stream = self
             .llm_provider
@@ -491,124 +689,156 @@ impl ChatService {
 
         Ok(Box::pin(llm_stream.map(
             move |chunk_result| match chunk_result {
-                Ok(chunk) => Ok(chunk),
+                Ok(chunk) => Ok(chunk.content),
                 Err(e) => Err(ChatServiceError::ProviderError(e.to_string())),
             },
         )))
     }
 
-    pub async fn handle_tool_calls(&mut self, text: &str) -> Option<String> {
-        let mut results = Vec::new();
-        
-        // Handle potential escaping of backticks
-        let clean_text = text.replace("\\`\\`\\`", "```");
-        let text = &clean_text;
+    /// Run the full agent loop: stream LLM response, handle tool calls, iterate.
+    /// This is the primary entry point for user-facing chat.
+    /// Returns final response content and token counts.
+    pub async fn run_agent_loop(
+        &mut self,
+        user_content: &str,
+        event_tx: tokio::sync::mpsc::Sender<AppEvent>,
+        agent_mode: AgentMode,
+    ) -> Result<crate::application::agent_loop::AgentLoopResult, ChatServiceError> {
+        let active_id = self
+            .active_chat_id
+            .as_ref()
+            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
+            .clone();
 
-        // Try to find JSON blocks both with and without backticks
-        let tags = ["```tool_call", "```json", "```"];
-        let mut current_pos = 0;
-        
-        let found_with_tags = self.find_any_start_tag(text, current_pos, &tags).is_some();
+        let mut active_chat = self
+            .chats
+            .get(&active_id)
+            .cloned()
+            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
 
-        if found_with_tags {
-            while let Some(start_match) = self.find_any_start_tag(text, current_pos, &tags) {
-                let (start_tag, start_idx) = start_match;
-                let absolute_start = start_idx + start_tag.len();
-                let end_idx = text[absolute_start..].find("```").unwrap_or(text[absolute_start..].len());
-                let raw_json = text[absolute_start..absolute_start + end_idx].trim();
-                self.process_json_block(raw_json, &mut results).await;
-                current_pos = absolute_start + end_idx + 3;
-                if current_pos >= text.len() { break; }
+        active_chat
+            .add_message(MessageRole::User, user_content)
+            .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
+
+        self.enqueue_index(BgTask::IndexMessage {
+            session_id: active_id.clone(),
+            workspace: String::new(),
+            role: MessageRole::User,
+            content: user_content.to_string(),
+            message_index: active_chat.messages().len().saturating_sub(1),
+        });
+
+        if let Some(ref retriever) = self.rag_retriever {
+            tracing::info!("RAG_RETRIEVE | user_message_chars={}", user_content.len());
+        }
+
+        let (mut messages, system_tokens) = self.build_conversation_messages(&active_chat, agent_mode).await?;
+        self.last_system_prompt_tokens = system_tokens;
+
+        let processed_content = self.process_mentions(user_content).await;
+        if let Some(last) = messages.last_mut() {
+            if last.role == MessageRole::User {
+                last.content = processed_content;
             }
+        }
+
+        let model_name = self.current_model.name().to_string();
+        let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
+        let context_limit = self.llm_provider.get_context_limit();
+        let prompt_chars: usize = messages.iter().map(|m| m.content.len()).sum();
+        let estimated_prompt_tokens = (prompt_chars as f32 / 4.0).ceil() as usize;
+        let safety_margin = 500;
+        let available = context_limit.saturating_sub(estimated_prompt_tokens + safety_margin);
+        let max_tokens = available.min(16384).max(512) as u32;
+
+        let tool_definitions = if is_small {
+            Vec::new()
         } else {
-            // Fallback: If no backticks, try to find any { ... } in the whole text
-            if let (Some(s), Some(e)) = (text.find('{'), text.rfind('}')) {
-                self.process_json_block(&text[s..=e], &mut results).await;
+            let all_defs = self.get_tool_definitions();
+            match agent_mode.allowed_tools() {
+                None => all_defs,
+                Some(allowed) if allowed.is_empty() => Vec::new(),
+                Some(allowed) => all_defs.into_iter()
+                    .filter(|d| allowed.contains(&d.name.as_str()))
+                    .collect(),
             }
+        };
+
+        let allowed_tool_names: Option<Vec<String>> = match agent_mode.allowed_tools() {
+            None => None,
+            Some(allowed) if allowed.is_empty() => Some(Vec::new()),
+            Some(allowed) => Some(allowed.iter().map(|s| s.to_string()).collect()),
+        };
+
+        info!(
+            "AGENT_LOOP_REQ | model={} | msgs={} | max_tok={} | tools={} | mode={:?} | allowed={:?}",
+            model_name, messages.len(), max_tokens, tool_definitions.len(), agent_mode, allowed_tool_names
+        );
+
+        let agent_loop = AgentLoop::new();
+        let result = agent_loop
+            .run(
+                self.llm_provider.as_ref(),
+                &self.tool_executor,
+                &mut messages,
+                &tool_definitions,
+                &allowed_tool_names,
+                &event_tx,
+                Some(self.tool_permissions.clone()),
+            )
+            .await
+            .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
+
+        let (cleaned, stripped_chars) = crate::ui::strip_thinking_blocks(&result.content);
+        let final_content = if cleaned.is_empty() && stripped_chars > 0 {
+            info!("AGENT_LOOP_FINALIZE | EMPTY after stripping — using raw response");
+            result.content.clone()
+        } else {
+            cleaned
+        };
+
+        // Guard: never persist an empty assistant message
+        if !final_content.trim().is_empty() {
+            active_chat.add_message(MessageRole::Assistant, &final_content)
+                .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
+        } else {
+            info!("AGENT_LOOP_FINALIZE | skipping empty assistant message");
         }
 
-        if results.is_empty() { None } else { Some(results.join("\n\n")) }
+        self.enqueue_index(BgTask::IndexMessage {
+            session_id: active_id.clone(),
+            workspace: String::new(),
+            role: MessageRole::Assistant,
+            content: final_content.clone(),
+            message_index: active_chat.messages().len().saturating_sub(1),
+        });
+
+        self.chats.insert(active_id, active_chat);
+
+        Ok(crate::application::agent_loop::AgentLoopResult {
+            content: final_content,
+            input_tokens: result.input_tokens,
+            output_tokens: result.output_tokens,
+        })
     }
 
-    async fn process_json_block(&self, raw_json: &str, results: &mut Vec<String>) {
-        let json_start = raw_json.find('{');
-        let json_end = raw_json.rfind('}');
-        
-        if let (Some(s), Some(e)) = (json_start, json_end) {
-            let clean_json = &raw_json[s..=e];
-            if let Ok(call) = serde_json::from_str::<Value>(clean_json) {
-                // Support Aliases: name/tool and input/parameters
-                let name = call.get("name").or_else(|| call.get("tool"))
-                    .and_then(|v| v.as_str());
-                let input = call.get("input").or_else(|| call.get("parameters"));
-
-                if let (Some(name), Some(input)) = (name, input) {
-                    if let Some(result) = self.tool_executor.execute_single(name, input.clone(), None).await {
-
-                    results.push(format!("Tool Result ({}):\n{}", name, result.output));
-                    } else {
-                        results.push(format!("Error: Tool '{}' not found", name));
-                    }
-                }
-            }
-        }
+    /// Execute a tool by name directly (for manual/user-approved actions).
+    pub async fn execute_tool_by_name(&self, tool_name: &str, input: &str) -> Option<crate::tool_system::tool_trait::ToolResult> {
+        let parsed_input: serde_json::Value = serde_json::from_str(input)
+            .unwrap_or(serde_json::json!({}));
+        self.tool_executor.execute_single(tool_name, parsed_input, None).await
     }
 
-    fn find_any_start_tag(&self, text: &str, offset: usize, tags: &[&str]) -> Option<(&'static str, usize)> {
-        let mut best_match: Option<(&str, usize)> = None;
-        
-        for tag in tags {
-            if let Some(idx) = text[offset..].find(tag) {
-                let absolute_idx = offset + idx;
-                if best_match.is_none() || absolute_idx < best_match.unwrap().1 {
-                    best_match = Some((tag, absolute_idx));
-                }
-            }
-        }
-        
-        best_match.map(|(t, i)| (match t {
-            "```tool_call" => "```tool_call",
-            "```json" => "```json",
-            _ => "```",
-        }, i))
+    /// Get tool definitions for the Ollama native tool calling API.
+    pub fn get_tool_definitions(&self) -> Vec<ToolDefinition> {
+        self.tool_executor.tools().iter().map(|t| ToolDefinition {
+            name: t.name().to_string(),
+            description: t.description().to_string(),
+            parameters: t.input_schema(),
+        }).collect()
     }
 
-    fn strip_thinking_blocks(text: &str) -> (String, usize) {
-        let mut result = String::with_capacity(text.len());
-        let mut thinking_content = String::new();
-        let mut skip = false;
-        let mut in_thought = false;
-        let mut i = 0;
-        let chars: Vec<char> = text.chars().collect();
-        while i < chars.len() {
-            if i + 11 < chars.len()
-                && chars[i..i+11].iter().collect::<String>() == "<|channel|>"
-            {
-                skip = true;
-                in_thought = true;
-                i += 11;
-                continue;
-            }
-            if i + 10 < chars.len()
-                && chars[i..i+10].iter().collect::<String>() == "<channel|>"
-            {
-                skip = false;
-                in_thought = false;
-                i += 10;
-                continue;
-            }
-            if in_thought {
-                thinking_content.push(chars[i]);
-            }
-            if !skip {
-                result.push(chars[i]);
-            }
-            i += 1;
-        }
-        let removed = text.len().saturating_sub(result.len());
-        (result, removed)
-    }
-
+    /// Finalize AI response — strips thinking blocks, persists to chat.
     pub async fn finalize_ai_response(
         &mut self,
         full_response: String,
@@ -618,36 +848,36 @@ impl ChatService {
             .as_ref()
             .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
             .clone();
+
         let mut chat = self
             .chats
-            .remove(&active_id)
+            .get(&active_id)
+            .cloned()
             .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
 
-        let stripped_metrics = full_response
-            .lines()
-            .filter(|l| !l.starts_with("__OLLAMA_METRICS__:"))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let raw_len = stripped_metrics.len();
-        let (cleaned, stripped_chars) = Self::strip_thinking_blocks(&stripped_metrics);
+        let (cleaned, stripped_chars) = crate::ui::strip_thinking_blocks(&full_response);
         let clean_len = cleaned.len();
         info!(
-            "LLM_FINALIZE | raw={}chars | metrics_stripped={}chars | clean={}chars | thinking_stripped={}chars",
-            full_response.len(), raw_len, clean_len, stripped_chars
+            "LLM_FINALIZE | raw={}chars | clean={}chars | thinking_stripped={}chars",
+            full_response.len(), clean_len, stripped_chars
         );
         let final_response = if clean_len == 0 && stripped_chars > 0 {
             info!("LLM_FINALIZE | EMPTY after stripping — falling back to raw response");
-            stripped_metrics
+            full_response
         } else {
             cleaned
         };
         chat.add_message(MessageRole::Assistant, &final_response)
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
-        self.chat_repository
-            .save_chat(&chat)
-            .await
-            .map_err(ChatServiceError::RepositoryError)?;
+
+        self.enqueue_index(BgTask::IndexMessage {
+            session_id: active_id.clone(),
+            workspace: String::new(),
+            role: MessageRole::Assistant,
+            content: final_response.clone(),
+            message_index: chat.messages().len().saturating_sub(1),
+        });
+
         self.chats.insert(active_id, chat);
         Ok(())
     }
@@ -660,7 +890,8 @@ impl ChatService {
             .clone();
         let mut chat = self
             .chats
-            .remove(&active_id)
+            .get(&active_id)
+            .cloned()
             .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
 
         chat.clear();
@@ -685,6 +916,10 @@ impl ChatService {
         self.llm_provider.get_context_limit()
     }
 
+    pub async fn warm_cache(&self) {
+        self.llm_provider.warm_cache().await;
+    }
+
     pub async fn analyze_text(&self, text: &str, instruction: &str) -> Result<String, ChatServiceError> {
         let _model = self.secondary_model.as_ref().unwrap_or(&self.current_model);
         
@@ -699,9 +934,12 @@ impl ChatService {
                 content: prompt,
                 tool_call_id: None,
                 tool_name: None,
+                tool_calls: None,
             }],
             max_tokens: 1024,
             temperature: 0.3,
+            tools: None,
+            tool_choice: None,
         };
 
         let mut stream = self.llm_provider.generate_response_stream(&request).await
@@ -710,18 +948,15 @@ impl ChatService {
         let mut output = String::new();
         while let Some(chunk_res) = stream.next().await {
             if let Ok(chunk) = chunk_res {
-                output.push_str(&chunk);
+                output.push_str(&chunk.content);
             }
         }
         Ok(output)
     }
 
-    /// Fetches available models from the provider.
     pub async fn get_available_models(&self) -> Vec<String> {
         self.llm_provider.list_models().await.unwrap_or_default()
     }
-
-    /// --- Planning System (Level 2.5) ---
 
     pub async fn plan(&self, goal: &str) -> Result<Plan, ChatServiceError> {
         let tool_names: Vec<String> = self.tool_executor.tool_names();
@@ -755,9 +990,12 @@ Rules:
                 content: planning_prompt,
                 tool_call_id: None,
                 tool_name: None,
+                tool_calls: None,
             }],
             max_tokens: 2048,
             temperature: 0.2,
+            tools: None,
+            tool_choice: None,
         };
 
         let mut stream = self.llm_provider.generate_response_stream(&request).await
@@ -766,7 +1004,7 @@ Rules:
         let mut output = String::new();
         while let Some(chunk_res) = stream.next().await {
             if let Ok(chunk) = chunk_res {
-                output.push_str(&chunk);
+                output.push_str(&chunk.content);
             }
         }
 
@@ -826,16 +1064,19 @@ Rules:
                         content: sub_prompt,
                         tool_call_id: None,
                         tool_name: None,
+                        tool_calls: None,
                     }],
                     max_tokens: 1024,
                     temperature: 0.3,
+                    tools: None,
+                    tool_choice: None,
                 };
                 let mut sub_stream = self.llm_provider.generate_response_stream(&sub_request).await
                     .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
                 let mut sub_output = String::new();
                 while let Some(chunk_res) = sub_stream.next().await {
                     if let Ok(chunk) = chunk_res {
-                        sub_output.push_str(&chunk);
+                        sub_output.push_str(&chunk.content);
                     }
                 }
                 results.push((step_id, format!("✓ {}", sub_output)));
@@ -844,5 +1085,4 @@ Rules:
 
         Ok(results)
     }
-
 }
