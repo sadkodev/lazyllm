@@ -26,7 +26,7 @@ use crate::infrastructure::editor::state::AgentContext;
 use crate::infrastructure::session::SqliteSessionStorage;
 use crate::ui::event::{AppEvent, PermissionResponse};
 use crate::domain::security::RiskLevel;
-use crate::util::wayland_copy;
+use crate::clipboard::clipboard_copy;
 use crate::domain::message::PrefixedMessage;
 use crate::ui::icons::{ICON_PLAN, ICON_SUCCESS, ICON_WARNING, ICON_INFO, ICON_APPROVED, TOOL_PREVIEW_MAX_LINES, TOOL_PREVIEW_TOP_LINES, TOOL_PREVIEW_BOTTOM_LINES};
 use crate::{
@@ -946,7 +946,7 @@ Debug Args: {}", tool_output, arg_str),
                                         let context = self.chat_area.get_selected_text();
                                         self.current_view = View::Normal;
                                         if cmd == "/copy" {
-                                            let _ = wayland_copy(&context);
+                                            let _ = clipboard_copy(&context);
                                             self.chat_area.exit_visual_mode();
                                             self.input_area.set_input_mode(TuiMode::Normal);
                                         } else {
@@ -1016,7 +1016,7 @@ Debug Args: {}", tool_output, arg_str),
                                 }
                                 ShortcutAction::CopySelection => {
                                     let text = self.chat_area.get_selected_text();
-                                    let _ = wayland_copy(&text);
+                                    let _ = clipboard_copy(&text);
                                     self.chat_area.exit_visual_mode();
                                     self.input_area.set_input_mode(TuiMode::Normal);
                                     return Ok(false);

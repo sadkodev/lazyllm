@@ -18,7 +18,7 @@ use crate::domain::shortcut::ShortcutAction;
 use crate::domain::theme::Theme;
 use crate::infrastructure::context::ContextAnalyzer;
 use crate::ui::event::AppEvent;
-use crate::util::{wayland_copy, wayland_paste};
+use crate::clipboard::{clipboard_copy, clipboard_paste};
 
 #[derive(Debug, Clone)]
 pub struct InputBuffer {
@@ -168,13 +168,13 @@ pub struct InputArea {
     pub icons: crate::domain::config::IconConfig,
     pub commands_config: CommandsConfig,
     pub search_buffer: Option<String>,
-    pub large_paste: Option<String>,
     current_file_query: String,
     scroll_offset: usize,
     available_width: u16,
     available_height: u16,
     content_lines: usize,
     desired_col: Option<u16>,
+    paste_line_count: Option<usize>,
 }
 
 impl InputArea {
@@ -198,13 +198,13 @@ impl InputArea {
             icons,
             commands_config,
             search_buffer: None,
-            large_paste: None,
             current_file_query: String::new(),
             scroll_offset: 0,
             available_width: 80,
             available_height: 3,
             content_lines: 1,
             desired_col: None,
+            paste_line_count: None,
         }
     }
 
@@ -453,17 +453,15 @@ impl InputArea {
             ));
         } else {
             let text = self.buffer.as_str();
-            if let Some(ref lp) = self.large_paste {
-                let lines = lp.lines().count();
+            if let Some(n) = self.paste_line_count {
                 spans.push(Span::styled(
-                    format!("[PASTE: {} lines] ", lines),
+                    format!("[PASTE: {} lines] ", n),
                     Style::default()
                         .fg(Color::Black)
                         .bg(accent_color)
                         .add_modifier(Modifier::BOLD),
                 ));
             }
-
             let selection = self.buffer.get_selection_range();
             let mut current_word = String::new();
             let mut word_start_idx = 0;
@@ -710,9 +708,8 @@ impl InputArea {
             return;
         }
 
-        let paste_offset = if let Some(ref lp) = self.large_paste {
-            let lines = lp.lines().count();
-            format!("[PASTE: {} lines] ", lines).width() as u16
+        let paste_offset = if let Some(n) = self.paste_line_count {
+            format!("[PASTE: {} lines] ", n).width() as u16
         } else {
             0
         };
@@ -844,7 +841,7 @@ impl InputArea {
                     if let Some(cmd) = self.commands_config.find_command(&cmd_name, cmd_trigger) {
                         self.buffer.clear();
                         self.suggestions.clear();
-                        self.large_paste = None;
+                        self.paste_line_count = None;
 
                         match cmd.name.as_str() {
                             "clear" => {
@@ -903,6 +900,7 @@ impl InputArea {
                     if self.mode == TuiMode::Command || text.starts_with('/') || text.starts_with('$') {
                         self.buffer.clear();
                         self.suggestions.clear();
+                        self.paste_line_count = None;
                         return Some(AppEvent::SendMessage(format!("[TOOL_ERROR] Unknown command: {}{}", cmd_trigger, cmd_full)));
                     }
                 } else {
@@ -920,7 +918,6 @@ impl InputArea {
             }
             ShortcutAction::ClearChat => {
                 self.buffer.clear();
-                self.large_paste = None;
                 Some(AppEvent::ClearChat)
             }
             ShortcutAction::ShowHelp => Some(AppEvent::ShowHelp),
@@ -959,6 +956,8 @@ impl InputArea {
         if let Some(action) = self.shortcut_engine.resolve(&key, smode) {
             return self.handle_action(action, &key);
         }
+
+        self.paste_line_count = None;
 
         match key.code {
             KeyCode::Char(c) => {
@@ -1112,13 +1111,14 @@ impl InputArea {
             }
             KeyCode::Char('y') => {
                 if let Some(text) = self.buffer.get_selected_text() {
-                    let _ = wayland_copy(&text);
+                    let _ = clipboard_copy(&text);
                 }
                 self.set_mode(TuiMode::Normal);
                 None
             }
             KeyCode::Char('d') | KeyCode::Char('x') => {
                 self.buffer.delete_selection();
+                self.paste_line_count = None;
                 self.set_mode(TuiMode::Normal);
                 self.scroll_to_cursor();
                 None
@@ -1161,35 +1161,25 @@ impl InputArea {
             .chars()
             .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
             .collect();
-
         let lines_count = sanitized.lines().count();
-        if lines_count > 3 {
-            self.large_paste = Some(sanitized);
-        } else {
-            let flat_text = sanitized.replace(['\n', '\r'], " ");
-            for c in flat_text.chars() {
-                self.buffer.insert(c);
-            }
+        if lines_count > 1 {
+            self.paste_line_count = Some(lines_count);
         }
+        self.buffer.insert_str(&sanitized);
+        self.update_suggestions();
         self.scroll_to_cursor();
     }
 
     fn paste_from_clipboard(&mut self) {
-        if let Ok(text) = wayland_paste() {
+        if let Ok(text) = clipboard_paste() {
             self.handle_paste(text);
         }
     }
 
     pub fn get_full_text(&mut self) -> String {
-        let mut final_text = self.buffer.as_str();
-        if let Some(lp) = self.large_paste.take() {
-            if final_text.is_empty() {
-                final_text = lp;
-            } else {
-                final_text = format!("{}\n\n--- Paste Content ---\n{}", final_text, lp);
-            }
-        }
+        let final_text = self.buffer.as_str().to_string();
         self.buffer.clear();
+        self.paste_line_count = None;
         self.scroll_offset = 0;
         final_text
     }
