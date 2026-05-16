@@ -1,21 +1,22 @@
 if vim.g.lazyllm_loaded then return end
 vim.g.lazyllm_loaded = true
 
-local function start()
+vim.api.nvim_create_user_command("LazyLLM", function(opts)
     local lazyllm = require("lazyllm")
-    lazyllm.setup({})
-end
+    local subcmd = (opts.args or ""):lower()
 
-vim.api.nvim_create_user_command("LazyLLMStart", function()
-    start()
-end, {})
-
--- Auto-start if agent socket exists
-vim.api.nvim_create_autocmd("VimEnter", {
-    callback = function()
-        local socket = "/tmp/lazyllm-nvim.sock"
-        if vim.uv.fs_stat(socket) then
-            start()
-        end
+    if subcmd == "start" then
+        lazyllm.start()
+    elseif subcmd == "stop" then
+        lazyllm.stop()
+    elseif subcmd == "status" then
+        lazyllm.status()
+    else
+        vim.notify("LazyLLM: unknown subcommand '" .. opts.args .. "'. Use: start, stop, status", vim.log.levels.WARN)
+    end
+end, {
+    nargs = 1,
+    complete = function(_, _, _)
+        return { "start", "stop", "status" }
     end,
 })

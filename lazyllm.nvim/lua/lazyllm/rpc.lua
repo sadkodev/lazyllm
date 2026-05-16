@@ -5,7 +5,6 @@ local accepted = false
 
 function M.start()
     ipc.on_message(function(msg)
-        -- Handle handshake result first
         if msg.type == "handshake_result" then
             if msg.accepted then
                 accepted = true
@@ -17,7 +16,7 @@ function M.start()
                 vim.schedule(function()
                     vim.notify(
                         string.format(
-                            "LazyLLM: Project mismatch — nvim=%s lazylm=%s. Agent rejected connection.",
+                            "LazyLLM: Project mismatch — nvim=%s lazyllm=%s. Agent rejected connection.",
                             vim.fn.getcwd(), msg.our_cwd
                         ),
                         vim.log.levels.WARN
@@ -28,7 +27,6 @@ function M.start()
             return
         end
 
-        -- Only process agent commands after handshake accepted
         if not accepted then return end
 
         if msg.type == "replace_lines" then
@@ -45,6 +43,10 @@ function M.start()
             M.handle_get_diagnostics(msg)
         end
     end)
+end
+
+function M.reset()
+    accepted = false
 end
 
 function M.handle_replace_lines(msg)
@@ -93,7 +95,7 @@ end
 function M.handle_exec_command(msg)
     local cmd = msg.command or ""
     local mode = msg.mode or "cmd"
-    
+
     if cmd == "" then
         ipc.send({ type = "error", message = "Empty command" })
         return
@@ -107,7 +109,7 @@ function M.handle_exec_command(msg)
             return out.output or ""
         end
     end)
-    
+
     if not ok then
         ipc.send({ type = "error", message = tostring(result) })
     else
@@ -128,7 +130,7 @@ function M.handle_get_lines(msg)
         msg.end_line,
         false
     )
-    
+
     if not ok then
         ipc.send({ type = "error", message = tostring(lines) })
     else
@@ -138,7 +140,7 @@ end
 
 function M.handle_get_diagnostics(msg)
     local bufnr = msg.buffer_nr or vim.api.nvim_get_current_buf()
-    
+
     if not vim.api.nvim_buf_is_valid(bufnr) then
         ipc.send({ type = "error", message = "Buffer " .. bufnr .. " no longer valid" })
         return
@@ -150,7 +152,6 @@ function M.handle_get_diagnostics(msg)
         return
     end
 
-    -- Format diagnostics nicely
     local formatted = {}
     for _, d in ipairs(diagnostics) do
         local severity = ""
@@ -159,7 +160,7 @@ function M.handle_get_diagnostics(msg)
         elseif d.severity == vim.diagnostic.severity.INFO then severity = "INFO"
         elseif d.severity == vim.diagnostic.severity.HINT then severity = "HINT"
         end
-        
+
         table.insert(formatted, string.format(
             "%s (L%d, C%d): %s",
             severity,
@@ -168,14 +169,14 @@ function M.handle_get_diagnostics(msg)
             d.message or ""
         ))
     end
-    
+
     local output
     if #formatted == 0 then
         output = "No diagnostics found."
     else
         output = table.concat(formatted, "\n")
     end
-    
+
     ipc.send({ type = "command_output", output = output })
 end
 

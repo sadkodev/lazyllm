@@ -5,8 +5,6 @@ local pending = ""
 local recv_callback = nil
 local on_accepted = nil
 
--- LuaJIT (Neovim) is Lua 5.1 — string.pack/unpack don't exist.
--- Manual big-endian u32 encode/decode.
 local function pack_u32_be(n)
     return string.char(
         math.floor(n / 0x1000000) % 0x100,
@@ -34,8 +32,10 @@ function M.connect(socket_path)
 
     pipe:connect(socket_path, function(err)
         if err then
+            pipe:close()
+            pipe = nil
             vim.schedule(function()
-                vim.notify("LazyLLM: agent not running - socket not found", vim.log.levels.WARN)
+                vim.notify("LazyLLM: not running — start LazyLLM first, then :LazyLLM start", vim.log.levels.WARN)
             end)
             return
         end
@@ -123,6 +123,13 @@ function M.disconnect()
         pipe:close()
         pipe = nil
     end
+    pending = ""
+    recv_callback = nil
+    on_accepted = nil
+end
+
+function M.is_connected()
+    return pipe ~= nil
 end
 
 return M

@@ -6,22 +6,60 @@ M.config = {
     hold_ms = 2000,
 }
 
-function M.setup(opts)
-    if M._initialized then
+M._initialized = false
+M._connected = false
+
+function M.start()
+    if M._connected then
+        vim.notify("LazyLLM: already connected", vim.log.levels.INFO)
         return
     end
-    M._initialized = true
 
-    M.config = vim.tbl_deep_extend("force", M.config, opts or {})
+    M.config = vim.tbl_deep_extend("force", M.config, {})
     vim.o.updatetime = M.config.hold_ms
 
-    require("lazyllm.ipc").connect(M.config.socket_path)
-    require("lazyllm.rpc").start()
+    local ipc = require("lazyllm.ipc")
+    local rpc = require("lazyllm.rpc")
 
-    -- Register on_accepted BEFORE any async handshake can arrive
-    require("lazyllm.ipc").on_accepted(function()
+    rpc.reset()
+    ipc.connect(M.config.socket_path)
+
+    ipc.on_accepted(function()
+        M._connected = true
         require("lazyllm.events").setup_autocmds(M.config)
+        M._initialized = true
     end)
+end
+
+function M.stop()
+    if not M._connected and not M._initialized then
+        vim.notify("LazyLLM: not running", vim.log.levels.INFO)
+        return
+    end
+
+    local ipc = require("lazyllm.ipc")
+    local rpc = require("lazyllm.rpc")
+
+    ipc.disconnect()
+    rpc.reset()
+
+    M._connected = false
+    M._initialized = false
+
+    vim.api.nvim_del_augroup_by_name("LazyLLM")
+    vim.notify("LazyLLM: disconnected", vim.log.levels.INFO)
+end
+
+function M.status()
+    if M._connected then
+        vim.notify("LazyLLM: connected", vim.log.levels.INFO)
+    else
+        vim.notify("LazyLLM: not connected", vim.log.levels.INFO)
+    end
+end
+
+function M.setup(opts)
+    M.config = vim.tbl_deep_extend("force", M.config, opts or {})
 end
 
 return M

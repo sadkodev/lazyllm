@@ -5,7 +5,7 @@ provider_type = "ollama"
 base_url = "http://localhost:11434"
 default_model = "qwen3:4b"
 models = ["qwen3:4b", "cursor_p:latest"]
-timeout = 30
+timeout = 300
 
 [models.overrides."gemma4:e4b"]
 auto_think = true
@@ -30,9 +30,15 @@ left = ["mode", "pwd", "git"]
 center = ["hints"]
 right = ["tokens", "session"]
 [chat]
-max_tokens = 2048
+max_tokens = 8192
 temperature = 0.7
 auto_save = true
+
+[session]
+max_context_tokens = "auto"
+auto_compact_threshold = 0.7
+auto_compact = true
+token_strategy = "summarize"
 
 [shortcuts.normal]
 quit = "q"
