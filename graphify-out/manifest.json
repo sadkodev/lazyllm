@@ -1,0 +1,710 @@
+{
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/utils.ts": {
+    "mtime": 1777257903.812338,
+    "hash": "ee2e66a8bc7a1096689a29004e1e1839"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/version.ts": {
+    "mtime": 1777257903.812338,
+    "hash": "6a65cf8e0555db452495151811b41ef3"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/index.ts": {
+    "mtime": 1777257903.805274,
+    "hash": "ef1004c26eb3f04d5a8066e5245eccc8"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/version.test.ts": {
+    "mtime": 1777257903.812338,
+    "hash": "f17dc9bbb1c4d8c8f134e9d6c84c010e"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/lint.ts": {
+    "mtime": 1777257903.8068721,
+    "hash": "6a6ef7cd79f912897664f99750622890"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixture.test.ts": {
+    "mtime": 1777257903.8063416,
+    "hash": "5656f6f2098dd3cc35500ab604ef8f63"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/spec-config.ts": {
+    "mtime": 1777257903.8110402,
+    "hash": "2b319cb3e3e62c9b4156ee71909bd8a3"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/index.test.ts": {
+    "mtime": 1777257903.8068721,
+    "hash": "8bed55b122093db82559e108b2a28d0c"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/index.ts": {
+    "mtime": 1777257903.8068721,
+    "hash": "7a3aeed16d323c9287d70ba610743015"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/spec-config.test.ts": {
+    "mtime": 1777257903.8110402,
+    "hash": "ac218048250e2ecdcbea6f22a9cba7f4"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/spec-gen/spec-helpers.ts": {
+    "mtime": 1777257903.8116717,
+    "hash": "0e4c7bab825067da0419ef6bf69fa942"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/spec-gen/renderers.ts": {
+    "mtime": 1777257903.8116717,
+    "hash": "cf7b65b234d9c075b4719483258309bf"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/spec-gen/generate.ts": {
+    "mtime": 1777257903.8116717,
+    "hash": "f09d0108ba065050cb1dfa35235ad7a7"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/spec-gen/spec-helpers.test.ts": {
+    "mtime": 1777257903.8116717,
+    "hash": "29848cd2fae7bb9d04917cf31a9d379f"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/spec-gen/compiler.ts": {
+    "mtime": 1777257903.8116717,
+    "hash": "aef5a279383c7d71d227ca315a2f40fa"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/spec-gen/compiler.test.ts": {
+    "mtime": 1777257903.8110402,
+    "hash": "2e1c8f9983d04b11257b9fa6816845a7"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixer/spec.ts": {
+    "mtime": 1777257903.8063416,
+    "hash": "3889b337837e0b4c1f5436925cd2a129"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixer/handler.test.ts": {
+    "mtime": 1777257903.8059313,
+    "hash": "21ee199adcf5eade97f7252dd970987f"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixer/handler.ts": {
+    "mtime": 1777257903.8063416,
+    "hash": "c4dc2137e609d22c009171941fbaed4a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/dtcg/conformance.test.ts": {
+    "mtime": 1777257903.805759,
+    "hash": "32b8113a799dfbb410293e23e4bd6012"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/dtcg/spec.ts": {
+    "mtime": 1777257903.8059313,
+    "hash": "35ee153a84fdac544e9467c3929308f5"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/dtcg/handler.test.ts": {
+    "mtime": 1777257903.8059313,
+    "hash": "94b2cae28e40254c9d27bb7743d6a314"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/dtcg/handler.ts": {
+    "mtime": 1777257903.8059313,
+    "hash": "f340f7e18f4cc97097e5a1948bf9ebe1"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/runner.test.ts": {
+    "mtime": 1777257903.8088722,
+    "hash": "f9ebcfe617816668c3b31eca5cd1ac08"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/spec.ts": {
+    "mtime": 1777257903.8088722,
+    "hash": "fb02217e62b4699bd481a7d6d2107614"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/runner.ts": {
+    "mtime": 1777257903.8088722,
+    "hash": "76cbc8d4564ba34ac349333571a4e21a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/handler.test.ts": {
+    "mtime": 1777257903.8068721,
+    "hash": "1ccf503e1792c09de1618283723aecaf"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/handler.ts": {
+    "mtime": 1777257903.8084352,
+    "hash": "9df0466be135ab63788499748eb17394"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/missing-sections.ts": {
+    "mtime": 1777257903.8086643,
+    "hash": "7b2bbdd1626e100ba3a7196113f4dd5e"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/types.ts": {
+    "mtime": 1777257903.8088722,
+    "hash": "16165b7d36f6d831db8c83faff6344d7"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/types.test.ts": {
+    "mtime": 1777257903.8088722,
+    "hash": "c1bae6ea2372596ba51aaf814182e71f"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/broken-ref.test.ts": {
+    "mtime": 1777257903.8084352,
+    "hash": "b245f21af13ab137f0a6190e840cbe6a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/contrast-ratio.ts": {
+    "mtime": 1777257903.8086643,
+    "hash": "4ff5839788e78c61caf1fbd61f27dfe9"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/section-order.test.ts": {
+    "mtime": 1777257903.8088722,
+    "hash": "0dcfbae6d5f1cd6b42ab192f2a7e00e4"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/test-helpers.ts": {
+    "mtime": 1777257903.8088722,
+    "hash": "b37e408465ef9e19a496050cd3d6e332"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/missing-sections.test.ts": {
+    "mtime": 1777257903.8086643,
+    "hash": "65254cfc53d905c8a825fc5359ce9551"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/missing-typography.test.ts": {
+    "mtime": 1777257903.8086643,
+    "hash": "cbe34ada8cad2c8ba7e26e818626a512"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/broken-ref.ts": {
+    "mtime": 1777257903.8086643,
+    "hash": "7f1d9b646c7b16c17498ccdbe50b894c"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/index.ts": {
+    "mtime": 1777257903.8086643,
+    "hash": "ab2fe906ae9e27fc2070cacf7f712aa0"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/section-order.ts": {
+    "mtime": 1777257903.8088722,
+    "hash": "ee9dcc3cea972ddee562c2ee57ba3223"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/missing-primary.ts": {
+    "mtime": 1777257903.8086643,
+    "hash": "8604eec08827719b20cbb2b29fda9f7e"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/missing-primary.test.ts": {
+    "mtime": 1777257903.8086643,
+    "hash": "f519600a9b5ee8f87529dd9fe1254b46"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/missing-typography.ts": {
+    "mtime": 1777257903.8086643,
+    "hash": "c9cf2662f1a208ec3cb7573acff6c671"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/linter/rules/contrast-ratio.test.ts": {
+    "mtime": 1777257903.8086643,
+    "hash": "bafaf98490a2fa45b9bded9fc1b5472c"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/parser/spec.ts": {
+    "mtime": 1777257903.8110402,
+    "hash": "216d2f3ecb97030fa05ad23d79315a4e"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/parser/handler.test.ts": {
+    "mtime": 1777257903.8106623,
+    "hash": "18beef393e6bdd2f5de7866aedf91cab"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/parser/spec.test.ts": {
+    "mtime": 1777257903.8110402,
+    "hash": "d444ae8f72d194ca6a7b5e8524419b36"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/parser/handler.ts": {
+    "mtime": 1777257903.8110402,
+    "hash": "ac488f9fff168e7f169efcfba460a223"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/model/spec.ts": {
+    "mtime": 1777257903.8106623,
+    "hash": "402882d41d5b5dbeeb7c27c2cbc3230b"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/model/handler.test.ts": {
+    "mtime": 1777257903.8088722,
+    "hash": "19b197167d1702e0ec655ed25c93baf7"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/model/spec.test.ts": {
+    "mtime": 1777257903.8106623,
+    "hash": "54cb12ad7d64a007c01a7560cf98766e"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/model/handler.ts": {
+    "mtime": 1777257903.8106623,
+    "hash": "52f8797cb3e3a64e8eaefc51c5c19e7c"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/tailwind/spec.ts": {
+    "mtime": 1777257903.812338,
+    "hash": "06b82e5912a02aead821f88becfd36d5"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/tailwind/handler.test.ts": {
+    "mtime": 1777257903.8116717,
+    "hash": "f5e08b4384b9e8ec290adffc5615f48f"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/tailwind/handler.ts": {
+    "mtime": 1777257903.812338,
+    "hash": "1eaf5685a46375b9ccd3c2680c88a215"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/commands/lint.ts": {
+    "mtime": 1777257903.805274,
+    "hash": "6a981b864c878ddfe13693ff0fb8ed4e"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/commands/spec.ts": {
+    "mtime": 1777257903.805274,
+    "hash": "86f3eb1d0c8ebda2000897ed54e17478"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/commands/export.ts": {
+    "mtime": 1777257903.805274,
+    "hash": "2c2a8c07c3f4df31d196f94a2bd05679"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/commands/diff.ts": {
+    "mtime": 1777257903.8051643,
+    "hash": "4b8dcc89722b649d79e7a8fff48fb14c"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/commands/spec.test.ts": {
+    "mtime": 1777257903.805274,
+    "hash": "79659c002f5e7c4ffd398d4c62360b8a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/prelude.rs": {
+    "mtime": 1776032953.4709396,
+    "hash": "f7c757e275b60e6368d072975e6944cd"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/main.rs": {
+    "mtime": 1778425877.2638597,
+    "hash": "afa34c5d53cd0e86ae27f6002be44114"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/util.rs": {
+    "mtime": 1776728771.0440915,
+    "hash": "bb8241ffadee39f01f5743831142e77a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/lib.rs": {
+    "mtime": 1776032898.1933174,
+    "hash": "9faa62c41200c2c1ae3fe0cbc2a67d68"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/error.rs": {
+    "mtime": 1776032857.8373258,
+    "hash": "eb4c7ff21d229b844bf2013736049261"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/tool_executor.rs": {
+    "mtime": 1778125350.706234,
+    "hash": "e07837cbc249a12a979441d641d820d9"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/mod.rs": {
+    "mtime": 1778003815.962614,
+    "hash": "12c3d68233975a75ea7b7ce8796b5f91"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/debug_logger.rs": {
+    "mtime": 1775783758.71438,
+    "hash": "fabe4afdf23c0b6e243e91047cd5ba59"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/ports/chat_repository.rs": {
+    "mtime": 1777707346.5947812,
+    "hash": "4faf23bec18182515ead187817ef3610"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/ports/mod.rs": {
+    "mtime": 1777672776.545993,
+    "hash": "6a0909b2664e38fa797c76a4c18a8bc4"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/ports/session_repository.rs": {
+    "mtime": 1775783758.71538,
+    "hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/ports/llm_provider.rs": {
+    "mtime": 1778354389.7962983,
+    "hash": "0c6a3aa3616a224581362c64d10dedc2"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/ports/model_repository.rs": {
+    "mtime": 1775783279.4715567,
+    "hash": "dfac671bcb2fbeb1674126277df4c4fc"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/session/session_manager.rs": {
+    "mtime": 1778464635.677495,
+    "hash": "2d908b0a550afd2a0504602b32c50099"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/session/mod.rs": {
+    "mtime": 1778336628.1482077,
+    "hash": "bc2a3b4d532a00e89cf6e4aa05dc9d7d"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/session/strategies.rs": {
+    "mtime": 1778336710.3248115,
+    "hash": "5f0dedf899b25a92f72b082eae40c246"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/use_cases/mod.rs": {
+    "mtime": 1777707346.5949297,
+    "hash": "7fbc9e4b42a576f39247497267c502fa"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/use_cases/session_management.rs": {
+    "mtime": 1775248374.5112941,
+    "hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/use_cases/chat_management.rs": {
+    "mtime": 1778426178.4365234,
+    "hash": "55aa387a9b6e6518a5a95fd2749e904d"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/application/use_cases/shortcut_management.rs": {
+    "mtime": 1777672648.585569,
+    "hash": "394d834b5aebd4bd893cda5aec2aeb3e"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/tui.rs": {
+    "mtime": 1778466723.24684,
+    "hash": "8698533c8e6a54dd4e2100c93ae0c7a2"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/mod.rs": {
+    "mtime": 1775248374.5140913,
+    "hash": "86ed144ad35051b6359bd2a4fa09b964"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/event.rs": {
+    "mtime": 1778011935.221737,
+    "hash": "02960da9fa74ef61a189c935c0de432a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/icons.rs": {
+    "mtime": 1778074950.1504464,
+    "hash": "fd78bdff0d1f119c2026d0779c13f0ba"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/layout.rs": {
+    "mtime": 1778066001.3930542,
+    "hash": "1d57100d089e1651aed18917ca4c1dce"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/model_picker.rs": {
+    "mtime": 1778071997.8652048,
+    "hash": "5b75f418261598614aee86899c0b057a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/mod.rs": {
+    "mtime": 1778075976.7677674,
+    "hash": "cdcbe279a8967f4f4d7df128b5717825"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/footer_hint.rs": {
+    "mtime": 1778071955.003466,
+    "hash": "377cde809d4e7cd9df3474a11e2a6aa2"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/action_menu.rs": {
+    "mtime": 1778075976.768247,
+    "hash": "76613d7a380958baa5b803578ec2e178"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/widget_cell.rs": {
+    "mtime": 1778072409.1754787,
+    "hash": "ef6c5a7f083213a5b01b798bb8183be1"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/header.rs": {
+    "mtime": 1778072484.8126037,
+    "hash": "d1b91dcb4c2743c3ee64af7bd6c63282"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/input.rs": {
+    "mtime": 1778076545.0964148,
+    "hash": "96eae35e5402ca83156db393431bc57b"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/session_picker.rs": {
+    "mtime": 1778075013.1725233,
+    "hash": "bfac32d13243f77809e144c4ea2c0feb"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/markdown.rs": {
+    "mtime": 1778075500.4832098,
+    "hash": "4c5a79a4b99844caf95617f6f6435cc1"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/chat.rs": {
+    "mtime": 1778076545.0956032,
+    "hash": "bd9f3067ec4c13b81d0ec8eee480b2b5"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/shortcut_picker.rs": {
+    "mtime": 1778075976.7682118,
+    "hash": "84eb04b1e469f36d7631e34c129b273f"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/thinking_bar.rs": {
+    "mtime": 1777754888.1028771,
+    "hash": "79bc97676d143d5eb16637765427df0b"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/bar/git.rs": {
+    "mtime": 1776032755.9540029,
+    "hash": "4cdf9eaa92db8c7acae28aa3830c5fa9"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/bar/mod.rs": {
+    "mtime": 1778464714.010732,
+    "hash": "33e8ce1eba1873fbe4ad21bc980b1806"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/bar/session.rs": {
+    "mtime": 1778066558.2622194,
+    "hash": "a532fd39e4eae594eb74f64acb51809c"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/bar/runtime.rs": {
+    "mtime": 1776032614.0658727,
+    "hash": "00f472a55e1af9f51cbbb93048a70009"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/bar/pwd.rs": {
+    "mtime": 1778066412.694839,
+    "hash": "ab05996a261f2b60d6480833995daf5d"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/components/bar/mode.rs": {
+    "mtime": 1776043272.1281822,
+    "hash": "f14b47e6bde9b81f942061002159a16a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/handler/mod.rs": {
+    "mtime": 1777672763.020355,
+    "hash": "ad53e86d421c8fecc923a78d9b4d30e4"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/handler/event_handler.rs": {
+    "mtime": 1777752429.7447264,
+    "hash": "0fe5b2a0e44f27d4934ef03113982d20"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/ui/handler/terminal_manager.rs": {
+    "mtime": 1775783758.7553818,
+    "hash": "50e09746c81f4312da4cdc4fc5f81cfc"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/context.rs": {
+    "mtime": 1775250221.1098552,
+    "hash": "6876f24216a7dd0765e99bbaad80798b"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/mod.rs": {
+    "mtime": 1778463869.8054676,
+    "hash": "73c2a2e765cf676edd74570d045d803b"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/tool.rs": {
+    "mtime": 1777928028.4772856,
+    "hash": "8c6af259772e9bbc798091b1d818f50d"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/session.rs": {
+    "mtime": 1778465263.7671797,
+    "hash": "d9cfb409ea9cb622ed6a4f43fca55240"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/shortcut.rs": {
+    "mtime": 1777752064.7346933,
+    "hash": "433f73686b04ba4e093de8c6dee702ea"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/workspace.rs": {
+    "mtime": 1778464062.526347,
+    "hash": "eb560a762c3ba5219422f40cade338c4"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/message.rs": {
+    "mtime": 1777339819.9615116,
+    "hash": "4b8ddfb9e5f1a161c5d01c35d43e0bff"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/theme.rs": {
+    "mtime": 1777754888.1018772,
+    "hash": "0a7bb6248648692fc8fd00330146278f"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/config.rs": {
+    "mtime": 1778372464.0201838,
+    "hash": "9a7f013abefb812fac15a5f41159a8cc"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/editor.rs": {
+    "mtime": 1777928207.0727155,
+    "hash": "724eef42be09229fffcf8bb09feefb30"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/agent.rs": {
+    "mtime": 1778125442.4652853,
+    "hash": "1d22b0d4aef90a8c75ad28e43824c67c"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/plan.rs": {
+    "mtime": 1778005520.804533,
+    "hash": "7de03c4980a16735fb44b57431e007ec"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/model.rs": {
+    "mtime": 1777709249.0594697,
+    "hash": "0bc7d5500ada6b7d0145de7f7a04d343"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/chat.rs": {
+    "mtime": 1775783758.7193801,
+    "hash": "288468adbcc0d7619b067cbb1800001a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/rag.rs": {
+    "mtime": 1775248374.5121586,
+    "hash": "d3e3562d95e815333d9e2f6de8750059"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/security.rs": {
+    "mtime": 1775783758.7203803,
+    "hash": "0b09d4990ac91642f832cb2cd23d1208"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/domain/llm.rs": {
+    "mtime": 1777339967.543931,
+    "hash": "8d3bcd7e6fe61401683ffae27010dd98"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/mod.rs": {
+    "mtime": 1777810146.4272163,
+    "hash": "4c1a6e744c997d820634cded0e694464"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/llm_api.rs": {
+    "mtime": 1778079482.6967983,
+    "hash": "9f97c3757e3589e919ad11688cd927f2"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/context/mod.rs": {
+    "mtime": 1775250243.2164986,
+    "hash": "f34d05cbc4f9dfe957eb8ffccd79ad1c"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/context/analyzer.rs": {
+    "mtime": 1776018852.495586,
+    "hash": "62eff97a5560ed158dd11c4f300fc87f"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/llm/gemini.rs": {
+    "mtime": 1777707346.5953653,
+    "hash": "f44b28e74560d4dd65ffb4a37b6eeba8"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/llm/provider_factory.rs": {
+    "mtime": 1778354649.5112495,
+    "hash": "74f53055c96ba81f5e8463533a9a39f0"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/llm/mod.rs": {
+    "mtime": 1775248374.5130222,
+    "hash": "546ec0a9c1c64d968ddf64f28f411f73"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/llm/ollama.rs": {
+    "mtime": 1778355401.5225396,
+    "hash": "dce2f7fc9a1dcd87bc8140602415cbfa"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/config/model_info_cache.rs": {
+    "mtime": 1778342321.3725352,
+    "hash": "2e3c0c582554262cfd11fdc5bb131a8d"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/config/mod.rs": {
+    "mtime": 1778342353.6243155,
+    "hash": "537b2f9ec21c8fc3f1424cce04a19b25"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/config/theme_config.rs": {
+    "mtime": 1777756429.6075354,
+    "hash": "f977ffe1ced6648e130b8f42a1b5bf2d"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/config/global_config.rs": {
+    "mtime": 1777757820.0228982,
+    "hash": "8111e467dd9ff76b2b635ed27272816f"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/config/model_config.rs": {
+    "mtime": 1775783279.4715567,
+    "hash": "dc2061f392ae46492fdaa6f63ed79480"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/session/sqlite_storage.rs": {
+    "mtime": 1778465241.2793274,
+    "hash": "a55690b2b75ce3b08225bc80e26ab998"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/session/mod.rs": {
+    "mtime": 1775755258.331515,
+    "hash": "d766cfbefc0504b177c516e664e1ee37"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/repository/in_memory.rs": {
+    "mtime": 1777707346.5954797,
+    "hash": "e0cfcead30bd9873cb66aa8ba7ce70ff"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/repository/mod.rs": {
+    "mtime": 1775249177.3796854,
+    "hash": "b6ef1433ef5ed7933841a68f9990c2e3"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/editor/ipc_server.rs": {
+    "mtime": 1778125442.4653773,
+    "hash": "46dd31bee543845d1660d7f647a39994"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/editor/mod.rs": {
+    "mtime": 1777926338.7607853,
+    "hash": "f62f66325f4b3721d067c86cc2e45ce5"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/editor/interpreter.rs": {
+    "mtime": 1777929092.7714996,
+    "hash": "acf9af4770c8c62f5275dc4fa70aa92a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/editor/state.rs": {
+    "mtime": 1778125442.4653308,
+    "hash": "58510bc1263d5b8dc4d01011124f4c34"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/editor/codec.rs": {
+    "mtime": 1778125442.465404,
+    "hash": "a9ab8e54ac767b1795e8e2f0505ff2fd"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/security/mod.rs": {
+    "mtime": 1775267117.7686217,
+    "hash": "3c68498dd6d010ed1d830502f271f4b6"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/security/guardian.rs": {
+    "mtime": 1775783758.7383811,
+    "hash": "d4409e47bcfb5eb8e87587e83f900987"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/security/sandbox.rs": {
+    "mtime": 1775783758.7383811,
+    "hash": "3281cf963c991396fa791057ef668bdd"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/security/system_info.rs": {
+    "mtime": 1777748116.7902808,
+    "hash": "5708fe71ac5e57428945113ffc106f3a"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/nvim_replace_lines.rs": {
+    "mtime": 1778423790.3496242,
+    "hash": "2875340ab10e735f8c466c6e6679b0e5"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/nvim_read_file.rs": {
+    "mtime": 1778423790.349198,
+    "hash": "582c3e4897ff495953054992039bf4a7"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/file_write.rs": {
+    "mtime": 1778423448.4335766,
+    "hash": "1a976e26f1b1d1f4a7da8879e7f15268"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/file_map.rs": {
+    "mtime": 1778423649.282253,
+    "hash": "34e9f9d708882044ad3e0d0af9ed2ca3"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/mod.rs": {
+    "mtime": 1778425856.6785364,
+    "hash": "9e4858044320fbb7f731be01af0f03bf"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/file_delete.rs": {
+    "mtime": 1778423448.4405768,
+    "hash": "a08a04303bd5412da946a14ece9417c1"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/grep_search.rs": {
+    "mtime": 1778422833.6559355,
+    "hash": "144f734f029663061ed32f654a760e6c"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/nvim_exec_command.rs": {
+    "mtime": 1778423790.3529174,
+    "hash": "7d97930cbc5b4a0e290a903491afd544"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/environment.rs": {
+    "mtime": 1777320359.261405,
+    "hash": "aba719e74b9258201797e6882b195841"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/file_replace.rs": {
+    "mtime": 1778422988.6293626,
+    "hash": "6463885473e770b966af05a22761056b"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/shell_command.rs": {
+    "mtime": 1778422320.3292809,
+    "hash": "e09b0d2d9840084d5a531590a686799d"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/helper_command.rs": {
+    "mtime": 1778425830.0080745,
+    "hash": "fc5f61e9532a523e9a413249060cb708"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/nvim_get_diagnostics.rs": {
+    "mtime": 1778423790.349676,
+    "hash": "e9d8a1bbfe232e5118d565e5e1a7192b"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/file_read.rs": {
+    "mtime": 1778422604.3134212,
+    "hash": "4c9e49fb4d9cc651942b0fc898412b05"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/background_research.rs": {
+    "mtime": 1778423627.2080996,
+    "hash": "a40749a536c8f55472cd57460518cd20"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/system_info.rs": {
+    "mtime": 1777157197.0936544,
+    "hash": "e62c67ddff59f4919856ae02dab0a530"
+  },
+  "/mnt/nvme-1/labs/lazyllm/src/infrastructure/tools/nvim_insert.rs": {
+    "mtime": 1778423790.350342,
+    "hash": "b6c578ad90ac14de59dc1d1d0bed25af"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/spec-config.yaml": {
+    "mtime": 1777257903.8110402,
+    "hash": "4a63e101fa95749b86d02b8fa092ceae"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixtures/DESIGN-test.md": {
+    "mtime": 1777257903.8068366,
+    "hash": "3ca3ec17ffe92fe88b5a943015979672"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixtures/MERIDIAN.md": {
+    "mtime": 1777257903.8068366,
+    "hash": "9cdd5dc5ce130730241b40996e3d49c0"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixtures/HERITAGE.md": {
+    "mtime": 1777257903.8068366,
+    "hash": "4539b667c434de54deed309539079f15"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixtures/TRACKS_OF_DC.md": {
+    "mtime": 1777257903.8068721,
+    "hash": "ce62de89f51505217ae487c7c8052c66"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixtures/CARTOGRAPHERS_ATLAS.md": {
+    "mtime": 1777257903.8068366,
+    "hash": "46d6a64d4fa3d31fb01c72a8bdfa7b8d"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixtures/NEO_ESOTERIC_MONUMENT.md": {
+    "mtime": 1777257903.8068366,
+    "hash": "55ff1ad729071bf4c138d31d5bd4e7af"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixtures/NO_FRONTMATTER.md": {
+    "mtime": 1777257903.8068366,
+    "hash": "6c9784cdff82fccddb4574e22ec77a59"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixtures/OUT_OF_ORDER.md": {
+    "mtime": 1777257903.8068721,
+    "hash": "b361f207cc4fbd97d84080b6a7f743ca"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/fixtures/ALPINE_OBSERVATORY.md": {
+    "mtime": 1777257903.8063416,
+    "hash": "34ffdab0e8abbe5cb1f684ba50790ea0"
+  },
+  "/mnt/nvme-1/labs/lazyllm/docs/design.md/packages/cli/src/linter/spec-gen/spec.mdx": {
+    "mtime": 1777257903.8116717,
+    "hash": "a9d12e8c93a54fe484d1d89fbf4a1cd3"
+  }
+}
