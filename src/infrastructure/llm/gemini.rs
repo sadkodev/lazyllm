@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
 use crate::application::ports::llm_provider::{LlmProvider, StatusLLM, ModelInfo};
-use crate::domain::llm::{LlmError, LlmRequest};
+use crate::domain::llm::{LlmError, LlmRequest, StreamChunk};
 
 pub struct GeminiProvider {
     api_key: String,
@@ -56,7 +56,7 @@ impl LlmProvider for GeminiProvider {
     async fn generate_response_stream(
         &self,
         request: &LlmRequest,
-    ) -> Result<Pin<Box<dyn futures::Stream<Item = Result<String, LlmError>> + Send>>, LlmError> {
+    ) -> Result<Pin<Box<dyn futures::Stream<Item = Result<StreamChunk, LlmError>> + Send>>, LlmError> {
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?key={}",
             self.model, self.api_key
@@ -134,9 +134,9 @@ impl LlmProvider for GeminiProvider {
                                 }
                             }
                         }
-                        Ok(content)
+                        Ok(StreamChunk::content(content))
                     } else {
-                        Ok(String::new())
+                        Ok(StreamChunk::content(String::new()))
                     }
                 }
                 Err(e) => Err(LlmError::Transport(e.to_string())),

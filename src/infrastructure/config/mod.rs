@@ -1,3 +1,4 @@
 pub mod global_config;
 pub mod model_config;
 pub mod theme_config;
+pub mod model_info_cache;

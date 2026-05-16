@@ -47,9 +47,10 @@ impl LlmProviderFactory for DefaultLlmProviderFactory {
         config: &ProviderConfig,
     ) -> Result<Box<dyn LlmProvider + Send + Sync>, LlmProviderFactoryError> {
         match config.provider_type.as_str() {
-            "ollama" => Ok(Box::new(OllamaProvider::new(
+            "ollama" => Ok(Box::new(OllamaProvider::new_with_timeout(
                 config.base_url.clone(),
                 config.default_model.clone(),
+                config.timeout,
             ))),
             "gemini" => {
                 let api_key = config.api_key.as_ref().ok_or_else(|| {

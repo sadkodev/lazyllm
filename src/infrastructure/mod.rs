@@ -8,3 +8,4 @@ pub mod session;
 pub mod tools;
 
 pub mod editor;
+pub mod rag;

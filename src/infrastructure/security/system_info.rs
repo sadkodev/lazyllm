@@ -39,8 +39,30 @@ impl SystemInfo {
 
         let de = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "None".to_string());
         let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "None".to_string());
+        let ignore = Self::get_ignore_dirs();
 
-        format!("OS: {}, Arch: {}, Distro: {}, DE/WM: {}, Session: {}", os, arch, distro, de, session)
+        format!("OS: {}, Arch: {}, Distro: {}, DE/WM: {}, Session: {} | Ignore: {}", os, arch, distro, de, session, ignore)
+    }
+
+    pub fn get_ignore_dirs() -> String {
+        let common = ["dist", "build", ".next", "target", "node_modules", ".git", "__pycache__", ".cache", ".astro", ".env*"];
+        let mut patterns: Vec<String> = common.iter().map(|s| format!("{}/", s)).collect();
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let gitignore_path = cwd.join(".gitignore");
+        if let Ok(content) = std::fs::read_to_string(&gitignore_path) {
+            for line in content.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') { continue; }
+                let trimmed = line.trim_start_matches('/');
+                if trimmed.is_empty() { continue; }
+                let bare = trimmed.trim_end_matches('/').trim_end_matches('*');
+                if !patterns.iter().any(|p| p.trim_end_matches('/').trim_end_matches('*') == bare) {
+                    patterns.push(format!("{}/", bare));
+                }
+            }
+        }
+        patterns.dedup();
+        patterns.join(", ")
     }
 
     pub fn get_git_status() -> Result<String, String> {
