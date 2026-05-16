@@ -2,7 +2,7 @@ use crate::domain::config::ShortcutMode;
 use crate::domain::shortcut::{ShortcutAction, key_event_to_string};
 use crate::domain::theme::Theme;
 use crate::domain::config::IconConfig;
-use super::{centered_rect, BORDER_COLOR};
+use super::{centered_rect, BORDER_COLOR, BG_EMULATOR, BG_CURSOR, FG_DIM};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
@@ -126,11 +126,11 @@ impl ShortcutPicker {
         let popup_area = centered_rect(60, 70, area);
         f.render_widget(Clear, popup_area);
 
-        let emulator_bg = Color::Rgb(2, 4, 8);
-        let selection_bg = Color::Rgb(12, 17, 23);
+        let emulator_bg = BG_EMULATOR;
+        let selection_bg = BG_CURSOR;
         let border_color = BORDER_COLOR;
         let accent = Theme::to_ratatui_color(theme.colors.accent_primary);
-        let dim_color = Color::Rgb(100, 110, 120);
+        let dim_color = FG_DIM;
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -193,7 +193,7 @@ impl ShortcutPicker {
             let desc_style = if is_selected {
                 Style::default().fg(dim_color).bg(selection_bg)
             } else {
-                Style::default().fg(Color::Rgb(60, 60, 60)).bg(emulator_bg)
+                Style::default().fg(Color::DarkGray).bg(emulator_bg)
             };
 
             let spans = vec![

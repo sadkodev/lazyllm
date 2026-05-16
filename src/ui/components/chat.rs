@@ -1,5 +1,5 @@
 use super::MarkdownRenderer;
-use super::{centered_rect, EMULATOR_BG, SELECTION_BG};
+use super::{centered_rect, BG_EMULATOR, BG_SELECTION, BG_CURSOR, BG_HIGHLIGHT, FG_DIM, FG_LINE_NUM, FG_LINE_NUM_ACTIVE, FG_DIVIDER, FG_USER, FG_AI, FG_SYSTEM, FG_SEARCH_HIT};
 use crate::domain::theme::Theme;
 use crate::ui::icons::SPINNER_FRAMES;
 use ratatui::{
@@ -20,8 +20,28 @@ pub enum ChatMessageType {
     System,
 }
 
+/// How the message content should be rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContentFormat {
+    #[default]
+    Markdown,
+    Terminal,
+    Diff,
+    Shell,
+    ToolCall,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatEntry {
+    pub msg_type: ChatMessageType,
+    pub content: String,
+    pub format: ContentFormat,
+}
+
+const MAX_MESSAGES: usize = 200;
+
 pub struct ChatArea {
-    messages: Vec<(ChatMessageType, String)>,
+    messages: Vec<ChatEntry>,
     ai_buffer: String,
     last_input_tokens: u64,
     last_output_tokens: u64,
@@ -40,12 +60,14 @@ pub struct ChatArea {
     display_lines: Vec<String>,
     match_indices: Vec<usize>,
     current_match_idx: usize,
+    is_thinking: bool,
+    thinking_tick: usize,
 }
 
-const CURSOR_BG: Color = Color::Rgb(40, 55, 90);
-const HIGHLIGHT_BG: Color = Color::Rgb(25, 35, 65);
-const LINE_NUM_FG: Color = Color::Rgb(70, 80, 110);
-const LINE_NUM_CUR_FG: Color = Color::Rgb(180, 190, 220);
+
+
+
+
 
 impl ChatArea {
     pub fn new(theme: Theme, icons: IconConfig) -> Self {
@@ -71,6 +93,8 @@ impl ChatArea {
             display_lines: Vec::new(),
             match_indices: Vec::new(),
             current_match_idx: 0,
+            is_thinking: false,
+            thinking_tick: 0,
         }
     }
 
@@ -85,13 +109,13 @@ impl ChatArea {
                 format!("{:>4}", rel)
             };
             let fg = if is_cursor {
-                LINE_NUM_CUR_FG
+                FG_LINE_NUM_ACTIVE
             } else {
-                LINE_NUM_FG
+                FG_LINE_NUM
             };
             Span::styled(
                 format!("{}\u{2502}", text),
-                Style::default().fg(fg).bg(EMULATOR_BG),
+                Style::default().fg(fg).bg(BG_EMULATOR),
             )
         } else {
             Span::styled("", Style::default())
@@ -103,10 +127,14 @@ impl ChatArea {
         let width = area.width.saturating_sub(6);
 
         self.display_lines.clear();
-        self.visible_height = area.height as usize;
+        let new_height = area.height as usize;
+        if new_height != self.visible_height && !self.auto_scroll {
+            self.scroll_offset = self.scroll_offset.min(self.total_items.saturating_sub(new_height));
+        }
+        self.visible_height = new_height;
 
         f.render_widget(
-            Block::default().style(Style::default().bg(EMULATOR_BG)),
+            Block::default().style(Style::default().bg(BG_EMULATOR)),
             area,
         );
 
@@ -118,8 +146,23 @@ impl ChatArea {
         let messages = self.messages.clone();
         let ai_buffer = self.ai_buffer.clone();
 
-        for (msg_type, content) in &messages {
-            self.add_message_to_items(&mut items, msg_type, content, width, false, &regex);
+        for entry in &messages {
+            self.add_message_to_items(&mut items, &entry.msg_type, &entry.content, width, false, &regex);
+        }
+
+        // Show thinking indicator inside chat content area
+        if self.is_thinking && ai_buffer.is_empty() {
+            // Add a temporary "thinking..." line at the bottom
+            let think_icon = SPINNER_FRAMES[self.thinking_tick % SPINNER_FRAMES.len()];
+            let think_style = Style::default()
+                .fg(FG_DIM)
+                .bg(BG_EMULATOR)
+                .add_modifier(Modifier::ITALIC);
+            let think_line = Line::from(vec![
+                Span::styled("  ", Style::default()),
+                Span::styled(format!("{} thinking...", think_icon), think_style),
+            ]);
+            items.push(ListItem::new(think_line).style(Style::default().bg(BG_EMULATOR)));
         }
 
         if !ai_buffer.is_empty() {
@@ -145,7 +188,7 @@ impl ChatArea {
                 .block(Block::default().borders(Borders::NONE))
                 .highlight_style(
                     Style::default()
-                        .bg(HIGHLIGHT_BG)
+                        .bg(BG_HIGHLIGHT)
                         .add_modifier(Modifier::BOLD),
                 )
                 .highlight_symbol(&self.icons.cursor);
@@ -160,14 +203,12 @@ impl ChatArea {
                     .min(self.total_items.saturating_sub(self.visible_height));
             }
 
-            let start = self.scroll_offset;
-            let visible_count = self.visible_height.min(items.len().saturating_sub(start));
-            let visible_items: Vec<ListItem> =
-                items.into_iter().skip(start).take(visible_count).collect();
+            *self.list_state.offset_mut() = self.scroll_offset;
+            *self.list_state.selected_mut() = None;
 
-            let list = List::new(visible_items).block(Block::default().borders(Borders::NONE));
+            let list = List::new(items).block(Block::default().borders(Borders::NONE));
 
-            f.render_widget(list, area);
+            f.render_stateful_widget(list, area, &mut self.list_state);
         }
     }
 
@@ -234,9 +275,9 @@ impl ChatArea {
         regex: &Option<Regex>,
     ) {
         let (icon, color, block_bg) = match msg_type {
-            ChatMessageType::User => (&self.icons.user, Color::Cyan, EMULATOR_BG),
-            ChatMessageType::AI => (&self.icons.ai, Color::Green, EMULATOR_BG),
-            ChatMessageType::System => (&self.icons.system, Color::Yellow, EMULATOR_BG),
+            ChatMessageType::User => (&self.icons.user, FG_USER, BG_EMULATOR),
+            ChatMessageType::AI => (&self.icons.ai, FG_AI, BG_EMULATOR),
+            ChatMessageType::System => (&self.icons.system, FG_SYSTEM, BG_EMULATOR),
         };
 
         let header_idx = items.len();
@@ -258,7 +299,7 @@ impl ChatArea {
             header_spans.push(Span::styled(
                 format!(" {} thinking...", frame),
                 Style::default()
-                    .fg(Color::Gray)
+                    .fg(FG_DIM)
                     .bg(block_bg)
                     .add_modifier(Modifier::ITALIC),
             ));
@@ -267,7 +308,7 @@ impl ChatArea {
         let is_header_selected = self.is_line_selected(header_idx);
         if is_header_selected {
             for span in &mut header_spans {
-                span.style = span.style.bg(SELECTION_BG);
+                span.style = span.style.bg(BG_SELECTION);
             }
         }
 
@@ -291,7 +332,7 @@ impl ChatArea {
             };
             final_spans.push(Span::styled(
                 "    ",
-                Style::default().bg(if is_selected { SELECTION_BG } else { block_bg }),
+                Style::default().bg(if is_selected { BG_SELECTION } else { block_bg }),
             ));
             let mut clean_text = String::new();
             let mut is_border_line = false;
@@ -309,9 +350,11 @@ impl ChatArea {
 
                 let mut span_style = span.style;
                 if is_selected {
-                    span_style = span_style.bg(SELECTION_BG);
+                    span_style = span_style.bg(BG_SELECTION);
                 } else if is_cursor {
-                    span_style = span_style.bg(CURSOR_BG);
+                    span_style = span_style.bg(BG_CURSOR);
+                } else if span_style.bg.is_none() {
+                    span_style = span_style.bg(block_bg);
                 }
 
                 if let Some(re) = regex {
@@ -327,7 +370,7 @@ impl ChatArea {
                         final_spans.push(Span::styled(
                             text[mat.start()..mat.end()].to_string(),
                             span_style
-                                .bg(Color::Rgb(100, 100, 0))
+                                .bg(FG_SEARCH_HIT)
                                 .fg(Color::White)
                                 .add_modifier(Modifier::BOLD),
                         ));
@@ -341,7 +384,7 @@ impl ChatArea {
                 }
             }
 
-            items.push(ListItem::new(Line::from(final_spans)));
+            items.push(ListItem::new(Line::from(final_spans)).style(Style::default().bg(block_bg)));
             self.display_lines.push(if is_border_line {
                 String::new()
             } else {
@@ -361,9 +404,9 @@ impl ChatArea {
         divider_spans.push(Span::styled(
             separator,
             Style::default()
-                .fg(Color::Rgb(30, 35, 45))
+                .fg(FG_DIVIDER)
                 .bg(if is_divider_selected {
-                    SELECTION_BG
+                    BG_SELECTION
                 } else {
                     block_bg
                 })
@@ -379,8 +422,8 @@ impl ChatArea {
         } else {
             vec![]
         };
-        blank_spans.push(Span::styled("", Style::default().bg(EMULATOR_BG)));
-        items.push(ListItem::new(Line::from(blank_spans)).style(Style::default().bg(EMULATOR_BG)));
+        blank_spans.push(Span::styled("", Style::default().bg(BG_EMULATOR)));
+        items.push(ListItem::new(Line::from(blank_spans)).style(Style::default().bg(BG_EMULATOR)));
         self.display_lines.push("".to_string());
     }
 
@@ -464,9 +507,53 @@ impl ChatArea {
         self.spinner_frame = frame;
     }
 
+    pub fn set_thinking(&mut self, thinking: bool) {
+        self.is_thinking = thinking;
+        if thinking {
+            self.thinking_tick = self.thinking_tick.wrapping_add(1);
+        }
+    }
+
+    pub fn tick_thinking(&mut self) {
+        if self.is_thinking {
+            self.thinking_tick = self.thinking_tick.wrapping_add(1);
+        }
+    }
+
+    /// Add a temporary thinking indicator message
+    pub fn show_thinking_indicator(&mut self) {
+        self.is_thinking = true;
+    }
+
+    pub fn hide_thinking_indicator(&mut self) {
+        self.is_thinking = false;
+    }
+
+    pub fn is_thinking(&self) -> bool {
+        self.is_thinking
+    }
+
     pub fn push_message(&mut self, msg_type: ChatMessageType, msg: String) {
         let clean_msg = msg.trim().to_string();
-        self.messages.push((msg_type, clean_msg));
+        self.messages.push(ChatEntry { msg_type, content: clean_msg, format: ContentFormat::default() });
+        if self.messages.len() > MAX_MESSAGES {
+            self.messages.drain(0..self.messages.len() - MAX_MESSAGES);
+        }
+    }
+
+    pub fn push_formatted(&mut self, msg_type: ChatMessageType, msg: String, format: ContentFormat) {
+        let clean_msg = msg.trim().to_string();
+        let wrapped = match format {
+            ContentFormat::Terminal => format!("```tool_result\n{}\n```", clean_msg),
+            ContentFormat::Diff => format!("```diff\n{}\n```", clean_msg),
+            ContentFormat::Shell => format!("```shell\n{}\n```", clean_msg),
+            ContentFormat::ToolCall => format!("```tool_call\n{}\n```", clean_msg),
+            ContentFormat::Markdown => clean_msg,
+        };
+        self.messages.push(ChatEntry { msg_type, content: wrapped, format: ContentFormat::Markdown });
+        if self.messages.len() > MAX_MESSAGES {
+            self.messages.drain(0..self.messages.len() - MAX_MESSAGES);
+        }
     }
 
     pub fn clear(&mut self) {
@@ -476,31 +563,15 @@ impl ChatArea {
         self.scroll_offset = 0;
     }
 
-    /// Append to AI buffer, stripping any embedded Ollama metrics.
-    /// Returns the parsed (input_tokens, output_tokens) if found.
+    /// Append to AI buffer. Metrics are now handled via StreamChunk, not embedded text.
     pub fn append_to_ai_buffer(&mut self, text: &str) -> (u64, u64) {
-        let mut input_tokens = 0u64;
-        let mut output_tokens = 0u64;
-        let mut cleaned = String::with_capacity(text.len());
-        let mut first = true;
-        
-        for line in text.lines() {
-            if let Some(metrics) = line.strip_prefix("__OLLAMA_METRICS__:") {
-                let parts: Vec<&str> = metrics.split(',').collect();
-                if parts.len() == 2 {
-                    if let Ok(i) = parts[0].parse::<u64>() { input_tokens = i; }
-                    if let Ok(o) = parts[1].parse::<u64>() { output_tokens = o; }
-                }
-            } else {
-                if !first { cleaned.push('\n'); }
-                cleaned.push_str(line);
-                first = false;
-            }
+        self.ai_buffer.push_str(text);
+        const AI_BUFFER_MAX: usize = 64_000;
+        if self.ai_buffer.len() > AI_BUFFER_MAX {
+            let start = self.ai_buffer.len() - AI_BUFFER_MAX;
+            self.ai_buffer = self.ai_buffer[start..].to_string();
         }
-        self.ai_buffer.push_str(&cleaned);
-        self.last_input_tokens = input_tokens;
-        self.last_output_tokens = output_tokens;
-        (input_tokens, output_tokens)
+        (0, 0)
     }
 
     pub fn last_token_counts(&self) -> (u64, u64) {

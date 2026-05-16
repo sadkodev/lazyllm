@@ -13,7 +13,7 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 
-use super::Mode;
+use super::TuiMode;
 use crate::domain::config::{IconConfig, LinebarConfig};
 use crate::domain::theme::Theme;
 
@@ -24,7 +24,7 @@ pub trait BarModule {
 }
 
 pub struct StatusBar {
-    pub mode: Mode,
+    pub mode: TuiMode,
     pub hint: String,
     pub session_id: String,
     pub pwd: String,
@@ -36,6 +36,9 @@ pub struct StatusBar {
     pub theme: Theme,
     pub config: LinebarConfig,
     pub icons: IconConfig,
+    pub streaming_chars: u32,
+    pub is_streaming: bool,
+    pub workspace: String,
 }
 
 impl StatusBar {
@@ -162,6 +165,8 @@ impl StatusBar {
                 self.output_tokens,
                 self.context_tokens,
                 self.max_context_tokens,
+                self.streaming_chars,
+                self.is_streaming,
                 self.icons.clone(),
                 self.theme.clone(),
             ))),

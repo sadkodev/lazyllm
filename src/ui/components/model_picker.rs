@@ -64,7 +64,7 @@ impl ModelPicker {
                     Style::default()
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD)
-                        .bg(Color::Rgb(30, 30, 30))
+                        .bg(Color::Rgb(30, 40, 70))
                 } else if i == self.selected_provider_idx {
                     Style::default()
                         .fg(Color::Yellow)

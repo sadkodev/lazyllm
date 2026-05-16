@@ -9,7 +9,7 @@ use ratatui::{
 use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
 
-use super::Mode;
+use super::{TuiMode, AgentMode};
 use super::{EMULATOR_BG, SELECTION_BG, BORDER_COLOR};
 use crate::application::use_cases::shortcut_management::ShortcutEngine;
 use crate::domain::config::{CommandsConfig, ShortcutConfig, ShortcutMode};
@@ -157,11 +157,12 @@ impl InputBuffer {
 
 pub struct InputArea {
     buffer: InputBuffer,
-    mode: Mode,
+    mode: TuiMode,
     suggestions: Vec<Suggestion>,
     selected_suggestion: usize,
     root_path: PathBuf,
     pub available_models: Vec<String>,
+    agent_mode: AgentMode,
     pub shortcut_engine: ShortcutEngine,
     pub theme: Theme,
     pub icons: crate::domain::config::IconConfig,
@@ -186,11 +187,12 @@ impl InputArea {
     ) -> Self {
         Self {
             buffer: InputBuffer::new(),
-            mode: Mode::Normal,
+            mode: TuiMode::Normal,
             suggestions: Vec::new(),
             selected_suggestion: 0,
             root_path,
             available_models: Vec::new(),
+            agent_mode: AgentMode::None,
             shortcut_engine: ShortcutEngine::new(shortcut_config),
             theme,
             icons,
@@ -212,9 +214,9 @@ impl InputArea {
 
     fn prefix_str(&self) -> String {
         match self.mode {
-            Mode::Insert => format!(" {} ", self.icons.prompt),
-            Mode::Command => format!(" {} ", self.icons.command),
-            Mode::Visual => format!(" {} ", self.icons.visual),
+            TuiMode::Insert => format!(" {} ", self.icons.prompt),
+            TuiMode::Command => format!(" {} ", self.icons.command),
+            TuiMode::Visual => format!(" {} ", self.icons.visual),
             _ => "  ".to_string(),
         }
     }
@@ -413,11 +415,11 @@ impl InputArea {
         let accent_color = Theme::to_ratatui_color(self.theme.colors.accent_primary);
 
         let border_color = match self.mode {
-            Mode::Normal => Theme::to_ratatui_color(self.theme.colors.accent_primary),
-            Mode::Insert => Theme::to_ratatui_color(self.theme.colors.success),
-            Mode::Visual => Theme::to_ratatui_color(self.theme.colors.warning),
-            Mode::Command => Theme::to_ratatui_color(self.theme.colors.error),
-            Mode::Watch => Theme::to_ratatui_color(self.theme.colors.accent_primary),
+            TuiMode::Normal => Theme::to_ratatui_color(self.theme.colors.accent_primary),
+            TuiMode::Insert => Theme::to_ratatui_color(self.theme.colors.success),
+            TuiMode::Visual => Theme::to_ratatui_color(self.theme.colors.warning),
+            TuiMode::Command => Theme::to_ratatui_color(self.theme.colors.error),
+            TuiMode::Watch => Theme::to_ratatui_color(self.theme.colors.accent_primary),
         };
 
         let block = Block::default()
@@ -703,7 +705,7 @@ impl InputArea {
     fn render_cursor(&self, f: &mut Frame, area: Rect, prefix_width: u16, available_width: u16) {
         if !matches!(
             self.mode,
-            Mode::Insert | Mode::Command | Mode::Normal | Mode::Visual
+            TuiMode::Insert | TuiMode::Command | TuiMode::Normal | TuiMode::Visual
         ) {
             return;
         }
@@ -737,7 +739,7 @@ impl InputArea {
         }
 
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.modifiers.contains(KeyModifiers::ALT) {
-            let content = if self.mode == Mode::Visual {
+            let content = if self.mode == TuiMode::Visual {
                 self.buffer.get_selected_text()
             } else {
                 let text = self.buffer.as_str();
@@ -791,9 +793,9 @@ impl InputArea {
         }
 
         match self.mode {
-            Mode::Insert | Mode::Command => self.handle_insert_key(key),
-            Mode::Normal | Mode::Watch => self.handle_normal_key(key),
-            Mode::Visual => self.handle_visual_key(key),
+            TuiMode::Insert | TuiMode::Command => self.handle_insert_key(key),
+            TuiMode::Normal | TuiMode::Watch => self.handle_normal_key(key),
+            TuiMode::Visual => self.handle_visual_key(key),
         }
     }
 
@@ -801,20 +803,20 @@ impl InputArea {
         match action {
             ShortcutAction::Quit => Some(AppEvent::Quit),
             ShortcutAction::EnterInsert => {
-                self.set_mode(Mode::Insert);
+                self.set_mode(TuiMode::Insert);
                 None
             }
             ShortcutAction::EnterNormal => {
-                self.set_mode(Mode::Normal);
+                self.set_mode(TuiMode::Normal);
                 None
             }
             ShortcutAction::EnterVisual => {
-                self.set_mode(Mode::Visual);
+                self.set_mode(TuiMode::Visual);
                 self.buffer.start_selection();
                 None
             }
             ShortcutAction::EnterCommand => {
-                self.set_mode(Mode::Command);
+                self.set_mode(TuiMode::Command);
                 None
             }
             ShortcutAction::SendMessage => {
@@ -824,7 +826,7 @@ impl InputArea {
                     return None;
                 }
 
-                let (cmd_full, is_cmd, cmd_trigger) = if self.mode == Mode::Command {
+                let (cmd_full, is_cmd, cmd_trigger) = if self.mode == TuiMode::Command {
                     (text.clone(), true, '/')
                 } else if text.starts_with('/') {
                     (text[1..].trim().to_string(), true, '/')
@@ -898,7 +900,7 @@ impl InputArea {
                         }
                     }
 
-                    if self.mode == Mode::Command || text.starts_with('/') || text.starts_with('$') {
+                    if self.mode == TuiMode::Command || text.starts_with('/') || text.starts_with('$') {
                         self.buffer.clear();
                         self.suggestions.clear();
                         return Some(AppEvent::SendMessage(format!("[TOOL_ERROR] Unknown command: {}{}", cmd_trigger, cmd_full)));
@@ -939,6 +941,16 @@ impl InputArea {
             | ShortcutAction::CopySelection
             | ShortcutAction::JumpNextMatch
             | ShortcutAction::JumpPrevMatch => None,
+            ShortcutAction::NextAgentMode => {
+                let next = match self.agent_mode {
+                    AgentMode::None => AgentMode::Plan,
+                    AgentMode::Plan => AgentMode::Build,
+                    AgentMode::Build => AgentMode::Explore,
+                    AgentMode::Explore => AgentMode::None,
+                };
+                self.agent_mode = next;
+                Some(AppEvent::AgentModeChanged(next))
+            }
         }
     }
 
@@ -1102,24 +1114,24 @@ impl InputArea {
                 if let Some(text) = self.buffer.get_selected_text() {
                     let _ = wayland_copy(&text);
                 }
-                self.set_mode(Mode::Normal);
+                self.set_mode(TuiMode::Normal);
                 None
             }
             KeyCode::Char('d') | KeyCode::Char('x') => {
                 self.buffer.delete_selection();
-                self.set_mode(Mode::Normal);
+                self.set_mode(TuiMode::Normal);
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Char(':') => {
                 if let Some(selected_text) = self.buffer.get_selected_text() {
-                    self.set_mode(Mode::Normal);
+                    self.set_mode(TuiMode::Normal);
                     Some(AppEvent::ParallelActionRequest {
                         command: ":".to_string(),
                         context: selected_text,
                     })
                 } else {
-                    self.set_mode(Mode::Normal);
+                    self.set_mode(TuiMode::Normal);
                     None
                 }
             }
@@ -1185,7 +1197,7 @@ impl InputArea {
     fn update_suggestions(&mut self) {
         let text = self.buffer.as_str();
 
-        if self.mode == Mode::Command && !text.contains(['@', '#', '$']) {
+        if self.mode == TuiMode::Command && !text.contains(['@', '#', '$']) {
             let query = text.to_lowercase();
             let matching = self.commands_config.matching_commands(&query, '/');
             self.suggestions = matching
@@ -1208,7 +1220,7 @@ impl InputArea {
                         ContextAnalyzer::get_file_suggestions(&m.query, &self.root_path);
                 }
                 ContextTrigger::Command => {
-                    if self.mode == Mode::Insert && m.range.0 != 0 {
+                    if self.mode == TuiMode::Insert && m.range.0 != 0 {
                         self.suggestions.clear();
                         return;
                     }
@@ -1269,7 +1281,7 @@ impl InputArea {
         if let Some(s) = self.suggestions.get(self.selected_suggestion) {
             let text = self.buffer.as_str();
 
-            if self.mode == Mode::Command && s.trigger == ContextTrigger::Command {
+            if self.mode == TuiMode::Command && s.trigger == ContextTrigger::Command {
                 self.buffer.clear();
                 self.buffer.insert_str(&s.label);
             } else if let Some(m) = ContextAnalyzer::find_match(&text, self.buffer.cursor) {
@@ -1292,13 +1304,25 @@ impl InputArea {
         }
     }
 
-    pub fn set_mode(&mut self, mode: Mode) {
+    pub fn set_mode(&mut self, mode: TuiMode) {
         self.mode = mode;
-        if mode != Mode::Visual {
+        if mode != TuiMode::Visual {
             self.buffer.clear_selection();
         }
     }
-    pub fn mode(&self) -> Mode {
+    pub fn input_mode(&self) -> TuiMode {
         self.mode
+    }
+
+    pub fn set_input_mode(&mut self, mode: TuiMode) {
+        self.mode = mode;
+    }
+
+    pub fn agent_mode(&self) -> AgentMode {
+        self.agent_mode
+    }
+
+    pub fn set_agent_mode(&mut self, mode: AgentMode) {
+        self.agent_mode = mode;
     }
 }

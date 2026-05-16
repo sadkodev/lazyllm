@@ -5,8 +5,14 @@ use ratatui::{
 use syntect::easy::HighlightLines;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::SyntaxSet;
-use crate::ui::icons::{ICON_LIST_BULLET, ICON_TERMINAL, ICON_TOOL_ACTION,BOX_TOP_LEFT, BOX_TOP_RIGHT, BOX_BOTTOM_LEFT, BOX_BOTTOM_RIGHT, BOX_HORIZONTAL, BOX_VERTICAL};
+use crate::ui::icons::{ICON_LIST_BULLET, ICON_TERMINAL, ICON_TOOL_ACTION, ICON_HEADING, BOX_TOP_LEFT, BOX_TOP_RIGHT, BOX_BOTTOM_LEFT, BOX_BOTTOM_RIGHT, BOX_HORIZONTAL, BOX_VERTICAL};
+use crate::ui::components::theme_tokens::*;
+use ratatui::style::Modifier as Mod;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+const CODE_MIN_WIDTH: usize = 20;
+const BOX_PADDING: usize = 5;
+const BOX_INNER_PADDING: usize = 4;
 
 pub struct MarkdownRenderer {
     ps: SyntaxSet,
@@ -49,13 +55,10 @@ impl MarkdownRenderer {
                     in_code_block = false;
                 } else {
                     in_code_block = true;
-                    // FIX: Use slicing instead of replace() to keep the 'a lifetime
                     let meta = trimmed.strip_prefix("```").unwrap_or("");
                     
-                    // Extract language and potential inline content
                     let lang_part = meta.split(|c: char| c.is_whitespace() || c == '{').next().unwrap_or("txt");
                     
-                    // Capture anything after the language as the first line of the block
                     let inline_content = meta.trim_start_matches(lang_part).trim();
                     if !inline_content.is_empty() {
                         code_buffer.push(inline_content);
@@ -78,16 +81,16 @@ impl MarkdownRenderer {
             } else {
                 if raw_line.starts_with("# ") {
                     lines.push(Line::from(vec![Span::styled(
-                        raw_line.replace("# ", "󰉫 "),
+                        raw_line.replace("# ", ICON_HEADING),
                         Style::default()
-                            .fg(Color::Magenta)
+                            .fg(FG_H1)
                             .add_modifier(Modifier::BOLD),
                     )]));
                 } else if raw_line.starts_with("## ") {
                     lines.push(Line::from(vec![Span::styled(
-                        raw_line.replace("## ", "󰉫 "),
+                        raw_line.replace("## ", ICON_HEADING),
                         Style::default()
-                            .fg(Color::Blue)
+                            .fg(FG_H2)
                             .add_modifier(Modifier::BOLD),
                     )]));
                 } else if raw_line.starts_with("- ") || raw_line.starts_with("* ") {
@@ -170,7 +173,7 @@ impl MarkdownRenderer {
     #[allow(unused_assignments)]
         if max_width == 0 {
             return vec![Line::from(vec![
-                Span::styled(bullet, Style::default().fg(Color::Yellow)),
+                Span::styled(bullet, Style::default().fg(FG_SYSTEM)),
                 Span::raw(text),
             ])];
         }
@@ -183,7 +186,7 @@ impl MarkdownRenderer {
         let tokens = Self::tokenize_bold(text);
 
         let mut result_lines = Vec::new();
-        let mut current_spans: Vec<Span<'a>> = vec![Span::styled(bullet, Style::default().fg(Color::Yellow))];
+        let mut current_spans: Vec<Span<'a>> = vec![Span::styled(bullet, Style::default().fg(FG_SYSTEM))];
         let mut current_width: usize = bullet_width;
         let mut is_first_line = true;
         let mut token_idx = 0;
@@ -191,7 +194,7 @@ impl MarkdownRenderer {
         while token_idx < tokens.len() {
             let available = if is_first_line { first_width } else { cont_width };
             let prefix: Span<'a> = if is_first_line {
-                Span::styled(bullet, Style::default().fg(Color::Yellow))
+                Span::styled(bullet, Style::default().fg(FG_SYSTEM))
             } else {
                 Span::raw(indent)
             };
@@ -208,7 +211,6 @@ impl MarkdownRenderer {
                             current_width += 1;
                             token_idx += 1;
                         } else {
-                            // Consume the space so it doesn't appear at start of next line
                             token_idx += 1;
                             break;
                         }
@@ -243,7 +245,7 @@ impl MarkdownRenderer {
 
         if result_lines.is_empty() {
             result_lines.push(Line::from(vec![
-                Span::styled(bullet, Style::default().fg(Color::Yellow)),
+                Span::styled(bullet, Style::default().fg(FG_SYSTEM)),
             ]));
         }
 
@@ -260,7 +262,7 @@ impl MarkdownRenderer {
                         part,
                         Style::default()
                             .add_modifier(Modifier::BOLD)
-                            .fg(Color::Rgb(255, 213, 128)),
+                            .fg(FG_BOLD),
                     ));
                 } else {
                     spans.push(Span::raw(part));
@@ -279,7 +281,7 @@ impl MarkdownRenderer {
                 let style = if is_bold {
                     Style::default()
                         .add_modifier(Modifier::BOLD)
-                        .fg(Color::Rgb(255, 213, 128))
+                        .fg(FG_BOLD)
                 } else {
                     Style::default()
                 };
@@ -289,12 +291,9 @@ impl MarkdownRenderer {
                 
                 while current_pos < part_chars.len() {
                     if part_chars[current_pos].is_whitespace() {
-                        let start = current_pos;
                         while current_pos < part_chars.len() && part_chars[current_pos].is_whitespace() {
                             current_pos += 1;
                         }
-                        // For simplicity in wrapping, we emit a single Space token for any whitespace run
-                        // but we could also preserve the exact string if needed.
                         tokens.push(RichToken::Space);
                     } else {
                         let start_byte = part.char_indices().nth(current_pos).unwrap().0;
@@ -322,29 +321,32 @@ impl MarkdownRenderer {
         width: u16,
     ) -> Vec<Line<'a>> {
         let mut lines = Vec::new();
-        let total_box_width = (width as usize).saturating_sub(4);
-        if total_box_width < 20 {
+        let total_box_width = (width as usize).saturating_sub(4).min(width as usize);
+        if total_box_width < CODE_MIN_WIDTH {
             return Vec::new();
         }
 
-        let code_bg = Color::Rgb(2, 4, 8);
         let is_terminal = label.contains("tool_result") || label.contains("stdout") || label.contains("terminal") || label.contains("shell");
+        let is_thinking = label.contains("thinking");
         let is_tool_call = label.contains("tool_call");
         let is_diff = label.starts_with("diff") || label.starts_with("patch");
         
         let border_color = if is_terminal {
-            Color::Cyan
+            BORDER_TERMINAL
+        } else if is_thinking {
+            BORDER_THINKING
         } else if is_tool_call {
-            Color::Yellow
+            BORDER_TOOL
         } else {
-            Color::Rgb(60, 75, 95)
+            BORDER_CODE
         };
         
-        let border_style = Style::default().fg(border_color).bg(code_bg);
-        let bg_style = Style::default().bg(code_bg);
-
+        let border_style = Style::default().fg(border_color);
+        
         let display_label = if is_terminal {
-            format!(" {}TERMINAL ", ICON_TERMINAL)
+            format!(" {}SHELL ", ICON_TERMINAL)
+        } else if is_thinking {
+            " THINKING ".to_string()
         } else if is_tool_call {
             format!(" {}AGENT ACTION ", ICON_TOOL_ACTION)
         } else if label.width() > total_box_width.saturating_sub(10) {
@@ -354,7 +356,7 @@ impl MarkdownRenderer {
         };
 
         let label_w = display_label.width();
-        let dashes = total_box_width.saturating_sub(label_w + 5);
+        let dashes = total_box_width.saturating_sub(label_w + BOX_PADDING);
         let top_line = format!("{}─ {} {:─<width$}{}", BOX_TOP_LEFT, display_label, "", BOX_TOP_RIGHT, width = dashes);
         lines.push(Line::from(vec![Span::styled(top_line, border_style)]));
 
@@ -365,33 +367,39 @@ impl MarkdownRenderer {
             .unwrap_or_else(|| self.ps.find_syntax_plain_text());
         let mut h = HighlightLines::new(syntax, &self.ts.themes["base16-ocean.dark"]);
 
-        let content_width = total_box_width.saturating_sub(4);
+        let content_width = total_box_width.saturating_sub(BOX_INNER_PADDING);
 
         for line in code_lines {
             let mut spans = vec![Span::styled(format!("{} ", BOX_VERTICAL), border_style)];
 
             if is_diff {
-                // Delta-style diff rendering
                 let trimmed = line.trim_start();
                 let fg = if trimmed.starts_with("+") && !trimmed.starts_with("+++") {
-                    Color::Rgb(80, 250, 123)
+                    DIFF_ADDED
                 } else if trimmed.starts_with("-") && !trimmed.starts_with("---") {
-                    Color::Rgb(255, 85, 85)
+                    DIFF_REMOVED
                 } else if trimmed.starts_with("@@") {
-                    Color::Rgb(139, 233, 253)
+                    DIFF_HUNK
                 } else if trimmed.starts_with("diff ") || trimmed.starts_with("--- ") || trimmed.starts_with("+++ ") || trimmed.starts_with("index ") {
-                    Color::Rgb(189, 147, 249)
+                    DIFF_META
                 } else {
-                    Color::Rgb(248, 248, 242)
+                    DIFF_DEFAULT
                 };
                 let text = format!("  {}", line);
                 let row_w = text.chars().count();
-                spans.push(Span::styled(text, Style::default().fg(fg).bg(code_bg)));
+                spans.push(Span::styled(text, Style::default().fg(fg)));
                 if row_w < content_width {
-                    spans.push(Span::styled(" ".repeat(content_width - row_w), bg_style));
+                    spans.push(Span::styled(" ".repeat(content_width - row_w), Style::default()));
+                }
+            } else if is_thinking {
+                // Dimmed, italic style for thinking content
+                let text = format!("  {}", line);
+                let row_w = text.chars().count();
+                spans.push(Span::styled(text, Style::default().fg(FG_THINKING).add_modifier(Mod::ITALIC)));
+                if row_w < content_width {
+                    spans.push(Span::styled(" ".repeat(content_width - row_w), Style::default()));
                 }
             } else if is_terminal {
-                // Raw green terminal text for results
                 let truncated = if line.chars().count() > content_width {
                     let mut count = 0;
                     let mut end = 0;
@@ -405,10 +413,10 @@ impl MarkdownRenderer {
                     line.to_string()
                 };
                 
-                spans.push(Span::styled(truncated.clone(), Style::default().fg(Color::LightGreen).bg(code_bg)));
+                spans.push(Span::styled(truncated.clone(), Style::default().fg(FG_TERMINAL)));
                 let row_w = truncated.chars().count();
                 if row_w < content_width {
-                    spans.push(Span::styled(" ".repeat(content_width - row_w), bg_style));
+                    spans.push(Span::styled(" ".repeat(content_width - row_w), Style::default()));
                 }
             } else {
                 let mut char_count = 0;
@@ -430,13 +438,13 @@ impl MarkdownRenderer {
                     let color = Color::Rgb(style.foreground.r, style.foreground.g, style.foreground.b);
                     spans.push(Span::styled(
                         content.to_string(),
-                        Style::default().fg(color).bg(code_bg),
+                        Style::default().fg(color),
                     ));
                     row_w += content.width();
                 }
 
                 if row_w < content_width {
-                    spans.push(Span::styled(" ".repeat(content_width - row_w), bg_style));
+                    spans.push(Span::styled(" ".repeat(content_width - row_w), Style::default()));
                 }
             }
 

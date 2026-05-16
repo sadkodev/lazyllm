@@ -1,5 +1,5 @@
 use crate::domain::config::IconConfig;
-use super::{centered_rect, EMULATOR_BG, POPUP_BORDER};
+use super::{centered_rect, EMULATOR_BG, POPUP_BORDER, BG_EMULATOR};
 
 use ratatui::{
     Frame,
@@ -56,7 +56,7 @@ impl ActionMenu {
             .map(|(i, item)| {
                 let style = if i == self.selected_idx {
                     Style::default()
-                        .bg(Color::Rgb(12, 17, 23))
+                        .bg(BG_EMULATOR)
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD)
                 } else {
