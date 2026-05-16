@@ -50,24 +50,34 @@ impl Tool for FileWriteTool {
     async fn execute(&self, input: Value, root_path: &Path) -> ToolResult {
         let input: FileWriteInput = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!(
+                "ERROR: Invalid input: {}. HINT: Use format: {{\"name\": \"file_write\", \"input\": {{\"path\": \"/path/to/file\", \"content\": \"...\"}}}}",
+                e
+            )),
         };
 
         let safe_path = match Sandbox::resolve_safe_path(root_path, &input.path) {
             Ok(p) => p,
-            Err(e) => return ToolResult::error(e.to_string()),
+            Err(e) => return ToolResult::error(format!(
+                "ERROR: {}. HINT: Provide a path inside the project root.", e
+            )),
         };
 
         // Create parent directories if they don't exist
         if let Some(parent) = safe_path.parent() {
             if let Err(e) = fs::create_dir_all(parent).await {
-                return ToolResult::error(format!("Failed to create directories: {}", e));
+                return ToolResult::error(format!(
+                    "ERROR: Failed to create directories: {}. HINT: Check directory permissions.", e
+                ));
             }
         }
 
         match fs::write(&safe_path, input.content).await {
             Ok(_) => ToolResult::success(format!("Successfully wrote to {}", input.path)),
-            Err(e) => ToolResult::error(format!("Failed to write file: {}", e)),
+            Err(e) => ToolResult::error(format!(
+                "ERROR: Could not write '{}'. Reason: {}. HINT: Check parent directories exist, or the file is not read-only.",
+                input.path, e
+            )),
         }
     }
 }

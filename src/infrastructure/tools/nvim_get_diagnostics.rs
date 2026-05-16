@@ -62,7 +62,7 @@ impl Tool for NvimGetDiagnosticsTool {
 
         let guard = self.command_tx.read().await;
         match guard.as_ref() {
-            None => ToolResult::error("Neovim not connected"),
+            None => ToolResult::error("ERROR: Neovim is not connected. HINT: Open Neovim with the lazyllm.nvim plugin attached and try again."),
             Some(sender) => {
                 let cmd = AgentCommand::ExecCommand {
                     command: format!("lua vim.diagnostic.get({})", buffer_nr),
@@ -72,7 +72,7 @@ impl Tool for NvimGetDiagnosticsTool {
                         "Diagnostics requested for buffer {}. The result will be in the next message.",
                         buffer_nr
                     )),
-                    Err(e) => ToolResult::error(format!("Failed to request diagnostics: {}", e)),
+                    Err(e) => ToolResult::error(format!("ERROR: Failed to request diagnostics from Neovim: {}. HINT: Ensure the Neovim plugin is connected and the buffer is valid.", e)),
                 }
             }
         }

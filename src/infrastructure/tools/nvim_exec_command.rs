@@ -54,12 +54,12 @@ impl Tool for NvimExecCommandTool {
         let mode = input.get("mode").and_then(|v| v.as_str()).unwrap_or("cmd");
         
         if command.is_empty() {
-            return ToolResult::error("Command cannot be empty");
+            return ToolResult::error("ERROR: Command cannot be empty. HINT: Provide a non-empty Neovim command string.");
         }
 
         let guard = self.command_tx.read().await;
         match guard.as_ref() {
-            None => ToolResult::error("Neovim not connected"),
+            None => ToolResult::error("ERROR: Neovim is not connected. HINT: Open Neovim with the lazyllm.nvim plugin attached and try again."),
             Some(sender) => {
                 let full_cmd = if mode == "lua" {
                     format!("lua {}", command)
@@ -71,7 +71,7 @@ impl Tool for NvimExecCommandTool {
                 };
                 match sender.send(cmd).await {
                     Ok(()) => { let msg = format!("Executed '{}' in Neovim", &full_cmd); ToolResult::success(msg) }
-                    Err(e) => ToolResult::error(format!("Failed to send command: {}", e)),
+                    Err(e) => ToolResult::error(format!("ERROR: Failed to send command to Neovim: {}. HINT: Ensure the Neovim plugin is connected and try again.", e)),
                 }
             }
         }

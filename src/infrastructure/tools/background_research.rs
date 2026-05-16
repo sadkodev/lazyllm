@@ -56,7 +56,7 @@ impl Tool for BackgroundResearchTool {
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
         let input: BackgroundResearchInput = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("ERROR: Invalid input: {}. HINT: Provide the input in the correct JSON format, e.g., {{\"command\": \"ls\", \"args\": [\"-la\"], \"goal\": \"List files\"}}.", e)),
         };
 
         // 1. Run the command (internal logic shortcut for simplicity)
@@ -65,7 +65,7 @@ impl Tool for BackgroundResearchTool {
             .output()
         {
             Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
-            Err(e) => return ToolResult::error(format!("Failed to run research command: {}", e)),
+            Err(e) => return ToolResult::error(format!("ERROR: Failed to run research command: {}. HINT: Check that the command exists and is in PATH, or try a simpler command first (e.g., 'echo hello').", e)),
         };
 
         if output.is_empty() {
@@ -78,7 +78,7 @@ impl Tool for BackgroundResearchTool {
         
         match service.analyze_text(&output, &instruction).await {
             Ok(summary) => ToolResult::success(format!("Background Analysis for goal '{}':\n{}", input.goal, summary)),
-            Err(e) => ToolResult::error(format!("Background agent failed: {}", e)),
+            Err(e) => ToolResult::error(format!("ERROR: Background agent failed: {}. HINT: Try again with a simpler goal, or check that the output isn't too long.", e)),
         }
     }
 }

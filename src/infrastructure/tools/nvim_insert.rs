@@ -82,7 +82,7 @@ impl Tool for NvimInsertTool {
         let text = input["text"].as_str().unwrap_or("").to_string();
 
         if text.is_empty() {
-            return ToolResult::error("Empty text — use the 'text' field to provide content to insert.".to_string());
+            return ToolResult::error("ERROR: The 'text' field was empty. HINT: Provide the content to insert in the 'text' field.".to_string());
         }
 
         if !file.is_empty() {
@@ -104,7 +104,7 @@ impl Tool for NvimInsertTool {
                         "Inserted {} characters at buffer {} line {} via IPC",
                         text.len(), buffer_nr, line_1,
                     )),
-                    Err(e) => ToolResult::error(format!("Failed to send to nvim: {}", e)),
+                    Err(e) => ToolResult::error(format!("ERROR: Failed to send insert command to Neovim: {}. HINT: Ensure the Neovim plugin is connected and the buffer is valid.", e)),
                 }
             }
         }

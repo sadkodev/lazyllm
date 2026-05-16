@@ -99,7 +99,7 @@ impl Tool for NvimReplaceLinesTool {
 
         if new_lines.is_empty() {
             return ToolResult::error(
-                "Empty new_lines — make sure you pass the 'new_lines' field (array of strings) or 'new_text'/'text' (string).".to_string()
+                "ERROR: The 'new_lines' field was empty. HINT: Pass the 'new_lines' field (array of strings) or 'new_text'/'text' (string).".to_string()
             );
         }
 
@@ -123,7 +123,7 @@ impl Tool for NvimReplaceLinesTool {
                         new_lines.len(),
                         buffer_nr,
                     )),
-                    Err(e) => ToolResult::error(format!("Failed to send to nvim: {}", e)),
+                    Err(e) => ToolResult::error(format!("ERROR: Failed to send replace-lines command to Neovim: {}. HINT: Ensure the Neovim plugin is connected and the buffer is valid.", e)),
                 }
             }
         }

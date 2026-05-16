@@ -23,7 +23,7 @@ impl Tool for NvimReadFileTool {
     }
 
     fn description(&self) -> &str {
-        "Read a file from disk. If the user is currently editing the file in Neovim, returns the file content with editor position context. Prefer this over file_read when the user has Neovim connected."
+        "Read a file from disk. If the user is currently editing the file in Neovim, returns the file content with editor position context. Prefer this over shell_command (cat) when the user has Neovim connected."
     }
 
     fn risk_level(&self) -> RiskLevel {
@@ -69,7 +69,7 @@ impl Tool for NvimReadFileTool {
                 let result = format!("Content of {}:{}\n{}\n{}", file, editor_note, content, editor_note);
                 ToolResult::success(result)
             }
-            Err(e) => ToolResult::error(format!("Failed to read {}: {}", file, e)),
+            Err(e) => ToolResult::error(format!("ERROR: Failed to read {}: {}. HINT: Verify the file path exists and is accessible.", file, e)),
         }
     }
 }

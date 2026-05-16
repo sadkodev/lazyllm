@@ -7,19 +7,19 @@ use tokio::process::Command;
 use crate::domain::security::RiskLevel;
 use crate::domain::tool::{Tool, ToolResult};
 
-pub struct RunCommandTool;
+pub struct ShellCommandTool;
 
 #[derive(Deserialize)]
-struct RunCommandInput {
+struct ShellCommandInput {
     command: String,
     #[serde(default)]
     args: Vec<String>,
 }
 
 #[async_trait]
-impl Tool for RunCommandTool {
+impl Tool for ShellCommandTool {
     fn name(&self) -> &str {
-        "run_command"
+        "shell_command"
     }
 
     fn description(&self) -> &str {
@@ -27,7 +27,7 @@ impl Tool for RunCommandTool {
     }
 
     fn risk_level(&self) -> RiskLevel {
-        RiskLevel::High // Executing arbitrary commands is high risk
+        RiskLevel::High
     }
 
     fn input_schema(&self) -> Value {
@@ -36,21 +36,20 @@ impl Tool for RunCommandTool {
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "The executable to run (e.g., 'ls', 'cargo', 'tree')"
+                    "description": "Shell command to run. Can include arguments, pipes, redirects. Example: 'grep -r pattern src/'"
                 },
                 "args": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "List of arguments for the command"
+                    "description": "Additional arguments appended to command. Usually empty []."
                 }
             },
-            "required": ["command", "args"]
+            "required": ["command"]
         })
     }
 
     fn normalize_input(&self, mut input: Value) -> Value {
         if let Some(map) = input.as_object_mut() {
-            // Alias: 'cmd' -> 'command'
             if let Some(v) = map.remove("cmd") {
                 map.insert("command".to_string(), v);
             }
@@ -59,44 +58,51 @@ impl Tool for RunCommandTool {
     }
 
     async fn execute(&self, input: Value, root_path: &Path) -> ToolResult {
-        let input: RunCommandInput = match serde_json::from_value(input) {
+        let input: ShellCommandInput = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!(
+                "ERROR: Invalid input: {}. HINT: Use format: {{\"name\": \"shell_command\", \"input\": {{\"command\": \"ls -la\", \"args\": []}}}}",
+                e
+            )),
         };
 
-        // Split command if model put spaces in it (e.g. "ls -la")
-        let mut parts = input.command.split_whitespace();
-        let cmd_exe = match parts.next() {
-            Some(c) => c,
-            None => return ToolResult::error("Empty command provided"),
-        };
-        
-        let mut args: Vec<String> = parts.map(|s| s.to_string()).collect();
-        args.extend(input.args.clone());
+        let mut full_cmd = input.command.clone();
+        if !input.args.is_empty() {
+            full_cmd.push(' ');
+            full_cmd.push_str(&input.args.join(" "));
+        }
 
-        // --- Guardian Guard ---
-        let risk = crate::infrastructure::security::Guardian::classify_command(cmd_exe);
-        if risk == crate::domain::security::RiskLevel::Critical || risk == crate::domain::security::RiskLevel::High {
-            return ToolResult::error(format!("Command blocked by Guardian: '{}' is too risky (Risk: {:?}).", cmd_exe, risk));
+        let cmd_exe = match full_cmd.split_whitespace().next() {
+            Some(c) => c.to_string(),
+            None => return ToolResult::error(
+                "ERROR: Missing command. HINT: Provide a command, e.g. \"command\": \"ls -la\"."
+            ),
+        };
+
+        let risk = crate::infrastructure::security::Guardian::classify_command(&cmd_exe);
+        if risk == RiskLevel::Critical || risk == RiskLevel::High {
+            return ToolResult::error(format!(
+                "ERROR: Command '{}' blocked for safety (risk: {:?}). HINT: Use shell_command with safer alternatives.",
+                cmd_exe, risk
+            ));
         }
 
         // Auto-ignore massive dirs if using 'tree'
-        if cmd_exe == "tree" && !args.iter().any(|a| a == "-I") {
-            args.push("-I".to_string());
-            args.push("node_modules|.git|dist|.astro|.cache|__pycache__|*.pyc|.next|build|.env*|.obsidian|target".to_string());
-            if !args.iter().any(|a| a == "--dirsfirst") {
-                args.push("--dirsfirst".to_string());
-            }
+        if cmd_exe == "tree" && !full_cmd.contains("-I") {
+            full_cmd = format!("{} -I 'node_modules|.git|dist|.astro|.cache|__pycache__|*.pyc|.next|build|.env*|.obsidian|target' --dirsfirst", full_cmd);
         }
 
-        let output = match Command::new(cmd_exe)
-            .args(&args)
+        let output = match Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&full_cmd)
             .current_dir(root_path)
             .output()
-            .await 
+            .await
         {
             Ok(o) => o,
-            Err(e) => return ToolResult::error(format!("Failed to start command: {}", e)),
+            Err(e) => return ToolResult::error(format!(
+                "ERROR: Could not start shell. Reason: {}.", e
+            )),
         };
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -105,7 +111,11 @@ impl Tool for RunCommandTool {
         if output.status.success() {
             ToolResult::success(stdout.to_string())
         } else {
-            ToolResult::error(format!("Command failed ({}):\n{}\n{}", output.status, stdout, stderr))
+            let code = output.status.code().unwrap_or(-1);
+            ToolResult::error(format!(
+                "ERROR: Command exited with code {}. STDOUT:\n{}\nSTDERR:\n{}",
+                code, stdout, stderr
+            ))
         }
     }
 }
