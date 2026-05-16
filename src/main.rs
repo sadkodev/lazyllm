@@ -3,8 +3,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use lazyllm::application::ChatService;
-use lazyllm::application::background::{BackgroundWorker, BgTask, OllamaEmbedder, RagRetriever};
-use lazyllm::application::ports::chat_repository::ConfigRepository;
+use lazyllm::application::background::{BackgroundWorker, BgTask};
 use lazyllm::infrastructure::config::global_config::FileConfigRepository;
 use lazyllm::infrastructure::editor::ipc_server::{SharedCommandTx, create_shared_tx};
 use lazyllm::infrastructure::editor::state::AgentContext;
@@ -76,7 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chat_repository = Box::new(InMemoryChatRepository::new());
 
     let tool_permissions = std::sync::Arc::new(tokio::sync::Mutex::new(
-        lazyllm::ui::tool_permissions::ToolPermissions::new()
+        lazyllm::ui::tool_permissions::ToolPermissions::new(),
     ));
 
     let mut chat_service_instance = ChatService::new(
