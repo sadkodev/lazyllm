@@ -1,6 +1,6 @@
 [package]
 name = "lazyllm"
-version = "0.1.2"
+version = "0.8.1"
 edition = "2024"
 authors = ["sadkodev <sadkodev@duck.com>"]
 
@@ -13,10 +13,10 @@ thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 async-trait = "0.1"
 uuid = { version = "1", features = ["v4"] }
-tokio = { version = "1.37", features = ["rt-multi-thread", "macros","process"] }
+tokio = { version = "1.37", features = ["rt-multi-thread", "macros","process","signal"] }
 tokio-util = "0.7"
 toml = "0.9.2"
-reqwest = { version = "0.12", features = ["json", "blocking","rustls-tls","stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls", "stream", "http2"] }
 env_logger = "0.11"
 clap = { version = "4", features = ["derive"] }
 log = "0.4"
@@ -43,3 +43,10 @@ serde_yml = "0.0.12"
 [dev-dependencies]
 mockito = "1.2.0"
 tempfile = "3.10"
+
+[profile.release]
+opt-level = "z"        # Optimize for size, aggressive
+lto = true             # Full link-time optimization across all crates
+strip = true           # Strip debug symbols
+panic = "abort"        # Smaller panic handling (no unwinding)
+codegen-units = 1      # Single codegen unit = max LTO
