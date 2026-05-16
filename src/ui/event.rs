@@ -1,3 +1,11 @@
+use crate::domain::security::RiskLevel;
+
+#[derive(Debug)]
+pub struct PermissionResponse {
+    pub allowed: bool,
+    pub remember: bool,
+}
+
 pub enum AppEvent {
     Input(crossterm::event::KeyEvent),
     Paste(String),
@@ -25,9 +33,29 @@ pub enum AppEvent {
         input: String,
     },
     ToolActionConfirmed,
+    RequestToolPermission {
+        tool_name: String,
+        args_preview: String,
+        risk_level: RiskLevel,
+        response_tx: tokio::sync::oneshot::Sender<PermissionResponse>,
+    },
     ModelsLoaded(Vec<crate::application::ports::llm_provider::ModelInfo>),
     SetToolActive(bool),
+    ToolError {
+        tool_name: String,
+        message: String,
+        elapsed: f64,
+    },
+    AgentLoopToolResult {
+        tool_name: String,
+        output: String,
+        is_error: bool,
+    },
     AgentChanged(Option<String>),
+    AgentModeChanged(crate::ui::components::AgentMode),
+    AgentPipelineStarted { name: String, steps: Vec<String> },
+    AgentPipelineStep { step: usize, total: usize, name: String },
+    AgentPipelineEnded,
     Error(String),
     Tick,
     Quit,
