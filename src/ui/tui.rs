@@ -5,17 +5,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crossterm::event;
-use regex::Regex;
-use tracing::info;
+use tracing::{debug, info};
 use futures::{FutureExt, StreamExt};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use ratatui::layout::Rect;
 
-use crate::application::session::{SessionManager, SimpleTokenCounter, TruncateStrategy};
-use crate::domain::config::GlobalConfig;
+use crate::application::session::{SessionManager, SimpleTokenCounter, TruncateStrategy, SummarizeStrategy, RagCompactStrategy, NoOpStrategy};
+use crate::domain::config::{GlobalConfig};
 use crate::domain::model::{Model, ModelProvider};
 use crate::domain::config::ShortcutMode;
+use crate::domain::workspace::{WorkspaceState, dir_to_name};
 use crate::infrastructure::config::global_config::FileConfigRepository;
 use crate::infrastructure::config::theme_config::ThemeRepository;
 use crate::infrastructure::llm::provider_factory::{DefaultLlmProviderFactory, LlmProviderFactory};
@@ -23,20 +24,25 @@ use crate::infrastructure::security::SystemInfo;
 use crate::infrastructure::editor::ipc_server::{IpcServer, SharedCommandTx};
 use crate::infrastructure::editor::state::AgentContext;
 use crate::infrastructure::session::SqliteSessionStorage;
-use crate::ui::event::AppEvent;
+use crate::ui::event::{AppEvent, PermissionResponse};
+use crate::domain::security::RiskLevel;
 use crate::util::wayland_copy;
+use crate::domain::message::PrefixedMessage;
+use crate::ui::icons::{ICON_PLAN, ICON_SUCCESS, ICON_WARNING, ICON_INFO, ICON_APPROVED, TOOL_PREVIEW_MAX_LINES, TOOL_PREVIEW_TOP_LINES, TOOL_PREVIEW_BOTTOM_LINES};
 use crate::{
     application::ChatService,
     ui::components::header::{CallStatus, HeaderData},
 };
 
-use super::components::chat::ChatMessageType;
+use super::components::chat::{ChatMessageType, ContentFormat};
+use super::components::thinking_bar::ModelState;
 use super::{
     components::{
-        ActionItem, ActionMenu, ChatArea, Header, InputArea, LayoutManager, Mode, ModelPicker,
-        SessionPicker, ShortcutPicker, StatusBar, ThinkingBar, View,
+        ActionItem, ActionMenu, AgentStatus, ChatArea, Header, InputArea, LayoutManager, ModelPicker,
+        PermissionBar, SessionPicker, ShortcutPicker, StatusBar, ThinkingBar, TuiMode, AgentMode, View,
     },
     handler::{EventHandler, TerminalManager},
+    tool_permissions::ToolPermissions,
 };
 
 pub struct Tui {
@@ -66,6 +72,10 @@ pub struct Tui {
     pub pending_tool_input: Option<String>,
     agent_ctx: AgentContext,
     shared_tx: Option<SharedCommandTx>,
+    agent_status: AgentStatus,
+    tool_permissions: Arc<tokio::sync::Mutex<crate::ui::tool_permissions::ToolPermissions>>,
+    pending_permission_tx: Option<tokio::sync::oneshot::Sender<PermissionResponse>>,
+    permission_bar: Option<PermissionBar>,
 }
 
 fn generate_session_title(first_message: &str) -> String {
@@ -87,7 +97,7 @@ fn generate_session_title(first_message: &str) -> String {
 }
 
 impl Tui {
-    pub fn new(chat_service: Arc<Mutex<ChatService>>, config: &GlobalConfig, shared_tx: SharedCommandTx, agent_ctx: AgentContext) -> io::Result<Self> {
+    pub fn new(chat_service: Arc<Mutex<ChatService>>, config: &GlobalConfig, shared_tx: SharedCommandTx, agent_ctx: AgentContext, tool_permissions: Arc<tokio::sync::Mutex<crate::ui::tool_permissions::ToolPermissions>>) -> io::Result<Self> {
         let (event_sender, event_receiver) = mpsc::channel(100);
         let root_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let theme_repo = ThemeRepository::new();
@@ -121,7 +131,7 @@ impl Tui {
             .unwrap_or_else(|_| "ollama".to_string());
 
         // Eager-spawn IPC server so Neovim can connect at any time
-        {
+        if config.experimental.nvim_integration {
             let socket_path = PathBuf::from("/tmp/lazyllm-nvim.sock");
             let (_srv, _tx) = IpcServer::new(
                 socket_path,
@@ -135,6 +145,8 @@ impl Tui {
                 }
             });
         }
+
+        let agent_status = AgentStatus::new(theme.clone());
 
         Ok(Self {
             terminal_manager: TerminalManager::new()?,
@@ -161,12 +173,14 @@ impl Tui {
                     spinner_frame: 0,
                     nvim_connected: false,
                     active_agent: None,
+                    agent_mode: AgentMode::None,
                 },
                 theme: theme.clone(),
                 icons: config.ui.icons.clone(),
+                nvim_integration: config.experimental.nvim_integration,
             },
             status_bar: StatusBar {
-                mode: Mode::Normal,
+                mode: TuiMode::Normal,
                 hint: String::new(),
                 session_id: uuid::Uuid::new_v4().to_string(),
                 pwd: SystemInfo::get_pwd(),
@@ -174,10 +188,13 @@ impl Tui {
                 input_tokens: 0,
                 output_tokens: 0,
                 context_tokens: 0,
-                max_context_tokens: config.session.max_context_tokens as u32,
+                max_context_tokens: config.session.max_context_tokens.resolve(32768) as u32,
                 theme,
                 config: config.ui.linebar.clone(),
                 icons: config.ui.icons.clone(),
+                streaming_chars: 0,
+                is_streaming: false,
+                workspace: dir_to_name(&SystemInfo::get_pwd()),
             },
             current_view: View::Normal,
             chat_service,
@@ -202,13 +219,31 @@ impl Tui {
                     .join("lazyllm.toml")
             ),
             pending_tool_input: None,
+            agent_status,
+            tool_permissions,
+            pending_permission_tx: None,
+            permission_bar: None,
         })
     }
 
     fn init_session_manager(config: &GlobalConfig) -> Option<SessionManager> {
+        // 1. Load workspace state (auto-register current dir)
+        let mut ws = WorkspaceState::load_or_default();
+        let current_dir = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .to_string_lossy()
+            .to_string();
+        let active_ws_name = ws.activate_or_register_current_dir(&current_dir);
+
         let storage = match &config.session.storage_type {
             crate::domain::config::SessionStorageType::Sqlite => {
-                Arc::new(SqliteSessionStorage::in_memory().ok()?)
+                let db_path = ws.active_db_path();
+                // Ensure directory exists
+                if let Some(parent) = db_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let raw_storage = SqliteSessionStorage::new(&db_path).ok()?;
+                Arc::new(raw_storage)
             }
             crate::domain::config::SessionStorageType::Postgres => {
                 return None;
@@ -217,13 +252,19 @@ impl Tui {
 
         let token_counter = Arc::new(SimpleTokenCounter::new());
         let token_strategy: Arc<dyn crate::domain::session::TokenStrategy> =
-            Arc::new(TruncateStrategy::new());
+            match config.session.token_strategy.as_str() {
+                "summarize" => Arc::new(SummarizeStrategy::new()),
+                "rag_compact" => Arc::new(RagCompactStrategy::new()),
+                "noop" => Arc::new(NoOpStrategy::default()),
+                _ => Arc::new(TruncateStrategy::new()),
+            };
 
         let mut manager = SessionManager::new(storage, token_counter, token_strategy);
         manager = manager
-            .with_max_tokens(config.session.max_context_tokens)
+            .with_max_tokens(config.session.max_context_tokens.resolve(32768))
             .with_auto_compact_threshold(config.session.auto_compact_threshold)
-            .with_auto_compact(config.session.auto_compact);
+            .with_auto_compact(config.session.auto_compact)
+            .with_workspace(current_dir);
 
         Some(manager)
     }
@@ -264,7 +305,6 @@ impl Tui {
                                     let _ = chat_service_guard.create_new_chat_session(loaded_session.id.clone()).await;
                                     let _ = chat_service_guard.set_active_chat(loaded_session.id.clone());
                                     if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
-                                        chat.clear();
                                         for msg in &ctx.messages {
                                             let _ = chat.add_message(msg.role().clone(), msg.content());
                                         }
@@ -283,8 +323,8 @@ impl Tui {
                                     self.status_bar.context_tokens = manager.active_token_count() as u32;
                                 }
                             }
-                            // P2: Restore model from loaded session
-                            let provider = model_name.parse::<ModelProvider>()
+                            // P2: Restore model and provider from loaded session
+                            let provider = loaded_session.model_provider.parse::<ModelProvider>()
                                 .unwrap_or(ModelProvider::Ollama);
                             self.apply_model_change(provider, model_name).await;
                         }
@@ -320,6 +360,19 @@ impl Tui {
             });
         }
 
+        // Sync user profile from workspace into ChatService system prompt
+        if let Some(ref mut manager) = self.session_manager {
+            let workspace = manager.workspace().to_string();
+            if manager.user_profile.is_none() {
+                manager.user_profile = Some(crate::domain::user_profile::UserProfile::new(&workspace));
+            }
+            if let Some(ref profile) = manager.user_profile {
+                let profile_ctx = profile.to_context_summary();
+                let mut guard = self.chat_service.lock().await;
+                guard.set_user_profile_ctx(profile_ctx);
+            }
+        }
+
         let chat_service_clone = Arc::clone(&self.chat_service);
         let event_sender_clone = self.event_sender.clone();
         tokio::spawn(async move {
@@ -337,6 +390,11 @@ impl Tui {
             self.render()?;
 
             tokio::select! {
+                biased;
+                _ = tokio::signal::ctrl_c() => {
+                    tracing::info!("SIGINT received — graceful shutdown");
+                    break;
+                }
                 _ = tick_interval.tick() => {
                     if self.handle_event(AppEvent::Tick).await? { break; }
                 }
@@ -386,6 +444,16 @@ impl Tui {
                         thinking_bar,
                         chat_width,
                     );
+                    // Render agent pipeline status if active
+                    if self.agent_status.is_active {
+                        let area = ratatui::layout::Rect {
+                            x: 0,
+                            y: f.area().height - 4,
+                            width: f.area().width,
+                            height: 1,
+                        };
+                        self.agent_status.render(f, area);
+                    }
                 }
                 View::Help => {
                     LayoutManager::render_help_screen(f, Self::get_help_text());
@@ -520,6 +588,27 @@ impl Tui {
                     );
                     LayoutManager::render_confirmation_popup(f, self.pending_tool_input.as_ref(), &tool_name, f.area());
                 }
+                View::PermissionPrompt => {
+                    LayoutManager::render_main_ui(
+                        f,
+                        input_area,
+                        chat_area,
+                        header,
+                        status_bar,
+                        thinking_bar,
+                        chat_width,
+                    );
+                    if let Some(ref perm_bar) = self.permission_bar {
+                        let bar_height = PermissionBar::desired_height();
+                        let area = Rect {
+                            x: 1,
+                            y: f.area().height.saturating_sub(bar_height + 2),
+                            width: f.area().width.saturating_sub(2),
+                            height: bar_height,
+                        };
+                        perm_bar.render(f, area);
+                    }
+                }
                 View::ShortcutEditor => {
                     LayoutManager::render_main_ui(
                         f,
@@ -551,8 +640,8 @@ impl Tui {
                     if let Some(token) = self.active_cancel_token.take() {
                         token.cancel();
                         self.header.data.status = CallStatus::Idle;
-                        self.thinking_bar.is_active = false;
-                        self.thinking_bar.tool_active = false;
+                        self.thinking_bar.end_request();
+                        self.thinking_bar.end_tool();
                         self.chat_area.push_message(
                             ChatMessageType::System,
                             "Request cancelled by user".to_string(),
@@ -726,7 +815,7 @@ Debug Args: {}", tool_output, arg_str),
                     if matches!(event, crate::domain::editor::EditorEvent::Handshake { .. }) {
                         if self.current_view != View::Watch {
                             tracing::info!("Auto-entering Watch mode from handshake");
-                            self.input_area.set_mode(Mode::Watch);
+                            self.input_area.set_input_mode(TuiMode::Watch);
                             self.current_view = View::Watch;
                             self.header.data.nvim_connected = true;
                             return Ok(false);
@@ -737,13 +826,13 @@ Debug Args: {}", tool_output, arg_str),
                 }
                 AppEvent::StartWatchMode => {
                     tracing::info!("Entering Watch mode");
-                    self.input_area.set_mode(Mode::Watch);
+                    self.input_area.set_input_mode(TuiMode::Watch);
                     self.current_view = View::Watch;
                     return Ok(false);
                 }
                 AppEvent::StopWatchMode => {
                     self.header.data.nvim_connected = false;
-                    self.input_area.set_mode(Mode::Normal);
+                    self.input_area.set_input_mode(TuiMode::Normal);
                     self.current_view = View::Normal;
                     return Ok(false);
                 }
@@ -859,7 +948,7 @@ Debug Args: {}", tool_output, arg_str),
                                         if cmd == "/copy" {
                                             let _ = wayland_copy(&context);
                                             self.chat_area.exit_visual_mode();
-                                            self.input_area.set_mode(Mode::Normal);
+                                            self.input_area.set_input_mode(TuiMode::Normal);
                                         } else {
                                             return self
                                                 .handle_event(AppEvent::ParallelActionRequest {
@@ -888,7 +977,7 @@ Debug Args: {}", tool_output, arg_str),
                         }
                     }
 
-                    if self.input_area.mode() == Mode::Visual {
+                    if self.input_area.input_mode() == TuiMode::Visual {
                         if self.chat_area.cursor_y.is_none() {
                             self.chat_area.enter_visual_mode();
                         }
@@ -898,7 +987,7 @@ Debug Args: {}", tool_output, arg_str),
                             match action {
                                 ShortcutAction::EnterNormal => {
                                     self.chat_area.exit_visual_mode();
-                                    self.input_area.set_mode(Mode::Normal);
+                                    self.input_area.set_input_mode(TuiMode::Normal);
                                     return Ok(false);
                                 }
                                 ShortcutAction::OpenSearch => {
@@ -929,7 +1018,7 @@ Debug Args: {}", tool_output, arg_str),
                                     let text = self.chat_area.get_selected_text();
                                     let _ = wayland_copy(&text);
                                     self.chat_area.exit_visual_mode();
-                                    self.input_area.set_mode(Mode::Normal);
+                                    self.input_area.set_input_mode(TuiMode::Normal);
                                     return Ok(false);
                                 }
                                 ShortcutAction::JumpNextMatch => {
@@ -945,7 +1034,7 @@ Debug Args: {}", tool_output, arg_str),
                         }
                     }
 
-                    if self.input_area.mode() == Mode::Normal && key.modifiers == event::KeyModifiers::NONE && self.current_view == View::Normal {
+                    if self.input_area.input_mode() == TuiMode::Normal && key.modifiers == event::KeyModifiers::NONE && self.current_view == View::Normal {
                         match key.code {
                             event::KeyCode::Char('j') | event::KeyCode::Down => {
                                 self.chat_area.scroll_down();
@@ -1099,14 +1188,35 @@ Debug Args: {}", tool_output, arg_str),
                         }
                     }
 
-                    if let Some(app_event) = self.input_area.on_key(key) {
-                        return self.handle_event(app_event).await;
+                    if self.current_view != View::PermissionPrompt {
+                        if let Some(app_event) = self.input_area.on_key(key) {
+                            return self.handle_event(app_event).await;
+                        }
                     } else {
-                        should_quit = EventHandler::handle_key_event(
+                        let result = EventHandler::handle_key_event(
                             key,
                             &mut self.input_area,
                             &mut self.current_view,
                         );
+                        should_quit = result.should_quit;
+                        if let Some(response) = result.permission {
+                            if let Some(tx) = self.pending_permission_tx.take() {
+                                if response.remember && response.allowed {
+                                    if let Some(ref bar) = self.permission_bar {
+                                        let mut perms = self.tool_permissions.lock().await;
+                                        perms.allow_always(&bar.tool_name);
+                                    }
+                                }
+                                if response.remember && !response.allowed {
+                                    if let Some(ref bar) = self.permission_bar {
+                                        let mut perms = self.tool_permissions.lock().await;
+                                        perms.deny_always(&bar.tool_name);
+                                    }
+                                }
+                                self.permission_bar = None;
+                                let _ = tx.send(response);
+                            }
+                        }
                     }
                 }
                 AppEvent::SendMessage(text) => {
@@ -1241,6 +1351,24 @@ Use /agent list to see available agents", e));
                         }
                         return Ok(false);
                     }
+                    if text == "/profile" {
+                        // Show user profile for current workspace (learned from conversations)
+                        let profile_info = if let Some(ref manager) = self.session_manager {
+                            if let Some(ref profile) = manager.user_profile {
+                                profile.to_context_summary()
+                            } else {
+                                "[No profile data yet. Chat more to build it.]".to_string()
+                            }
+                        } else {
+                            "[Session storage not available]".to_string()
+                        };
+                        self.chat_area.push_message(
+                            ChatMessageType::System,
+                            format!("## User Profile (this workspace)
+{}", profile_info),
+                        );
+                        return Ok(false);
+                    }
                     if let Some(model_name) = text.strip_prefix("/model ") {
                         let provider = self.global_config.default_provider.parse::<ModelProvider>().unwrap_or(ModelProvider::Ollama);
                         self.apply_model_change(provider, model_name.trim().to_string()).await;
@@ -1248,40 +1376,44 @@ Use /agent list to see available agents", e));
                     }
 
                     if text.is_empty() {
+                        self.chat_area.push_message(ChatMessageType::System, format!("{} Empty message — nothing to send", ICON_INFO));
                         return Ok(false);
                     }
 
-                    let (role, display_type, clean_text, should_trigger_llm, visual_indicator) = if let Some(stripped) = text.strip_prefix("[PLAN] ") {
-                        self.last_tool_output = stripped.to_string();
-                        (crate::domain::message::MessageRole::System, ChatMessageType::System, stripped.to_string(), false, Some("📋 Plan".to_string()))
-                    } else if let Some(stripped) = text.strip_prefix("[TOOL_OUTPUT] ") {
-                        self.last_tool_output = stripped.to_string();
-                        
-                        // --- LOOP TRIGGER ---
-                        if stripped == self.last_tool_call_hash {
-                            self.repetition_count += 1;
-                        } else {
-                            self.last_tool_call_hash = stripped.to_string();
+                    let msg = PrefixedMessage::parse(&text);
+                    let (role, display_type, clean_text, should_trigger_llm, visual_indicator) = match &msg {
+                        PrefixedMessage::Plan(stripped) => {
+                            self.last_tool_output = stripped.clone();
+                            (crate::domain::message::MessageRole::System, ChatMessageType::System, stripped.clone(), false, Some(format!("{} Plan", ICON_PLAN)))
+                        }
+                        PrefixedMessage::ToolOutput(stripped) => {
+                            self.last_tool_output = stripped.clone();
+                            if stripped == &self.last_tool_call_hash {
+                                self.repetition_count += 1;
+                            } else {
+                                self.last_tool_call_hash = stripped.clone();
+                                self.repetition_count = 0;
+                            }
+                            let tool_name = stripped.split(':').next().unwrap_or("tool");
+                            if self.repetition_count >= 2 {
+                                (crate::domain::message::MessageRole::System, ChatMessageType::System, "Loop detected — skipping repeated tool output.".to_string(), false, Some(format!("{} Loop Detected", ICON_WARNING)))
+                            } else {
+                                (crate::domain::message::MessageRole::Tool, ChatMessageType::System, stripped.clone(), true, Some(format!("{} {}", ICON_SUCCESS, tool_name)))
+                            }
+                        }
+                        PrefixedMessage::ToolError(stripped) => {
+                            self.last_tool_output = stripped.clone();
+                            let error_summary = stripped.lines().next().unwrap_or("Tool Error");
+                            (crate::domain::message::MessageRole::Tool, ChatMessageType::System, stripped.clone(), false, Some(format!("{} {}", ICON_WARNING, error_summary)))
+                        }
+                        PrefixedMessage::UserApprovedStdout(stripped) => {
+                            self.last_tool_output = stripped.clone();
+                            (crate::domain::message::MessageRole::Tool, ChatMessageType::System, stripped.clone(), true, Some(format!("{} Approved output", ICON_APPROVED)))
+                        }
+                        PrefixedMessage::Normal(_) => {
                             self.repetition_count = 0;
+                            (crate::domain::message::MessageRole::User, ChatMessageType::User, text.clone(), true, None)
                         }
-
-                        let tool_name = stripped.split(':').next().unwrap_or("tool");
-                        
-                        if self.repetition_count >= 2 {
-                            (crate::domain::message::MessageRole::System, ChatMessageType::System, "LOOP DETECTED: You have already received this information. Please provide a final answer to the user now.".to_string(), false, Some("󰅚 Loop Detected (Stopped)".to_string()))
-                        } else {
-                            (crate::domain::message::MessageRole::Tool, ChatMessageType::System, stripped.to_string(), true, Some(format!("󰄬 {} (Completed)", tool_name)))
-                        }
-                    } else if let Some(stripped) = text.strip_prefix("[TOOL_ERROR] ") {
-                        self.last_tool_output = stripped.to_string();
-                        let error_summary = stripped.lines().next().unwrap_or("Tool Error");
-                        (crate::domain::message::MessageRole::Tool, ChatMessageType::System, stripped.to_string(), false, Some(format!("󰅚 {} (Intervention required)", error_summary)))
-                    } else if let Some(stripped) = text.strip_prefix("[USER_APPROVED_STDOUT] ") {
-                        self.last_tool_output = stripped.to_string();
-                        (crate::domain::message::MessageRole::Tool, ChatMessageType::System, stripped.to_string(), true, Some("󰸞 User Approved Output".to_string()))
-                    } else {
-                        self.repetition_count = 0; // Reset on user message
-                        (crate::domain::message::MessageRole::User, ChatMessageType::User, text.clone(), true, None)
                     };
 
                     let role_label = match role {
@@ -1301,14 +1433,16 @@ Use /agent list to see available agents", e));
                             let _ = manager.add_message(role, clean_text.clone());
                             self.status_bar.context_tokens = manager.active_token_count() as u32;
                             self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
+                            let _ = manager.flush().await;
+                            tracing::debug!("CHECKPOINT | tool result persisted");
                         }
                         if let Some(indicator) = visual_indicator {
                             self.chat_area.push_message(display_type, indicator);
                         }
-                        self.chat_area.push_message(display_type, format!("```tool_result\n{}\n```", clean_text));
+                        self.chat_area.push_formatted(display_type, clean_text.clone(), ContentFormat::Terminal);
                         self.header.data.status = CallStatus::Idle;
-                        self.thinking_bar.is_active = false;
-                        self.thinking_bar.tool_active = false;
+                        self.thinking_bar.end_request();
+                        self.thinking_bar.end_tool();
                         return Ok(false);
                     }
 
@@ -1320,9 +1454,50 @@ Use /agent list to see available agents", e));
                         } else {
                             clean_text.clone()
                         };
-                        let _ = manager.add_message(role.clone(), raw_content);
+                        let before_ctx = manager.active_token_count();
+                        let _ = manager.add_message(role.clone(), raw_content.clone());
                         self.status_bar.context_tokens = manager.active_token_count() as u32;
                         self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
+                        debug!("LINEAR_DEBUG_SEND | add_message | before_ctx={} after_ctx={} max={}", before_ctx, self.status_bar.context_tokens, self.status_bar.max_context_tokens);
+                        let _ = manager.flush().await;
+                        tracing::debug!("CHECKPOINT | user message persisted | chars={}", raw_content.len());
+
+                        // Auto-compact: if context exceeds 80% threshold, trigger compaction
+                        if manager.needs_compaction() {
+                            let before = manager.active_token_count();
+                            match manager.compact() {
+                                Ok(result) => {
+                                    tracing::info!(
+                                        "AUTO_COMPACT | strategy={} | before={} | after={} | removed={}",
+                                        result.strategy_name, result.original_tokens,
+                                        result.compacted_tokens, result.messages_removed
+                                    );
+                                    self.status_bar.context_tokens = manager.active_token_count() as u32;
+
+                                    // Sync compacted messages back to ChatService's Chat
+                                    // so build_conversation_messages() uses the compacted history
+                                    if let Some(ref ctx) = manager.get_active_context() {
+                                        let mut guard = self.chat_service.lock().await;
+                                        if let Ok(chat) = guard.get_active_chat_mut() {
+                                            chat.clear();
+                                            for msg in &ctx.messages {
+                                                let _ = chat.add_message(msg.role().clone(), msg.content());
+                                            }
+                                        }
+                                    }
+
+                                    self.chat_area.push_message(
+                                        ChatMessageType::System,
+                                        format!("{} Context compacted ({}→{} tokens, {} messages trimmed)",
+                                            ICON_SUCCESS, result.original_tokens,
+                                            result.compacted_tokens, result.messages_removed),
+                                    );
+                                }
+                                Err(e) => {
+                                    tracing::warn!("AUTO_COMPACT_FAILED | error={}", e);
+                                }
+                            }
+                        }
                     }
 
                     // For visual display: Filter out pure tool calls/JSON
@@ -1332,60 +1507,37 @@ Use /agent list to see available agents", e));
                     if is_pure_json && role == crate::domain::message::MessageRole::Assistant {
                          // Hide redundant JSON
                     } else if let Some(indicator) = visual_indicator {
-                        let preview = if clean_text.lines().count() > 25 {
-                            let top: Vec<&str> = clean_text.lines().take(15).collect();
-                            let bottom: Vec<&str> = clean_text.lines().rev().take(10).collect::<Vec<_>>().into_iter().rev().collect();
-                            format!("{} \n```tool_result\n{}\n... [{} lines hidden] ...\n{}\n```", 
-                                indicator, top.join("\n"), clean_text.lines().count() - 25, bottom.join("\n"))
+                        let line_count = clean_text.lines().count();
+                        if line_count > TOOL_PREVIEW_MAX_LINES {
+                            let top: Vec<&str> = clean_text.lines().take(TOOL_PREVIEW_TOP_LINES).collect();
+                            let bottom: Vec<&str> = clean_text.lines().rev().take(TOOL_PREVIEW_BOTTOM_LINES).collect::<Vec<_>>().into_iter().rev().collect();
+                            let hidden = line_count.saturating_sub(TOOL_PREVIEW_MAX_LINES);
+                            self.chat_area.push_message(display_type, format!("{}", indicator));
+                            self.chat_area.push_formatted(display_type, format!("{}\n... [{} lines hidden] ...\n{}", top.join("\n"), hidden, bottom.join("\n")), ContentFormat::Terminal);
                         } else {
-                            format!("{} \n```tool_result\n{}\n```", indicator, clean_text)
-                        };
-                        self.chat_area.push_message(display_type, preview);
+                            self.chat_area.push_message(display_type, format!("{}", indicator));
+                            self.chat_area.push_formatted(display_type, clean_text.clone(), ContentFormat::Terminal);
+                        }
                     } else if role == crate::domain::message::MessageRole::System {
-                        self.chat_area.push_message(display_type, format!("```tool_result\n{}\n```", clean_text));
+                        self.chat_area.push_formatted(display_type, clean_text.clone(), ContentFormat::Terminal);
                     } else {
                         self.chat_area.push_message(display_type, clean_text.clone());
                     }
                     self.chat_area.clear_ai_buffer();
                     self.chat_area.enable_auto_scroll();
                     self.header.data.status = CallStatus::Active;
-                    self.thinking_bar.is_active = true;
+                    self.input_area.set_input_mode(TuiMode::Normal);
+                    self.thinking_bar.start_request();
 
-                    // Phase B: Inject editor context before sending to LLM
-                    {
-                        let pos = self.agent_ctx.current_position().await;
-                        let activity = self.agent_ctx.get_recent_activity(
-                            pos.as_ref().map(|p| p.file.as_str())
-                        ).await;
-                        let editor_text = match pos {
-                            Some(pos) => format!(
-                                "## EDITOR CONTEXT
-- Archivo: {} (buffer #{})
-- Cursor: línea {}, columna {}
-- Actividad reciente:
-{}
-
-Use nvim_replace_lines/nvim_insert to write directly to the Neovim buffer.",
-                                pos.file, pos.buffer_nr, pos.line, pos.column, activity
-                            ),
-                            None => format!(
-                                "## EDITOR CONTEXT
-Neovim conectado pero sin posición reciente del cursor.
-
-Actividad reciente:
-{}",
-                                activity
-                            ),
-                        };
-                        let mut guard = self.chat_service.lock().await;
-                        guard.set_editor_context(editor_text);
-                    }
 
                     let chat_service_clone = Arc::clone(&self.chat_service);
                     let event_sender_clone = self.event_sender.clone();
                     let cancel_token = CancellationToken::new();
                     let task_token = cancel_token.clone();
+                    let agent_mode = self.input_area.agent_mode();
                     self.active_cancel_token = Some(cancel_token);
+                    self.status_bar.is_streaming = true;
+                    debug!("LINEAR_DEBUG_START | is_streaming=true | context_t={}", self.status_bar.context_tokens);
 
                     let prompt_to_send = clean_text;
                     let role_to_send = role;
@@ -1400,30 +1552,12 @@ Actividad reciente:
                             _ = task_token.cancelled() => {}
                             _ = async {
                                 let mut chat_service_guard = chat_service_clone.lock().await;
-                                match chat_service_guard.send_message_stream(prompt_to_send, role_to_send).await {
-                                    Ok(mut stream) => {
-                                        let mut accumulated_response = String::new();
-                                        while let Some(stream_item) = stream.next().await {
-                                            if task_token.is_cancelled() { break; }
-                                            match stream_item {
-                                                Ok(chunk) => {
-                                                    accumulated_response.push_str(&chunk);
-                                                    let _ = event_sender_clone.send(AppEvent::LlmResponseChunk(chunk)).await;
-                                                }
-                                                Err(e) => {
-                                                    info!("STREAM_ERR | error={} | accumulated_chars={}", e, accumulated_response.len());
-                                                    let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Stream Error: {}", e))).await;
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        if !accumulated_response.is_empty() && !task_token.is_cancelled() {
-                                            let _ = chat_service_guard.finalize_ai_response(accumulated_response).await;
-                                        }
-                                        let _ = event_sender_clone.send(AppEvent::LlmResponseEnd { input_tokens: 0, output_tokens: 0 }).await;
+                                match chat_service_guard.run_agent_loop(&prompt_to_send, event_sender_clone.clone(), agent_mode).await {
+                                    Ok(_result) => {
+                                        // Agent loop completed - events already sent via event_sender
                                     }
                                     Err(e) => {
-                                        info!("STREAM_SPAWN_ERR | error={}", e);
+                                        debug!("AGENT_LOOP_ERR | error={}", e);
                                         let _ = event_sender_clone.send(AppEvent::Error(format!("LLM Service Error: {}", e))).await;
                                     }
                                 }
@@ -1472,33 +1606,38 @@ Actividad reciente:
                         );
                     } else {
                         let (chunk_input, chunk_output) = self.chat_area.append_to_ai_buffer(&chunk);
+                        // Accumulate streaming chars for live context estimation
+                        let cleaned_len: usize = chunk.len();
+                        self.thinking_bar.record_chunk(chunk.len(), cleaned_len);
                         // Accumulate partial metrics from streaming chunks
                         if chunk_input > 0 || chunk_output > 0 {
                             self.status_bar.input_tokens += chunk_input as u32;
                             self.status_bar.output_tokens += chunk_output as u32;
+                            debug!("LINEAR_DEBUG_CHUNK_METRICS | input+={} output+={} | total_in={} total_out={}", chunk_input, chunk_output, self.status_bar.input_tokens, self.status_bar.output_tokens);
                         }
+                        self.status_bar.streaming_chars += cleaned_len as u32;
+                        debug!("LINEAR_DEBUG_CHUNK | chunk_chars={} stream_chars={} context={}", cleaned_len, self.status_bar.streaming_chars, self.status_bar.context_tokens);
                     }
                 }
                 AppEvent::LlmResponseEnd {
                     input_tokens,
                     output_tokens,
                 } => {
+                    self.status_bar.is_streaming = false;
+                    self.status_bar.streaming_chars = 0;
                     let ai_content = self.chat_area.ai_buffer_content();
 
                     let before_len = ai_content.len();
-                    let re = Regex::new(r"<\|channel\|>thought[\s\S]*?<channel\|>").unwrap();
-                    let clean_content = re.replace_all(&ai_content, "").to_string();
+                    let clean_content = crate::ui::preprocess_llm_output(&ai_content);
                     let after_len = clean_content.len();
-                    let blocks_removed = if before_len > after_len { 1 } else { 0 };
-                    info!(
-                        "THINK_STRIP | before={}chars | after={}chars | blocks_removed={}",
-                        before_len, after_len, blocks_removed
+                    debug!(
+                        "THINK_STRIP | before={}chars | after={}chars",
+                        before_len, after_len
                     );
 
-                    let has_tool_calls = clean_content.contains("```tool_call") || clean_content.contains("```json");
                     info!(
-                        "EVENT ResponseEnd | clean_chars={} | has_tool_calls={}",
-                        after_len, has_tool_calls
+                        "EVENT ResponseEnd | clean_chars={}",
+                        after_len
                     );
 
                     // Add AI message to session manager for persistence
@@ -1506,18 +1645,27 @@ Actividad reciente:
                         let _ = manager.add_message(crate::domain::message::MessageRole::Assistant, clean_content.clone());
                         self.status_bar.context_tokens = manager.active_token_count() as u32;
                         self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
+                        let _ = manager.flush().await;
+                        // Trigger smart checkpoint if enough messages accumulated
+                        match manager.maybe_checkpoint().await {
+                            Ok(true) => tracing::info!("Checkpoint generated for workspace"),
+                            _ => {},
+                        }
+                        tracing::debug!("CHECKPOINT | assistant response persisted | chars={}", clean_content.len());
                     }
 
+                    let display_content = clean_content.clone();
+
                     self.chat_area
-                        .push_message(ChatMessageType::AI, if clean_content.is_empty() {
+                        .push_message(ChatMessageType::AI, if display_content.is_empty() {
                             "".to_string()
                         } else {
-                            clean_content.clone()
+                            display_content
                         });
                     if clean_content.is_empty() {
                         self.chat_area.push_message(
                             ChatMessageType::System,
-                            "ℹ The model returned an empty response (all tokens consumed by thinking). Try a more specific question.".to_string()
+                            format!("{} The model returned an empty response (all tokens consumed by thinking). Try a more specific question.", ICON_INFO)
                         );
                     }
                     self.chat_area.clear_ai_buffer();
@@ -1527,6 +1675,7 @@ Actividad reciente:
                     let effective_output = if chat_output > 0 { chat_output as u32 } else { output_tokens };
                     self.status_bar.input_tokens += effective_input;
                     self.status_bar.output_tokens += effective_output;
+                    debug!("LINEAR_DEBUG_END_FINAL | effective_in={} effective_out={} total_in={} total_out={} context={} max={}", effective_input, effective_output, self.status_bar.input_tokens, self.status_bar.output_tokens, self.status_bar.context_tokens, self.status_bar.max_context_tokens);
                     
                     // Update cumulative context tokens
                     if let Some(ref manager) = self.session_manager {
@@ -1536,34 +1685,24 @@ Actividad reciente:
                         }
                     }
 
+                    // Check if context is near exhaustion
+                    if self.status_bar.context_tokens > 0 && self.status_bar.max_context_tokens > 0 {
+                        let used = self.status_bar.context_tokens;
+                        let max = self.status_bar.max_context_tokens;
+                        if used >= max.saturating_sub(500) {
+                            self.thinking_bar.model_state = ModelState::TokenLimit { used: used as u64, max: max as u64 };
+                            self.chat_area.push_message(
+                                ChatMessageType::System,
+                                format!("{} Context limit reached ({}/{})", ICON_WARNING, used, max),
+                            );
+                        }
+                    }
+
                     self.header.data.status = CallStatus::Idle;
-                    self.thinking_bar.is_active = false;
+                    self.thinking_bar.end_request();
                     self.active_cancel_token = None;
 
-                    // Handle Tool Calls
-                    let chat_service_clone = Arc::clone(&self.chat_service);
-                    let event_sender_clone = self.event_sender.clone();
-                    let tool_input = clean_content.clone();
-                    
-                    tokio::spawn(async move {
-                        let mut guard = chat_service_clone.lock().await;
-                        if let Some(mut tool_results) = guard.handle_tool_calls(&tool_input).await {
-                            let _ = event_sender_clone.send(AppEvent::SetToolActive(true)).await;
-                            
-                            if tool_results.trim().is_empty() {
-                                tool_results = "The tool executed successfully but returned no output.".to_string();
-                            }
-                            let is_error = tool_results.contains("__TOOL_FAIL__");
-                            
-                            let prefix = if is_error { "[TOOL_ERROR]" } else { "[TOOL_OUTPUT]" };
-                            let display = tool_results.replace("__TOOL_FAIL__: ", "");
-                            let message = format!("{} {}", prefix, display);
-                            
-                            let _ = event_sender_clone.send(AppEvent::SendMessage(message)).await;
-                        } else {
-                            let _ = event_sender_clone.send(AppEvent::SetToolActive(false)).await;
-                        }
-                    });
+                    // Tool calls are now handled by AgentLoop - no TUI-level execution
                 }
                 AppEvent::Mouse(mouse) => match mouse.kind {
                     event::MouseEventKind::ScrollUp => self.chat_area.scroll_up_lines(3),
@@ -1585,17 +1724,41 @@ Actividad reciente:
                     self.model_picker.set_models(provider, models.clone());
 
                     // 2. CRITICAL: Sync current model's REAL context limit to UI and Session Manager
+                    // SINGLE SOURCE OF TRUTH: use min(provider_claim, user_config) so we never
+                    // exceed what the user configured nor blindly trust provider heuristics.
                     let current_model_name = self.header.data.model.clone();
                     let current_base_name = current_model_name.split(':').next().unwrap_or(&current_model_name);
+                    let user_limit = &self.global_config.session.max_context_tokens;
                     
-                    if let Some(info) = models.iter().find(|m| {
+                    let found = models.iter().find(|m| {
                         let m_base = m.name.split(':').next().unwrap_or(&m.name);
                         m.name == current_model_name || m_base == current_base_name
-                    }) {
-                        if let Some(limit) = info.context_length {
-                            self.status_bar.max_context_tokens = limit as u32;
+                    });
+                    
+                    match found {
+                        Some(info) if info.context_length.is_some() => {
+                            let provider_claim = info.context_length.unwrap();
+                            let effective_limit = user_limit.resolve(provider_claim);
+                            tracing::info!(
+                                "CONTEXT_SYNC | model={} | provider_claim={} | user_limit={:?} | effective={}",
+                                current_model_name, provider_claim, user_limit, effective_limit
+                            );
+                            self.status_bar.max_context_tokens = effective_limit as u32;
                             if let Some(ref mut sm) = self.session_manager {
-                                sm.set_max_tokens(limit);
+                                sm.set_max_tokens(effective_limit);
+                            }
+                        }
+                        _ => {
+                            // Model not in provider list — use config default (or heuristic)
+                            let fallback_claim = 32768usize; // safe default
+                            let effective = user_limit.resolve(fallback_claim);
+                            tracing::info!(
+                                "CONTEXT_SYNC_FALLBACK | model={} | user_limit={:?} | fallback_claim={} | effective={}",
+                                current_model_name, user_limit, fallback_claim, effective
+                            );
+                            self.status_bar.max_context_tokens = effective as u32;
+                            if let Some(ref mut sm) = self.session_manager {
+                                sm.set_max_tokens(effective);
                             }
                         }
                     }
@@ -1610,35 +1773,97 @@ Actividad reciente:
                     if let Some(tool_input) = self.pending_tool_input.take() {
                         let chat_service_clone = Arc::clone(&self.chat_service);
                         let event_sender_clone = self.event_sender.clone();
+                        let tool_name = tool_input.split(':').next().unwrap_or("shell_command").to_string();
                         
                         tokio::spawn(async move {
-                            let mut guard = chat_service_clone.lock().await;
-                            let tool_results = guard.handle_tool_calls(&tool_input).await.unwrap_or_else(|| "No results".to_string());
-                            let message = format!("[TOOL_OUTPUT] {}", tool_results);
+                            let guard = chat_service_clone.lock().await;
+                            let result = guard.execute_tool_by_name(&tool_name, &tool_input).await;
+                            let message = match result {
+                                Some(r) if r.is_error => format!("[TOOL_ERROR] {}: {}", tool_name, r.output),
+                                Some(r) => format!("[TOOL_OUTPUT] {}", r.output),
+                                None => format!("[TOOL_ERROR] Tool '{}' not found", tool_name),
+                            };
                             let _ = event_sender_clone.send(AppEvent::SendMessage(message)).await;
                         });
                     }
                     self.current_view = View::Normal;
                     return Ok(false);
                 }
+                AppEvent::RequestToolPermission { tool_name, args_preview, risk_level, response_tx } => {
+                    self.permission_bar = Some(PermissionBar::new(tool_name.clone(), args_preview.clone(), risk_level));
+                    self.pending_permission_tx = Some(response_tx);
+                    self.current_view = View::PermissionPrompt;
+                    return Ok(false);
+                }
                 AppEvent::AgentChanged(agent_name) => {
                     self.header.data.active_agent = agent_name;
                     return Ok(false);
                 }
+                AppEvent::AgentModeChanged(agent_mode) => {
+                    self.input_area.set_agent_mode(agent_mode);
+                    self.header.data.agent_mode = agent_mode;
+                    self.agent_status.agent_mode = agent_mode;
+                    return Ok(false);
+                }
+                AppEvent::AgentPipelineStarted { name, steps } => {
+                    self.agent_status.set_pipeline(&name, steps.len());
+                    self.chat_area.push_message(
+                        ChatMessageType::System,
+                        format!("[PIPELINE] Started: {} ({} steps)", name, steps.len()),
+                    );
+                    return Ok(false);
+                }
+                AppEvent::AgentPipelineStep { step, total, name } => {
+                    self.agent_status.update_step(step, &name);
+                    return Ok(false);
+                }
+                AppEvent::AgentPipelineEnded => {
+                    self.agent_status.clear();
+                    self.chat_area.push_message(
+                        ChatMessageType::System,
+                        format!("{} Pipeline completed", ICON_SUCCESS),
+                    );
+                    return Ok(false);
+                }
                 AppEvent::SetToolActive(active) => {
-                    self.thinking_bar.tool_active = active;
+                    if active {
+                        self.thinking_bar.start_tool("tool");
+                    } else {
+                        self.thinking_bar.end_tool();
+                    }
+                    return Ok(false);
+                }
+                AppEvent::ToolError { .. } => {
+                    return Ok(false);
+                }
+                AppEvent::AgentLoopToolResult { tool_name, output, is_error } => {
+                    let msg_type = if is_error { ChatMessageType::System } else { ChatMessageType::System };
+                    let icon = if is_error { ICON_WARNING } else { ICON_SUCCESS };
+                    self.chat_area.push_message(msg_type, format!("{} {}: {}", icon, tool_name, output.chars().take(200).collect::<String>()));
                     return Ok(false);
                 }
                 AppEvent::Error(e) => {
                     self.status_bar.hint = format!("Error: {}", e);
-                    self.header.data.status = CallStatus::Error(e);
-                    self.thinking_bar.is_active = false;
-                    self.thinking_bar.tool_active = false;
+                    self.header.data.status = CallStatus::Error(e.clone());
+                    self.thinking_bar.model_state = ModelState::StreamError { message: e, elapsed: self.thinking_bar.request_start.map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0) };
+                    self.thinking_bar.end_request();
+                    self.thinking_bar.end_tool();
                     self.active_cancel_token = None;
                     return Ok(false);
                 }
                 AppEvent::Tick => {
-                    self.thinking_bar.tick();
+                    let tool_timed_out = self.thinking_bar.tick();
+                    if tool_timed_out {
+                        // Tool timeout: cancel the active LLM request
+                        if let Some(token) = self.active_cancel_token.take() {
+                            token.cancel();
+                            self.header.data.status = CallStatus::Idle;
+                            self.chat_area.push_message(
+                                ChatMessageType::System,
+                                "Tool execution timed out (120s) — request cancelled".to_string(),
+                            );
+                        }
+                    }
                     self.status_bar.pwd = SystemInfo::get_pwd();
                     self.status_bar.git_branch = SystemInfo::get_git_branch().unwrap_or_default();
                     if self.header.data.status == CallStatus::Active {
@@ -1685,7 +1910,7 @@ Actividad reciente:
                 match manager.load_session(&session.id).await {
                     Ok(loaded_session) => {
                         let model_name = loaded_session.model_name.clone();
-                        let provider = model_name.parse::<ModelProvider>()
+                        let provider = loaded_session.model_provider.parse::<ModelProvider>()
                             .unwrap_or(ModelProvider::Ollama);
                         model_change = Some((provider, model_name));
                         loaded_session_opt = Some(loaded_session);
@@ -1722,7 +1947,6 @@ Actividad reciente:
                         let _ = chat_service_guard.set_active_chat(loaded_session.id.clone());
 
                         if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
-                            chat.clear();
                             for msg in &ctx.messages {
                                 let _ = chat.add_message(msg.role().clone(), msg.content());
                             }
@@ -1749,8 +1973,12 @@ Actividad reciente:
             let session_id = uuid::Uuid::new_v4().to_string();
             let title = format!("Session {}", chrono::Local::now().format("%m-%d %H:%M"));
             let model = self.header.data.model.clone();
+            let provider = {
+                let guard = self.chat_service.lock().await;
+                guard.current_model().provider().to_string()
+            };
 
-            match manager.create_session(session_id.clone(), title.clone(), model).await {
+            match manager.create_session(session_id.clone(), title.clone(), model, provider).await {
                 Ok(session) => {
                     self.status_bar.session_id = session.id.clone();
                     self.chat_area.clear();
@@ -1812,7 +2040,7 @@ Actividad reciente:
     async fn save_checkpoint(&self) {
         if let Some(ref manager) = self.session_manager {
             if let Err(e) = manager.save_active_session().await {
-                tracing::error!("Failed to save session: {}", e);
+                tracing::error!("Failed to save session: {:?} | details: {}", e, e);
             }
         }
     }
@@ -1830,6 +2058,8 @@ Actividad reciente:
             self.status_bar.context_tokens = 0;
             self.status_bar.input_tokens = 0;
             self.status_bar.output_tokens = 0;
+            self.status_bar.streaming_chars = 0;
+            self.status_bar.is_streaming = false;
 
             self.chat_area.clear();
             self.chat_area.push_message(
@@ -1861,7 +2091,8 @@ Actividad reciente:
                 );
 
                 if let Some(ref mut manager) = self.session_manager {
-                    manager.set_session_model(model_name.clone()).await;
+                    let provider_name = provider.to_string();
+                    manager.set_session_model(model_name.clone(), provider_name).await;
                     manager.set_max_tokens(context_limit);
                     manager.set_token_counter_model(&model_name);
                     self.status_bar.max_context_tokens = context_limit as u32;
@@ -1872,6 +2103,8 @@ Actividad reciente:
     fn update_status_bar(&mut self) {
         let (_mode_text, mut hint_text) =
             EventHandler::update_status_hints(&self.input_area, &self.current_view);
+        // Sync agent mode to header
+        self.header.data.agent_mode = self.input_area.agent_mode();
         if self.current_view == View::WithPopup("model_picker".to_string()) {
             hint_text = format!(
                 "{} | Enter: Select | Esc: Normal",
@@ -1886,7 +2119,7 @@ Actividad reciente:
             hint_text = "d: Debug Error | Esc: Clear".to_string();
         }
         self.status_bar.hint = hint_text;
-        self.status_bar.mode = self.input_area.mode();
+        self.status_bar.mode = self.input_area.input_mode();
     }
 
     fn get_help_text() -> &'static str {
@@ -1924,6 +2157,7 @@ COMMANDS (Type / in Insert Mode or use Command Mode with :)
   /clear      - Clear the current chat and start a new session
   /model      - Open the model picker
   /session    - Open the session picker
+  /profile    - Show user profile for current workspace
   /exit       - Quit the application
   /help       - Show this help screen
   /commands   - Show this list of commands
