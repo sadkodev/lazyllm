@@ -20,7 +20,7 @@ pub enum AgentMode {
 impl AgentMode {
     pub fn allowed_tools(&self) -> Option<Vec<&'static str>> {
         match self {
-            AgentMode::None => None,
+            AgentMode::None => Some(vec![]),
             AgentMode::Plan => Some(vec![
                 "shell_command",
                 "read_file",
@@ -46,7 +46,19 @@ impl AgentMode {
             ]),
         }
     }
+
+    pub fn session_type(&self) -> &'static str {
+        match self {
+            AgentMode::None => "chat",
+            _ => "coding",
+        }
+    }
+
+    pub fn is_chat(&self) -> bool {
+        matches!(self, AgentMode::None)
+    }
 }
+
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {

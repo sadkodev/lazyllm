@@ -144,6 +144,12 @@ impl SqliteSessionStorage {
                 [],
             ).map_err(SessionError::from)?;
         }
+        if !columns.contains(&"session_type".to_string()) {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN session_type TEXT NOT NULL DEFAULT 'coding'",
+                [],
+            ).map_err(SessionError::from)?;
+        }
 
         Ok(())
     }
@@ -241,7 +247,7 @@ impl StorageBackend for SqliteSessionStorage {
 
             let session: Option<Session> = {
                 let mut stmt = conn.prepare(
-                    r#"SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint
+                    r#"SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint, session_type
                      FROM sessions WHERE id = ?1"#,
                 ).map_err(SessionError::from)?;
 
@@ -265,6 +271,7 @@ impl StorageBackend for SqliteSessionStorage {
                         workspace_path: row.get::<_, String>(10)?,
                         checkpoint_interval: row.get::<_, i64>(11).unwrap_or(10) as usize,
                         messages_since_checkpoint: row.get::<_, i64>(12).unwrap_or(0) as usize,
+                        session_type: row.get::<_, String>(13).unwrap_or_else(|_| "coding".to_string()),
                     })
                 }).ok()
             };
@@ -326,9 +333,9 @@ impl StorageBackend for SqliteSessionStorage {
         };
 
         let sql = if filter.is_some() {
-            "SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint FROM sessions WHERE workspace_path = ?1 ORDER BY updated_at DESC"
+            "SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint, session_type FROM sessions WHERE workspace_path = ?1 ORDER BY updated_at DESC"
         } else {
-            "SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint FROM sessions ORDER BY updated_at DESC"
+            "SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint, session_type FROM sessions ORDER BY updated_at DESC"
         };
 
         tokio::task::spawn_blocking(move || {
@@ -361,8 +368,8 @@ impl StorageBackend for SqliteSessionStorage {
             let conn = conn.lock().map_err(|_| SessionError::storage("Mutex poisoned".into()))?;
             conn.execute(
                 r#"UPDATE sessions SET title = ?1, updated_at = ?2, status = ?3,
-                 token_count = ?4, compaction_count = ?5, model_name = ?6, model_provider = ?7, total_messages = ?8, checkpoint_interval = ?9, messages_since_checkpoint = ?10
-                 WHERE id = ?11"#,
+                 token_count = ?4, compaction_count = ?5, model_name = ?6, model_provider = ?7, total_messages = ?8, checkpoint_interval = ?9, messages_since_checkpoint = ?10, session_type = ?11
+                 WHERE id = ?12"#,
                 params![
                     session.title,
                     session.updated_at.to_rfc3339(),
@@ -374,6 +381,7 @@ impl StorageBackend for SqliteSessionStorage {
                     session.total_messages as i64,
                     session.checkpoint_interval as i64,
                     session.messages_since_checkpoint as i64,
+                    session.session_type.clone(),
                     session.id,
                 ],
             ).map_err(SessionError::from)?;
@@ -394,12 +402,12 @@ impl StorageBackend for SqliteSessionStorage {
 
         let (sql, params_list): (&str, Vec<String>) = if let Some(ref ws) = filter {
             (
-                "SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint FROM sessions WHERE workspace_path = ?1 ORDER BY updated_at DESC LIMIT ?2 OFFSET ?3",
+                "SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint, session_type FROM sessions WHERE workspace_path = ?1 ORDER BY updated_at DESC LIMIT ?2 OFFSET ?3",
                 vec![ws.clone()],
             )
         } else {
             (
-                "SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint FROM sessions ORDER BY updated_at DESC LIMIT ?1 OFFSET ?2",
+                "SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint, session_type FROM sessions ORDER BY updated_at DESC LIMIT ?1 OFFSET ?2",
                 Vec::new(),
             )
         };
@@ -457,6 +465,7 @@ fn row_to_session(row: &rusqlite::Row) -> Result<Session, rusqlite::Error> {
         workspace_path: row.get::<_, String>(10)?,
         checkpoint_interval: row.get::<_, i64>(11).unwrap_or(10) as usize,
         messages_since_checkpoint: row.get::<_, i64>(12).unwrap_or(0) as usize,
+        session_type: row.get::<_, String>(13).unwrap_or_else(|_| "coding".to_string()),
     })
 }
 

@@ -27,6 +27,8 @@ pub struct Session {
     pub checkpoint_interval: usize,
     /// Messages since last checkpoint.
     pub messages_since_checkpoint: usize,
+    /// Session type: "chat" for conversational, "coding" for programming modes.
+    pub session_type: String,
 }
 
 impl Session {
@@ -46,7 +48,13 @@ impl Session {
             workspace_path: String::new(),
             checkpoint_interval: 10,
             messages_since_checkpoint: 0,
+            session_type: "coding".to_string(),
         }
+    }
+
+    pub fn with_session_type(mut self, session_type: &str) -> Self {
+        self.session_type = session_type.to_string();
+        self
     }
 
     pub fn touch(&mut self) {

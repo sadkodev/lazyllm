@@ -114,10 +114,17 @@ impl SessionPicker {
             String::new()
         };
 
+        let type_tag = if session.session_type == "chat" {
+            "[CHAT]"
+        } else {
+            "[CODE]"
+        };
+
         let content = format!(
-            "{} {:12} | {:8}{} | {} ",
+            "{} {} {:10} | {:8}{} | {} ",
             status_icon,
-            &session.title[..session.title.len().min(12)],
+            type_tag,
+            &session.title[..session.title.len().min(10)],
             &session.model_name[..session.model_name.len().min(8)],
             tokens_info,
             updated,

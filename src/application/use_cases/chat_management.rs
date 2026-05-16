@@ -822,6 +822,126 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         })
     }
 
+
+    /// Run a simple chat completion — no tools, no agent_loop.
+    /// Used for CHAT mode (AgentMode::None) where the model answers conversationally.
+    pub async fn run_chat(
+        &mut self,
+        user_content: &str,
+        event_tx: tokio::sync::mpsc::Sender<AppEvent>,
+    ) -> Result<crate::application::agent_loop::AgentLoopResult, ChatServiceError> {
+        let active_id = self
+            .active_chat_id
+            .as_ref()
+            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
+            .clone();
+
+        let mut active_chat = self
+            .chats
+            .get(&active_id)
+            .cloned()
+            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
+
+        active_chat
+            .add_message(MessageRole::User, user_content)
+            .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
+
+        self.enqueue_index(BgTask::IndexMessage {
+            session_id: active_id.clone(),
+            workspace: String::new(),
+            role: MessageRole::User,
+            content: user_content.to_string(),
+            message_index: active_chat.messages().len().saturating_sub(1),
+        });
+
+        let (messages, system_tokens) = self.build_conversation_messages(&active_chat, AgentMode::None).await?;
+        self.last_system_prompt_tokens = system_tokens;
+
+        let model_name = self.current_model.name().to_string();
+        let context_limit = self.llm_provider.get_context_limit();
+        let prompt_chars: usize = messages.iter().map(|m| m.content.len()).sum();
+        let estimated_prompt_tokens = (prompt_chars as f32 / 4.0).ceil() as usize;
+        let safety_margin = 500;
+        let available = context_limit.saturating_sub(estimated_prompt_tokens + safety_margin);
+        let max_tokens = available.min(16384).max(512) as u32;
+
+        info!(
+            "CHAT_STREAM | model={} | msgs={} | max_tok={} | tools=0 | mode=CHAT",
+            model_name, messages.len(), max_tokens
+        );
+
+        let request = crate::domain::llm::LlmRequest {
+            messages,
+            max_tokens,
+            temperature: 0.7,
+            tools: None,
+            tool_choice: None,
+        };
+
+        let stream = self.llm_provider
+            .generate_response_stream(&request)
+            .await
+            .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
+
+        let mut final_content = String::new();
+        let mut total_input_tokens: u64 = 0;
+        let mut total_output_tokens: u64 = 0;
+
+        use futures::StreamExt;
+        let mut stream = Box::pin(stream);
+        while let Some(chunk_result) = stream.next().await {
+            match chunk_result {
+                Ok(chunk) => {
+                    if !chunk.content.is_empty() {
+                        final_content.push_str(&chunk.content);
+                        let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content)).await;
+                    }
+                    if let Some(inp) = chunk.input_tokens {
+                        total_input_tokens += inp;
+                    }
+                    if let Some(out) = chunk.output_tokens {
+                        total_output_tokens += out;
+                    }
+                }
+                Err(e) => {
+                    if final_content.is_empty() {
+                        return Err(ChatServiceError::ProviderError(e.to_string()));
+                    }
+                    break;
+                }
+            }
+        }
+
+        let (cleaned, stripped_chars) = crate::ui::strip_thinking_blocks(&final_content);
+        let final_response = if cleaned.is_empty() && stripped_chars > 0 {
+            info!("CHAT_STREAM | EMPTY after stripping — using raw response");
+            final_content.clone()
+        } else {
+            cleaned
+        };
+
+        if !final_response.trim().is_empty() {
+            active_chat.add_message(MessageRole::Assistant, &final_response)
+                .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
+        }
+
+        self.enqueue_index(BgTask::IndexMessage {
+            session_id: active_id.clone(),
+            workspace: String::new(),
+            role: MessageRole::Assistant,
+            content: final_response.clone(),
+            message_index: active_chat.messages().len().saturating_sub(1),
+        });
+
+        self.chats.insert(active_id, active_chat);
+
+        Ok(crate::application::agent_loop::AgentLoopResult {
+            content: final_response,
+            input_tokens: total_input_tokens,
+            output_tokens: total_output_tokens,
+        })
+    }
+
     /// Execute a tool by name directly (for manual/user-approved actions).
     pub async fn execute_tool_by_name(&self, tool_name: &str, input: &str) -> Option<crate::tool_system::tool_trait::ToolResult> {
         let parsed_input: serde_json::Value = serde_json::from_str(input)

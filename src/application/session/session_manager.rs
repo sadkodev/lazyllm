@@ -98,6 +98,26 @@ impl SessionManager {
         Ok(session)
     }
 
+    pub async fn create_session_with_type(
+        &mut self,
+        id: String,
+        title: String,
+        model_name: String,
+        model_provider: String,
+        session_type: &str,
+    ) -> Result<Session, SessionError> {
+        let mut session = Session::new(id.clone(), title, model_name, model_provider)
+            .with_session_type(session_type);
+        session.workspace_path = self.workspace_root.clone();
+        let context = SessionContext::new(id.clone());
+
+        self.storage.save_session(&session, &context).await?;
+        self.active_session = Some(session.clone());
+        self.active_context = Some(context);
+
+        Ok(session)
+    }
+
     pub async fn load_session(&mut self, id: &str) -> Result<Session, SessionError> {
         let (session, context) = self
             .storage

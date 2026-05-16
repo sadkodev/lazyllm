@@ -1552,9 +1552,14 @@ Use /agent list to see available agents", e));
                             _ = task_token.cancelled() => {}
                             _ = async {
                                 let mut chat_service_guard = chat_service_clone.lock().await;
-                                match chat_service_guard.run_agent_loop(&prompt_to_send, event_sender_clone.clone(), agent_mode).await {
+                                let result = if agent_mode.is_chat() {
+                                    chat_service_guard.run_chat(&prompt_to_send, event_sender_clone.clone()).await
+                                } else {
+                                    chat_service_guard.run_agent_loop(&prompt_to_send, event_sender_clone.clone(), agent_mode).await
+                                };
+                                match result {
                                     Ok(_result) => {
-                                        // Agent loop completed - events already sent via event_sender
+                                        // Completed — events already sent via event_sender
                                     }
                                     Err(e) => {
                                         debug!("AGENT_LOOP_ERR | error={}", e);
@@ -1800,9 +1805,17 @@ Use /agent list to see available agents", e));
                     return Ok(false);
                 }
                 AppEvent::AgentModeChanged(agent_mode) => {
+                    let prev_mode = self.input_area.agent_mode();
+                    let prev_type = prev_mode.session_type();
+                    let new_type = agent_mode.session_type();
                     self.input_area.set_agent_mode(agent_mode);
                     self.header.data.agent_mode = agent_mode;
                     self.agent_status.agent_mode = agent_mode;
+
+                    // Switch sessions when crossing chat/coding boundary
+                    if prev_type != new_type {
+                        self.switch_session_for_mode(agent_mode).await;
+                    }
                     return Ok(false);
                 }
                 AppEvent::AgentPipelineStarted { name, steps } => {
@@ -1971,14 +1984,17 @@ Use /agent list to see available agents", e));
     async fn create_new_session(&mut self) {
         if let Some(ref mut manager) = self.session_manager {
             let session_id = uuid::Uuid::new_v4().to_string();
-            let title = format!("Session {}", chrono::Local::now().format("%m-%d %H:%M"));
+            let mode = self.input_area.agent_mode();
+            let session_type = mode.session_type();
+            let prefix = if mode.is_chat() { "Chat" } else { "Session" };
+            let title = format!("{} {}", prefix, chrono::Local::now().format("%m-%d %H:%M"));
             let model = self.header.data.model.clone();
             let provider = {
                 let guard = self.chat_service.lock().await;
                 guard.current_model().provider().to_string()
             };
 
-            match manager.create_session(session_id.clone(), title.clone(), model, provider).await {
+            match manager.create_session_with_type(session_id.clone(), title.clone(), model, provider, session_type).await {
                 Ok(session) => {
                     self.status_bar.session_id = session.id.clone();
                     self.chat_area.clear();
@@ -2010,6 +2026,62 @@ Use /agent list to see available agents", e));
                 ChatMessageType::System,
                 "Session storage not available".to_string(),
             );
+        }
+    }
+
+    async fn switch_session_for_mode(&mut self, mode: AgentMode) {
+        let target_type = mode.session_type();
+        if let Some(ref mut manager) = self.session_manager {
+            // Save current session first
+            let _ = manager.save_active_session().await;
+
+            // Find the most recent session of the target type
+            if let Ok(sessions) = manager.list_sessions().await {
+                let matching: Vec<_> = sessions.iter()
+                    .filter(|s| s.session_type == target_type)
+                    .collect();
+
+                if let Some(target_session) = matching.first() {
+                    // Load existing session of the right type
+                    match manager.load_session(&target_session.id).await {
+                        Ok(session) => {
+                            self.status_bar.session_id = session.id.clone();
+                            self.chat_area.clear();
+                            self.chat_area.push_message(
+                                ChatMessageType::System,
+                                format!("Switched to {} session: {}", target_type, session.title),
+                            );
+                            // Sync ChatService
+                            let chat_service_clone = Arc::clone(&self.chat_service);
+                            let mut chat_service_guard = chat_service_clone.lock().await;
+                            let _ = chat_service_guard.create_new_chat_session(session.id.clone()).await;
+                            let _ = chat_service_guard.set_active_chat(session.id.clone());
+                            if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
+                                chat.clear();
+                            }
+                            // Load session context messages into chat area
+                            if let Some(ctx) = manager.get_active_context() {
+                                for msg in &ctx.messages {
+                                    let msg_type = match msg.role() {
+                                        crate::domain::message::MessageRole::User => ChatMessageType::User,
+                                        crate::domain::message::MessageRole::Assistant => ChatMessageType::AI,
+                                        crate::domain::message::MessageRole::System => ChatMessageType::System,
+                                        crate::domain::message::MessageRole::Tool => ChatMessageType::System,
+                                    };
+                                    self.chat_area.push_message(msg_type, msg.content().to_string());
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            // Failed to load, create new
+                            self.create_new_session().await;
+                        }
+                    }
+                } else {
+                    // No session of the right type exists, create one
+                    self.create_new_session().await;
+                }
+            }
         }
     }
 
