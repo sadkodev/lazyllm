@@ -1,0 +1,408 @@
+use futures::StreamExt;
+use tokio::sync::mpsc;
+use tracing::{info, warn};
+
+use crate::application::ports::llm_provider::LlmProvider;
+use crate::application::tool_executor::ToolExecutor;
+use crate::domain::llm::{LlmError, LlmMessage, LlmRequest, NativeToolCall, ToolDefinition};
+use crate::domain::message::MessageRole;
+use crate::domain::security::RiskLevel;
+use crate::ui::event::{AppEvent, PermissionResponse};
+use crate::ui::tool_permissions::ToolPermissions;
+
+const MAX_TOOL_ITERATIONS: usize = 10;
+const TOOL_RESULT_MAX_CHARS: usize = 2000;
+const MAX_IDENTICAL_CALLS: usize = 3;
+
+pub struct AgentLoop {
+    max_iterations: usize,
+}
+
+impl AgentLoop {
+    pub fn new() -> Self {
+        Self { max_iterations: MAX_TOOL_ITERATIONS }
+    }
+
+    pub fn with_max_iterations(mut self, max: usize) -> Self {
+        self.max_iterations = max;
+        Self { max_iterations: max }
+    }
+
+    fn truncate_tool_result(content: &str) -> String {
+        if content.len() <= TOOL_RESULT_MAX_CHARS {
+            content.to_string()
+        } else {
+            format!(
+                "{}\n[...truncated {} chars]",
+                &content[..content.ceil_char_boundary(TOOL_RESULT_MAX_CHARS)],
+                content.len().saturating_sub(TOOL_RESULT_MAX_CHARS)
+            )
+        }
+    }
+
+    fn call_fingerprint(call: &NativeToolCall) -> String {
+        let args_str = serde_json::to_string(&call.arguments).unwrap_or_default();
+        let short_args = if args_str.len() > 200 { &args_str[..200] } else { &args_str };
+        format!("{}:{}", call.name, short_args)
+    }
+
+    pub async fn run(
+        &self,
+        provider: &dyn LlmProvider,
+        tool_executor: &ToolExecutor,
+        messages: &mut Vec<LlmMessage>,
+        tool_definitions: &[ToolDefinition],
+        allowed_tools: &Option<Vec<String>>,
+        event_tx: &mpsc::Sender<AppEvent>,
+        tool_permissions: Option<std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>>,
+    ) -> Result<AgentLoopResult, LlmError> {
+        let mut final_content = String::new();
+        let mut total_input_tokens: u64 = 0;
+        let mut total_output_tokens: u64 = 0;
+        let mut call_history: Vec<String> = Vec::new();
+
+        for iteration in 0..self.max_iterations {
+            let request = LlmRequest {
+                messages: messages.clone(),
+                max_tokens: 4096,
+                temperature: 0.7,
+                tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions.to_vec()) },
+                tool_choice: None,
+            };
+
+            info!("AGENT_LOOP | iteration={} | msgs={} | tools={}", iteration, messages.len(), tool_definitions.len());
+
+            let stream = provider.generate_response_stream(&request).await?;
+
+            let mut iteration_content = String::new();
+            let mut iteration_tool_calls = Vec::new();
+            let mut stream_error = false;
+
+            let mut stream = Box::pin(stream);
+            while let Some(chunk_result) = stream.next().await {
+                match chunk_result {
+                    Ok(chunk) => {
+                        let chunk_content = chunk.content;
+                        let chunk_tool_calls = chunk.tool_calls;
+                        let chunk_input = chunk.input_tokens;
+                        let chunk_output = chunk.output_tokens;
+
+                        if !chunk_content.is_empty() {
+                            iteration_content.push_str(&chunk_content);
+                            let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk_content)).await;
+                        }
+                        if !chunk_tool_calls.is_empty() {
+                            iteration_tool_calls.extend(chunk_tool_calls);
+                        }
+                        if let Some(inp) = chunk_input {
+                            total_input_tokens += inp;
+                        }
+                        if let Some(out) = chunk_output {
+                            total_output_tokens += out;
+                        }
+                    }
+                    Err(e) => {
+                        warn!("AGENT_LOOP_STREAM_ERR | iteration={} | error={}", iteration, e);
+                        stream_error = true;
+                        break;
+                    }
+                }
+            }
+
+            if stream_error {
+                if iteration_content.is_empty() {
+                    return Err(LlmError::Provider("Stream error with no content received".to_string()));
+                }
+                final_content = iteration_content;
+                break;
+            }
+
+            if !iteration_content.is_empty() {
+                final_content = iteration_content.clone();
+            }
+
+            messages.push(LlmMessage {
+                role: MessageRole::Assistant,
+                content: iteration_content,
+                tool_call_id: None,
+                tool_name: None,
+                tool_calls: if iteration_tool_calls.is_empty() { None } else { Some(iteration_tool_calls.clone()) },
+            });
+
+            if iteration_tool_calls.is_empty() {
+                info!("AGENT_LOOP | iteration={} | no tool_calls, done", iteration);
+                break;
+            }
+
+            // Loop detection: if the model makes the same call too many times, inject a redirect
+            for call in &iteration_tool_calls {
+                let fp = Self::call_fingerprint(call);
+                call_history.push(fp.clone());
+                let count = call_history.iter().filter(|h| *h == &fp).count();
+                if count >= MAX_IDENTICAL_CALLS {
+                    warn!("AGENT_LOOP | loop detected: {} called {} times, injecting redirect", call.name, count);
+                    messages.push(LlmMessage {
+                        role: MessageRole::User,
+                        content: format!("You called the tool '{}' {} times with the same arguments and it is not working. STOP calling that tool. Try a completely different approach or tell the user what you found so far. Do NOT repeat the same tool call.", call.name, count),
+                        tool_call_id: None,
+                        tool_name: None,
+                        tool_calls: None,
+                    });
+                    // Skip executing the tool calls this iteration — force the model to respond differently
+                    continue;
+                }
+            }
+
+            // Check if ALL calls in this iteration are loop-detected (skipped)
+            let all_loops = iteration_tool_calls.iter().all(|call| {
+                let fp = Self::call_fingerprint(call);
+                call_history.iter().filter(|h| *h == &fp).count() >= MAX_IDENTICAL_CALLS
+            });
+
+            if all_loops {
+                info!("AGENT_LOOP | all calls loop-detected, forcing final response");
+                // Make one final LLM call without tools to get a summary
+                match Self::force_summary(provider, messages, event_tx).await {
+                    Ok(summary) => { final_content = summary; }
+                    Err(_) => {
+                        if final_content.trim().is_empty() {
+                            final_content = "I was unable to complete the task due to repeated tool failures. Please try a different approach or rephrase your question.".to_string();
+                        }
+                    }
+                }
+                break;
+            }
+
+            info!("AGENT_LOOP | iteration={} | tool_calls={}", iteration, iteration_tool_calls.len());
+
+            for call in &iteration_tool_calls {
+                // ── Permission check for Medium/High/Critical risk tools ──
+                let tool_risk = tool_executor.find_tool(&call.name)
+                    .map(|t| t.risk_level())
+                    .unwrap_or(RiskLevel::High); // default to High if tool not found
+
+                let needs_permission = matches!(tool_risk, RiskLevel::Medium | RiskLevel::High | RiskLevel::Critical);
+
+                if needs_permission {
+                    // Check cached permissions first
+                    let mut skip_permission = false;
+                    let mut permission_allowed = false;
+                    if let Some(ref perms) = tool_permissions {
+                        let guard = perms.lock().await;
+                        match guard.check(&call.name, &tool_risk) {
+                            crate::ui::tool_permissions::PermissionVerdict::Allow => {
+                                skip_permission = true;
+                                permission_allowed = true;
+                            }
+                            crate::ui::tool_permissions::PermissionVerdict::Deny => {
+                                skip_permission = true;
+                                permission_allowed = false;
+                            }
+                            crate::ui::tool_permissions::PermissionVerdict::Ask => {
+                                skip_permission = false;
+                            }
+                        }
+                    }
+
+                    if !skip_permission {
+                        // Ask user via TUI
+                        let args_preview = serde_json::to_string(&call.arguments).unwrap_or_default();
+                        let short_preview = if args_preview.len() > 120 {
+                            format!("{}...", &args_preview[..args_preview.ceil_char_boundary(117)])
+                        } else {
+                            args_preview
+                        };
+                        let (tx, rx) = tokio::sync::oneshot::channel::<PermissionResponse>();
+                        let _ = event_tx.send(AppEvent::RequestToolPermission {
+                            tool_name: call.name.clone(),
+                            args_preview: short_preview,
+                            risk_level: tool_risk,
+                            response_tx: tx,
+                        }).await;
+
+                        match rx.await {
+                            Ok(response) => {
+                                // Update cached permissions if "always" or "never"
+                                if response.remember {
+                                    if let Some(ref perms) = tool_permissions {
+                                        let mut guard = perms.lock().await;
+                                        if response.allowed {
+                                            guard.allow_always(&call.name);
+                                        } else {
+                                            guard.deny_always(&call.name);
+                                        }
+                                    }
+                                }
+                                if !response.allowed {
+                                    let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                                        tool_name: call.name.clone(),
+                                        output: "Tool execution denied by user.".to_string(),
+                                        is_error: true,
+                                    }).await;
+                                    messages.push(LlmMessage {
+                                        role: MessageRole::Tool,
+                                        content: "Tool execution was denied by user. Do NOT retry the same tool call — adjust your approach or ask the user for guidance.".to_string(),
+                                        tool_call_id: None,
+                                        tool_name: Some(call.name.clone()),
+                                        tool_calls: None,
+                                    });
+                                    continue;
+                                }
+                            }
+                            Err(_) => {
+                                // Channel dropped (TUI closed or similar), deny by default
+                                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                                    tool_name: call.name.clone(),
+                                    output: "Permission request cancelled.".to_string(),
+                                    is_error: true,
+                                }).await;
+                                continue;
+                            }
+                        }
+                    } else if !permission_allowed {
+                        let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                            tool_name: call.name.clone(),
+                            output: "Tool execution blocked by permission policy.".to_string(),
+                            is_error: true,
+                        }).await;
+                        messages.push(LlmMessage {
+                            role: MessageRole::Tool,
+                            content: "Tool execution was blocked by your permission policy. Do NOT retry the same tool call.".to_string(),
+                            tool_call_id: None,
+                            tool_name: Some(call.name.clone()),
+                            tool_calls: None,
+                        });
+                        continue;
+                    }
+                }
+
+                let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
+
+                let allowed_list: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
+                let result = tool_executor.execute_single(&call.name, call.arguments.clone(), allowed_list.as_deref()).await;
+                let (output, is_error) = match result {
+                    Some(r) => (Self::truncate_tool_result(&r.output), r.is_error),
+                    None => {
+                        let available = tool_definitions.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
+                        let mode_info = match allowed_tools {
+                            Some(tools) if !tools.is_empty() => format!(" ({} mode: only {} allowed)", 
+                                if tools.contains(&"file_write".to_string()) { "Build" } else { "Explore" },
+                                tools.join(", ")),
+                            Some(_) => " (Plan mode: read-only tools)".to_string(),
+                            None => String::new(),
+                        };
+                        let msg = format!("Tool '{}' is not available. Available tools: {}{}. Use shell_command for file operations.",
+                            call.name, available, mode_info
+                        );
+                        (msg, true)
+                    }
+                };
+
+                let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
+                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                    tool_name: call.name.clone(),
+                    output: output.clone(),
+                    is_error,
+                }).await;
+
+
+                messages.push(LlmMessage {
+                    role: MessageRole::Tool,
+                    content: output,
+                    tool_call_id: None,
+                    tool_name: Some(call.name.clone()),
+                    tool_calls: None,
+                });
+            }
+
+            // If this was the last iteration and we still have tool calls,
+            // force one final LLM call without tools to get a summary.
+            if iteration == self.max_iterations - 1 {
+                info!("AGENT_LOOP | max_iterations reached, forcing final summary");
+                match Self::force_summary(provider, messages, event_tx).await {
+                    Ok(summary) => {
+                        final_content = summary;
+                    }
+                    Err(e) => {
+                        warn!("AGENT_LOOP | summary failed: {}", e);
+                        if final_content.is_empty() {
+                            final_content = "I reached the maximum number of tool calls. Please ask me to continue.".to_string();
+                        }
+                    }
+                }
+                break;
+            }
+        }
+
+        let _ = event_tx.send(AppEvent::LlmResponseEnd {
+            input_tokens: total_input_tokens as u32,
+            output_tokens: total_output_tokens as u32,
+        }).await;
+
+        Ok(AgentLoopResult {
+            content: final_content,
+            input_tokens: total_input_tokens,
+            output_tokens: total_output_tokens,
+        })
+    }
+
+    async fn force_summary(
+        provider: &dyn LlmProvider,
+        messages: &[LlmMessage],
+        event_tx: &mpsc::Sender<AppEvent>,
+    ) -> Result<String, LlmError> {
+        let mut summary_messages = messages.to_vec();
+        summary_messages.push(LlmMessage {
+            role: MessageRole::User,
+            content: "Summarize what you've found so far. Do not use any more tools — provide your final answer now.".to_string(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_calls: None,
+        });
+
+        let request = LlmRequest {
+            messages: summary_messages,
+            max_tokens: 2048,
+            temperature: 0.5,
+            tools: None,
+            tool_choice: None,
+        };
+
+        let stream = provider.generate_response_stream(&request).await?;
+        let mut content = String::new();
+        let mut stream = Box::pin(stream);
+
+        while let Some(chunk_result) = stream.next().await {
+            match chunk_result {
+                Ok(chunk) => {
+                    if !chunk.content.is_empty() {
+                        content.push_str(&chunk.content);
+                        let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content)).await;
+                    }
+                }
+                Err(e) => {
+                    warn!("AGENT_LOOP_SUMMARY_ERR | error={}", e);
+                    break;
+                }
+            }
+        }
+
+        if content.is_empty() {
+            Err(LlmError::Provider("Summary produced empty content".to_string()))
+        } else {
+            Ok(content)
+        }
+    }
+}
+
+impl Default for AgentLoop {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub struct AgentLoopResult {
+    pub content: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
