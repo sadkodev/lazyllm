@@ -22,6 +22,7 @@ pub enum ShortcutAction {
     CopySelection,
     JumpNextMatch,
     JumpPrevMatch,
+    NextAgentMode, // NEW: Cycle Plan → Build → Explore → Normal
 }
 
 impl ShortcutAction {
@@ -47,6 +48,7 @@ impl ShortcutAction {
             Self::CopySelection => "Copy Selection",
             Self::JumpNextMatch => "Jump Next Match",
             Self::JumpPrevMatch => "Jump Prev Match",
+            Self::NextAgentMode => "Next Agent Mode",
         }
     }
 
@@ -72,6 +74,7 @@ impl ShortcutAction {
             Self::CopySelection => "Copy selected text to clipboard",
             Self::JumpNextMatch => "Jump to next search match",
             Self::JumpPrevMatch => "Jump to previous search match",
+            Self::NextAgentMode => "Cycle through Plan/Build/Explore modes",
         }
     }
 
@@ -79,7 +82,7 @@ impl ShortcutAction {
         use crate::domain::config::ShortcutMode;
         match self {
             Self::Quit | Self::ShowHelp | Self::ClearChat | Self::OpenModelPicker
-            | Self::OpenSessions | Self::OpenShortcutEditor => mode == ShortcutMode::Normal,
+            | Self::OpenSessions | Self::OpenShortcutEditor | Self::NextAgentMode => mode == ShortcutMode::Normal,
             Self::EnterInsert | Self::EnterVisual | Self::EnterCommand => {
                 mode == ShortcutMode::Normal
             }
@@ -99,7 +102,7 @@ impl ShortcutAction {
         use crate::domain::config::ShortcutMode;
         match mode {
             ShortcutMode::Normal => {
-                vec![Self::Quit, Self::EnterInsert, Self::EnterVisual, Self::EnterCommand, Self::ShowHelp, Self::ClearChat, Self::OpenModelPicker, Self::OpenSessions, Self::OpenShortcutEditor]
+                vec![Self::Quit, Self::EnterInsert, Self::EnterVisual, Self::EnterCommand, Self::ShowHelp, Self::ClearChat, Self::OpenModelPicker, Self::OpenSessions, Self::OpenShortcutEditor, Self::NextAgentMode]
             }
             ShortcutMode::Insert => {
                 vec![Self::SendMessage, Self::NewLine, Self::EnterNormal, Self::OpenModelPicker]

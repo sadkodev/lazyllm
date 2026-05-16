@@ -19,11 +19,18 @@ pub struct Session {
     pub token_count: usize,
     pub compaction_count: u32,
     pub model_name: String,
+    pub model_provider: String,
     pub total_messages: usize,
+    /// The workspace (project directory) this session belongs to.
+    pub workspace_path: String,
+    /// How many messages between auto-checkpoints.
+    pub checkpoint_interval: usize,
+    /// Messages since last checkpoint.
+    pub messages_since_checkpoint: usize,
 }
 
 impl Session {
-    pub fn new(id: String, title: String, model_name: String) -> Self {
+    pub fn new(id: String, title: String, model_name: String, model_provider: String) -> Self {
         let now = Utc::now();
         Self {
             id,
@@ -34,7 +41,11 @@ impl Session {
             token_count: 0,
             compaction_count: 0,
             model_name,
+            model_provider,
             total_messages: 0,
+            workspace_path: String::new(),
+            checkpoint_interval: 10,
+            messages_since_checkpoint: 0,
         }
     }
 
@@ -44,6 +55,16 @@ impl Session {
 
     pub fn increment_compaction(&mut self) {
         self.compaction_count += 1;
+    }
+
+    /// Returns the current checkpoint index (how many checkpoints have been taken in this session).
+    pub fn checkpoint_index(&self) -> usize {
+        self.total_messages / self.checkpoint_interval.max(1)
+    }
+
+    /// Returns the ID for the next checkpoint.
+    pub fn next_checkpoint_id(&self) -> String {
+        format!("{}_ckpt_{}", self.id, self.checkpoint_index())
     }
 }
 
@@ -174,5 +195,6 @@ pub trait StorageBackend: Send + Sync {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<Session>, SessionError>;
+    fn set_workspace_filter(&self, _workspace: Option<String>) {}
     fn get_storage_type(&self) -> &'static str;
 }

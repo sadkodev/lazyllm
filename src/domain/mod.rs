@@ -16,3 +16,6 @@ pub mod session;
 pub mod editor;
 pub mod plan;
 pub mod agent;
+pub mod workspace;
+pub mod user_profile;
+pub mod pipeline;

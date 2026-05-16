@@ -79,3 +79,34 @@ mod tests {
         assert_eq!(msg.content(), "Hello world");
     }
 }
+
+/// Typed message prefix for internal routing — replaces fragile string prefix detection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrefixedMessage {
+    /// `/plan` command — plan mode activation
+    Plan(String),
+    /// Tool execution output sent back to the LLM
+    ToolOutput(String),
+    /// Tool execution error — no LLM trigger
+    ToolError(String),
+    /// User approved stdout — send back to LLM
+    UserApprovedStdout(String),
+    /// Normal user message
+    Normal(String),
+}
+
+impl PrefixedMessage {
+    pub fn parse(text: &str) -> Self {
+        if let Some(stripped) = text.strip_prefix("[PLAN] ") {
+            PrefixedMessage::Plan(stripped.to_string())
+        } else if let Some(stripped) = text.strip_prefix("[TOOL_OUTPUT] ") {
+            PrefixedMessage::ToolOutput(stripped.to_string())
+        } else if let Some(stripped) = text.strip_prefix("[TOOL_ERROR] ") {
+            PrefixedMessage::ToolError(stripped.to_string())
+        } else if let Some(stripped) = text.strip_prefix("[USER_APPROVED_STDOUT] ") {
+            PrefixedMessage::UserApprovedStdout(stripped.to_string())
+        } else {
+            PrefixedMessage::Normal(text.to_string())
+        }
+    }
+}

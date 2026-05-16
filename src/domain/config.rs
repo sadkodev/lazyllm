@@ -19,13 +19,36 @@ pub enum ShortcutMode {
     Command,
 }
 
-impl From<&crate::ui::components::Mode> for ShortcutMode {
-    fn from(m: &crate::ui::components::Mode) -> Self {
+impl From<&crate::ui::components::TuiMode> for ShortcutMode {
+    fn from(m: &crate::ui::components::TuiMode) -> Self {
         match m {
-            crate::ui::components::Mode::Normal | crate::ui::components::Mode::Watch => ShortcutMode::Normal,
-            crate::ui::components::Mode::Insert => ShortcutMode::Insert,
-            crate::ui::components::Mode::Visual => ShortcutMode::Visual,
-            crate::ui::components::Mode::Command => ShortcutMode::Command,
+            crate::ui::components::TuiMode::Normal
+            | crate::ui::components::TuiMode::Watch => ShortcutMode::Normal,
+            crate::ui::components::TuiMode::Insert => ShortcutMode::Insert,
+            crate::ui::components::TuiMode::Visual => ShortcutMode::Visual,
+            crate::ui::components::TuiMode::Command => ShortcutMode::Command,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExperimentalConfig {
+    #[serde(default)]
+    pub multi_agent: bool,
+    #[serde(default)]
+    pub auto_plan: bool,
+    #[serde(default = "default_true")]
+    pub nvim_integration: bool,
+}
+
+fn default_true() -> bool { true }
+
+impl Default for ExperimentalConfig {
+    fn default() -> Self {
+        Self {
+            multi_agent: false,
+            auto_plan: false,
+            nvim_integration: true,
         }
     }
 }
@@ -37,12 +60,16 @@ pub struct GlobalConfig {
     pub ui: UiConfig,
     pub chat: ChatConfig,
     #[serde(default)]
+    pub background: BackgroundConfig,
+    #[serde(default)]
     pub shortcuts: ShortcutConfig,
     pub session: SessionConfig,
     #[serde(default)]
     pub commands: CommandsConfig,
     #[serde(default)]
     pub models: ModelOverridesConfig,
+    #[serde(default)]
+    pub experimental: ExperimentalConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -294,6 +321,7 @@ impl ShortcutConfig {
                 ShortcutAction::OpenModelPicker => Some(self.normal.open_model_picker.clone()),
                 ShortcutAction::OpenSessions => Some(self.normal.open_sessions.clone()),
                 ShortcutAction::OpenShortcutEditor => Some(self.normal.open_shortcut_editor.clone()),
+                ShortcutAction::NextAgentMode => Some(self.normal.next_agent_mode.clone()),
                 _ => None,
             },
             ShortcutMode::Insert => match action {
@@ -336,6 +364,7 @@ impl ShortcutConfig {
                 ShortcutAction::OpenModelPicker => { self.normal.open_model_picker = binding; true },
                 ShortcutAction::OpenSessions => { self.normal.open_sessions = binding; true },
                 ShortcutAction::OpenShortcutEditor => { self.normal.open_shortcut_editor = binding; true },
+                ShortcutAction::NextAgentMode => { self.normal.next_agent_mode = binding; true },
                 _ => false,
             },
             ShortcutMode::Insert => match action {
@@ -386,6 +415,8 @@ pub struct NormalModeShortcuts {
     pub open_sessions: String,
     #[serde(default = "default_ctrl_k")]
     pub open_shortcut_editor: String,
+    #[serde(default = "default_tab")]
+    pub next_agent_mode: String,
 }
 
 fn default_q() -> String { "q".to_string() }
@@ -398,6 +429,7 @@ fn default_ctrl_l() -> String { "Ctrl+l".to_string() }
 fn default_shift_enter() -> String { "Shift+Enter".to_string() }
 fn default_ctrl_s() -> String { "Ctrl+s".to_string() }
 fn default_ctrl_k() -> String { "Ctrl+k".to_string() }
+fn default_tab() -> String { "Tab".to_string() }
 
 impl NormalModeShortcuts {
     fn default_wrapped() -> Self { Self::default() }
@@ -415,6 +447,7 @@ impl Default for NormalModeShortcuts {
             open_model_picker: default_shift_enter(),
             open_sessions: default_ctrl_s(),
             open_shortcut_editor: default_ctrl_k(),
+            next_agent_mode: default_tab(),
         }
     }
 }
@@ -548,12 +581,97 @@ pub enum SessionStorageType {
     Postgres,
 }
 
+/// Context window limit strategy: Auto (use model's maximum) or Fixed (user-defined cap).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContextLimit {
+    /// Use the model's advertised maximum context length.
+    Auto,
+    /// User-defined hard cap in tokens.
+    Fixed(usize),
+}
+
+impl Default for ContextLimit {
+    fn default() -> Self {
+        ContextLimit::Auto
+    }
+}
+
+impl ContextLimit {
+    /// Resolve to an actual token count given the provider's claim.
+    pub fn resolve(&self, provider_claim: usize) -> usize {
+        match self {
+            ContextLimit::Auto => provider_claim,
+            ContextLimit::Fixed(cap) => provider_claim.min(*cap),
+        }
+    }
+}
+
+impl serde::Serialize for ContextLimit {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            ContextLimit::Auto => serializer.serialize_str("auto"),
+            ContextLimit::Fixed(v) => serializer.serialize_u64(*v as u64),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ContextLimit {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ContextLimitVisitor;
+        impl<'de> serde::de::Visitor<'de> for ContextLimitVisitor {
+            type Value = ContextLimit;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("\"auto\" or a positive integer")
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                if value == "auto" {
+                    Ok(ContextLimit::Auto)
+                } else {
+                    Err(serde::de::Error::invalid_value(
+                        serde::de::Unexpected::Str(value),
+                        &self,
+                    ))
+                }
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(ContextLimit::Fixed(value as usize))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                if value >= 0 {
+                    Ok(ContextLimit::Fixed(value as usize))
+                } else {
+                    Err(serde::de::Error::invalid_value(
+                        serde::de::Unexpected::Signed(value),
+                        &self,
+                    ))
+                }
+            }
+        }
+        deserializer.deserialize_any(ContextLimitVisitor)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionConfig {
     pub storage_type: SessionStorageType,
     pub sqlite_path: Option<String>,
     pub postgres_url: Option<String>,
-    pub max_context_tokens: usize,
+    pub max_context_tokens: ContextLimit,
     pub auto_compact_threshold: f32,
     pub token_strategy: String,
     pub auto_compact: bool,
@@ -565,9 +683,9 @@ impl Default for SessionConfig {
             storage_type: SessionStorageType::Sqlite,
             sqlite_path: None,
             postgres_url: None,
-            max_context_tokens: 4096,
-            auto_compact_threshold: 0.8,
-            token_strategy: "truncate".to_string(),
+            max_context_tokens: ContextLimit::Auto,
+            auto_compact_threshold: 0.7,
+            token_strategy: "summarize".to_string(),
             auto_compact: true,
         }
     }
@@ -665,6 +783,16 @@ impl Default for LinebarConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct BackgroundConfig {
+    pub provider: String,
+    pub model: String,
+    pub rag_index: bool,
+    pub rag_retrieve: bool,
+    pub checkpoint_interval: usize,
+    pub profile_update: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChatConfig {
     pub max_tokens: u32,
@@ -700,7 +828,7 @@ impl Default for GlobalConfig {
                 api_key: None,
                 default_model: "qwen3:4b".to_string(),
                 models: vec!["qwen3:4b".to_string(), "codellama".to_string()],
-                timeout: 30,
+                timeout: 300,
             },
         );
         Self {
@@ -720,10 +848,12 @@ impl Default for GlobalConfig {
                 system_prompt: None,
                 auto_save: true,
             },
+            background: BackgroundConfig::default(),
             shortcuts: ShortcutConfig::default(),
             session: SessionConfig::default(),
             commands: CommandsConfig::default(),
             models: ModelOverridesConfig::default(),
+            experimental: ExperimentalConfig::default(),
         }
     }
 }

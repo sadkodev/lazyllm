@@ -49,7 +49,9 @@ impl Chat {
         content: impl Into<String>,
     ) -> Result<(), ChatError> {
         let content: String = content.into();
-        if content.trim().is_empty() {
+        // NOTE: Whitespace-only messages are accepted to prevent silent desync
+        // between SessionContext and Chat. If truly empty, skip.
+        if content.is_empty() {
             return Err(ChatError::EmptyMessage);
         }
         self.messages.push(Message::new(role, content));
