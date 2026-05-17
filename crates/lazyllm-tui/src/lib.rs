@@ -2,6 +2,7 @@ pub mod controllers;
 pub mod clipboard;
 pub mod components;
 pub mod event;
+pub mod handle;
 pub mod handler;
 pub mod icons;
 pub mod text_utils;
