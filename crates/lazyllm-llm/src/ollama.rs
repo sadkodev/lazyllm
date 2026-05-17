@@ -476,7 +476,7 @@ impl LlmProvider for OllamaProvider {
         let infos = futures::future::join_all(fetches).await;
 
         {
-            let mut cache = self.model_info_cache.write().unwrap();
+            let mut cache = self.model_info_cache.write().expect("RwLock poisoned");
             for info in &infos {
                 if let Some(ctx_len) = info.context_length {
                     let cache_entry = CachedModelInfo {
@@ -501,7 +501,7 @@ impl LlmProvider for OllamaProvider {
             return limit;
         }
         let base_name: String = self.model.split(':').next().unwrap_or(&self.model).to_string();
-        let cache = self.model_info_cache.read().unwrap();
+        let cache = self.model_info_cache.read().expect("RwLock poisoned");
         for key in [&self.model, &base_name, &self.model.replace(":cloud", ""), &self.model.replace(":latest", "")] {
             if let Some((limit, source)) = cache.get_context_length(key) {
                 tracing::info!(
@@ -519,7 +519,7 @@ impl LlmProvider for OllamaProvider {
     async fn warm_cache(&self) {
         let ctx_len = self.fetch_model_context_length(&self.model).await;
         {
-            let mut cache = self.model_info_cache.write().unwrap();
+            let mut cache = self.model_info_cache.write().expect("RwLock poisoned");
             let entry = CachedModelInfo {
                 name: self.model.clone(),
                 context_length: Some(ctx_len as u64),

@@ -34,7 +34,7 @@ impl SqliteSessionStorage {
     }
 
     fn init_schema(&self) -> Result<(), SessionError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().expect("Mutex poisoned");
 
         // Drop triggers that may exist from older versions — they cause
         // "SQL logic error" when the FTS index fails on large documents.
@@ -257,11 +257,11 @@ impl StorageBackend for SqliteSessionStorage {
                         id: row.get(0)?,
                         title: row.get(1)?,
                         created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(2)?)
-                            .unwrap()
-                            .with_timezone(&chrono::Utc),
+                            .unwrap_or_else(|_| chrono::Utc::now()),
+
                         updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(3)?)
-                            .unwrap()
-                            .with_timezone(&chrono::Utc),
+                            .unwrap_or_else(|_| chrono::Utc::now()),
+
                         status: string_to_status(&status_str),
                         token_count: row.get::<_, i64>(5)? as usize,
                         compaction_count: row.get::<_, i64>(6)? as u32,
@@ -451,11 +451,11 @@ fn row_to_session(row: &rusqlite::Row) -> Result<Session, rusqlite::Error> {
         id: row.get(0)?,
         title: row.get(1)?,
         created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(2)?)
-            .unwrap()
-            .with_timezone(&chrono::Utc),
+            .unwrap_or_else(|_| chrono::Utc::now()),
+
         updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(3)?)
-            .unwrap()
-            .with_timezone(&chrono::Utc),
+            .unwrap_or_else(|_| chrono::Utc::now()),
+
         status: string_to_status(&status_str),
         token_count: row.get::<_, i64>(5)? as usize,
         compaction_count: row.get::<_, i64>(6)? as u32,
