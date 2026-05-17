@@ -1,4 +1,4 @@
-use super::{SearchResult, VectorStore};
+use crate::types::{SearchResult, VectorStore};
 use rusqlite::params;
 use std::sync::Mutex;
 

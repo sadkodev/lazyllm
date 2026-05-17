@@ -5,16 +5,16 @@ use std::path::Path;
 use lazyllm_core::editor::AgentCommand;
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
-use lazyllm_app::ipc_server::SharedCommandTx;
-use lazyllm_app::state::AgentContext;
+use lazyllm_core::ipc::SharedCommandTx;
+use lazyllm_core::editor::EditorClient;
 
 pub struct NvimGetDiagnosticsTool {
     command_tx: SharedCommandTx,
-    agent_ctx: AgentContext,
+    agent_ctx: std::sync::Arc<dyn EditorClient>,
 }
 
 impl NvimGetDiagnosticsTool {
-    pub fn new(command_tx: SharedCommandTx, agent_ctx: AgentContext) -> Self {
+    pub fn new(command_tx: SharedCommandTx, agent_ctx: std::sync::Arc<dyn EditorClient>) -> Self {
         Self { command_tx, agent_ctx }
     }
 }

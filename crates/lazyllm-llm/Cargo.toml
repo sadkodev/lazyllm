@@ -15,3 +15,4 @@ futures.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 async-trait.workspace = true
+dirs.workspace = true

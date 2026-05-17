@@ -4,14 +4,14 @@ use std::path::Path;
 
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
-use lazyllm_app::state::AgentContext;
+use lazyllm_core::editor::EditorClient;
 
 pub struct NvimReadFileTool {
-    agent_ctx: AgentContext,
+    agent_ctx: std::sync::Arc<dyn EditorClient>,
 }
 
 impl NvimReadFileTool {
-    pub fn new(agent_ctx: AgentContext) -> Self {
+    pub fn new(agent_ctx: std::sync::Arc<dyn EditorClient>) -> Self {
         Self { agent_ctx }
     }
 }

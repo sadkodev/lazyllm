@@ -6,7 +6,7 @@ use tokio::fs;
 
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
-use lazyllm_app::Sandbox;
+use lazyllm_core::sandbox::Sandbox;
 
 pub struct FileWriteTool;
 

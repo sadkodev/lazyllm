@@ -48,7 +48,7 @@ impl Tool for FileReplaceTool {
             Err(e) => return ToolResult::error(format!("ERROR: Invalid input. HINT: Use format: {{\"name\": \"file_replace\", \"input\": {{\"path\": \"...\", \"old_string\": \"...\", \"new_string\": \"...\"}}}}")),
         };
 
-        let safe_path = match lazyllm_app::Sandbox::resolve_safe_path(root_path, &input.path) {
+        let safe_path = match lazyllm_core::sandbox::Sandbox::resolve_safe_path(root_path, &input.path) {
             Ok(p) => p,
             Err(e) => return ToolResult::error(format!("ERROR: Security error resolving path '{}'. HINT: Ensure the path is within the allowed workspace.", input.path)),
         };

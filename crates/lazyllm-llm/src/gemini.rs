@@ -3,7 +3,8 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
-use lazyllm_app::ports::llm_provider::{LlmProvider, StatusLLM, ModelInfo};
+use crate::provider::{LlmProvider, StatusLLM};
+use lazyllm_core::events::ModelInfo;
 use lazyllm_core::llm::{LlmError, LlmRequest, StreamChunk};
 
 pub struct GeminiProvider {

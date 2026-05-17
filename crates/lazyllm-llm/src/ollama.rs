@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::pin::Pin;
 
-use lazyllm_app::ports::llm_provider::{LlmProvider, StatusLLM, ModelInfo};
-use lazyllm_app::model_info_cache::{ModelInfoCache, CachedModelInfo, ContextSource};
+use crate::provider::{LlmProvider, StatusLLM};
+use lazyllm_core::events::ModelInfo;
+use crate::model_info_cache::{ModelInfoCache, CachedModelInfo, ContextSource};
 use tracing::{info, warn, error};
 use lazyllm_core::llm::{LlmError, LlmRequest, NativeToolCall, StreamChunk};
 

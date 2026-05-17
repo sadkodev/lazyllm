@@ -52,7 +52,7 @@ impl Tool for ReadFileTool {
             return ToolResult::error("ERROR: Missing 'file' parameter. HINT: Provide a file path, e.g. {\"file\": \"src/main.rs\"}");
         }
 
-        let safe_path = match lazyllm_app::Sandbox::resolve_safe_path(root_path, &file) {
+        let safe_path = match lazyllm_core::sandbox::Sandbox::resolve_safe_path(root_path, &file) {
             Ok(p) => p,
             Err(reason) => return ToolResult::error(format!(
                 "ERROR: Cannot read '{}': {}. HINT: Ensure the path is within the project directory.",

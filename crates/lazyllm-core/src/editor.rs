@@ -109,3 +109,10 @@ pub enum AgentResponse {
         output: String,
     },
 }
+
+
+#[async_trait::async_trait]
+pub trait EditorClient: Send + Sync {
+    async fn current_position(&self) -> Option<EditorPosition>;
+    async fn wait_for_idle(&self, file: std::path::PathBuf);
+}

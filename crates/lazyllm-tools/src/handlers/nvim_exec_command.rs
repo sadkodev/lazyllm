@@ -5,7 +5,7 @@ use std::path::Path;
 use lazyllm_core::editor::AgentCommand;
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
-use lazyllm_app::ipc_server::SharedCommandTx;
+use lazyllm_core::ipc::SharedCommandTx;
 
 pub struct NvimExecCommandTool {
     command_tx: SharedCommandTx,

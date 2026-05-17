@@ -1,4 +1,4 @@
-use lazyllm_app::ChatRepository;
+use crate::types::ChatRepository;
 use lazyllm_core::chat::Chat;
 use async_trait::async_trait;
 use std::collections::HashMap;

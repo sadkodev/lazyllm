@@ -79,7 +79,7 @@ impl Tool for ShellCommandTool {
             ),
         };
 
-        let risk = lazyllm_app::Guardian::classify_command(&cmd_exe);
+        let risk = lazyllm_core::guardian::Guardian::classify_command(&cmd_exe);
         if risk == RiskLevel::Critical || risk == RiskLevel::High {
             return ToolResult::error(format!(
                 "ERROR: Command '{}' blocked for safety (risk: {:?}). HINT: Use shell_command with safer alternatives.",

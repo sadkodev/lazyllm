@@ -30,3 +30,6 @@ pub use mode::AgentMode;
 pub use model::{Model, ModelProvider};
 pub use permissions::{PermissionVerdict, ToolPermissions};
 pub use tool::{Tool, ToolResult};
+pub mod guardian;
+pub mod sandbox;
+pub mod ipc;

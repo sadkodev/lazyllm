@@ -1,4 +1,4 @@
-use lazyllm_app::ports::llm_provider::LlmProvider;
+use crate::provider::LlmProvider;
 use lazyllm_core::config::{ConfigError, ProviderConfig};
 use crate::gemini::GeminiProvider;
 use crate::ollama::OllamaProvider;
