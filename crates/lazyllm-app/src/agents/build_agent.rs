@@ -10,7 +10,7 @@ impl BuildAgent {
         goal: &str,
         plan_step: &str,
         role: &AgentRole,
-        tool_executor: &ToolExecutor,
+        _tool_executor: &ToolExecutor,
     ) -> Result<AgentOutput, String> {
         let mut output = AgentOutput {
             success: true,

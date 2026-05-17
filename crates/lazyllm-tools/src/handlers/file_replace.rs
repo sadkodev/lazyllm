@@ -45,12 +45,12 @@ impl Tool for FileReplaceTool {
     async fn execute(&self, input: Value, root_path: &Path) -> ToolResult {
         let input: FileReplaceInput = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("ERROR: Invalid input. HINT: Use format: {{\"name\": \"file_replace\", \"input\": {{\"path\": \"...\", \"old_string\": \"...\", \"new_string\": \"...\"}}}}")),
+            Err(_) => return ToolResult::error(format!("ERROR: Invalid input. HINT: Use format: {{\"name\": \"file_replace\", \"input\": {{\"path\": \"...\", \"old_string\": \"...\", \"new_string\": \"...\"}}}}")),
         };
 
         let safe_path = match lazyllm_core::sandbox::Sandbox::resolve_safe_path(root_path, &input.path) {
             Ok(p) => p,
-            Err(e) => return ToolResult::error(format!("ERROR: Security error resolving path '{}'. HINT: Ensure the path is within the allowed workspace.", input.path)),
+            Err(_) => return ToolResult::error(format!("ERROR: Security error resolving path '{}'. HINT: Ensure the path is within the allowed workspace.", input.path)),
         };
 
         let content = match fs::read_to_string(&safe_path).await {

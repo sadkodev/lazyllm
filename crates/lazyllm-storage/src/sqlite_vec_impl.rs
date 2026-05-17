@@ -56,7 +56,7 @@ impl VectorStore for SqliteVecStore {
         embedding: Vec<f32>,
         metadata: &str,
     ) -> Result<(), String> {
-        let mut conn = self.conn.lock().map_err(|_| "Mutex poisoned".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Mutex poisoned".to_string())?;
         conn.execute(
             "INSERT OR REPLACE INTO rag_vectors (id, text, embedding, metadata, workspace) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![id, text, Self::serialize(&embedding), metadata, ""],
@@ -102,7 +102,7 @@ impl VectorStore for SqliteVecStore {
     fn clear_workspace(&mut self,
         workspace: &str,
     ) -> Result<(), String> {
-        let mut conn = self.conn.lock().map_err(|_| "Mutex poisoned".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Mutex poisoned".to_string())?;
         conn.execute(
             "DELETE FROM rag_vectors WHERE workspace = ?1",
             params![workspace],

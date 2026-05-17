@@ -71,6 +71,7 @@ struct OllamaMessage {
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
 enum ToolChoice {
     None,
     Auto,
@@ -111,6 +112,7 @@ struct OllamaChatStreamResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)]
 struct OllamaStreamMessage {
     #[serde(default)]
     role: Option<String>,
@@ -178,6 +180,7 @@ struct OllamaModelItem {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)]
 struct OllamaShowResponse {
     modelfile: Option<String>,
     parameters: Option<String>,

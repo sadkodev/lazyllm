@@ -50,7 +50,7 @@ impl BackgroundWorker {
                         }
                     }
                 }
-                BgTask::Checkpoint { session_id, workspace, messages, checkpoint_index } => {
+                BgTask::Checkpoint { session_id, workspace: _, messages, checkpoint_index } => {
                     let summary = self.summarizer.summarize(&messages, &self.provider).await;
                     info!("CHECKPOINT_BG | {} | idx={} | summary_len={}", session_id, checkpoint_index, summary.len());
                 }

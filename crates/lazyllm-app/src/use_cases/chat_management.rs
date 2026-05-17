@@ -1,4 +1,3 @@
-use async_trait::async_trait;
 use tracing::info;
 use futures::{Stream, StreamExt};
 use crate::prompt_builder::{compute_max_tokens, PromptBlocks};
@@ -585,7 +584,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         self.index_message(&active_id, role.clone(), &original_content, &active_chat);
 
         if role == MessageRole::User {
-            if let Some(ref retriever) = self.rag_retriever {
+            if self.rag_retriever.is_some() {
                 tracing::info!("RAG_RETRIEVE | user_message_chars={}", original_content.len());
             }
         }
@@ -606,7 +605,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
         let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
         let context_limit = self.llm_provider.get_context_limit();
-        let system_prompt_tokens = self.last_system_prompt_tokens;
+        let _system_prompt_tokens = self.last_system_prompt_tokens;
         let max_tokens = compute_max_tokens(&messages, context_limit);
 
         let prompt_chars: usize = messages.iter().map(|m| m.content.len()).sum();
@@ -673,7 +672,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
 
         self.index_message(&active_id, MessageRole::User, user_content, &active_chat);
 
-        if let Some(ref retriever) = self.rag_retriever {
+        if self.rag_retriever.is_some() {
             tracing::info!("RAG_RETRIEVE | user_message_chars={}", user_content.len());
         }
 

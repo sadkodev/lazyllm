@@ -15,7 +15,6 @@ use lazyllm_llm::llm_api::{initialize_background_llm, initialize_llm_components}
 use lazyllm_storage::sqlite_vec_impl::SqliteVecStore;
 use lazyllm_storage::sqlite_storage::SqliteSessionStorage;
 use lazyllm_storage::in_memory::InMemoryChatRepository;
-use lazyllm_storage::types::ChatRepository;
 use lazyllm_core::ports::{ChatPort, SessionPort};
 use lazyllm_core::config::SessionStorageType;
 use lazyllm_core::workspace::WorkspaceState;
@@ -29,11 +28,14 @@ struct Cli {
     debug: bool,
 }
 
+#[allow(dead_code)]
+#[allow(dead_code)]
 fn cleanup_terminal() {
     let _ = crossterm::terminal::disable_raw_mode();
     let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
 }
 
+#[allow(dead_code)]
 fn setup_panic_hook() {
     std::panic::set_hook(Box::new(|panic_info| {
         cleanup_terminal();
@@ -42,6 +44,7 @@ fn setup_panic_hook() {
     }));
 }
 
+#[allow(dead_code)]
 fn build_session_manager(config: &lazyllm_core::config::GlobalConfig) -> Option<SessionManager> {
     let mut ws = WorkspaceState::load_or_default();
     let current_dir = std::env::current_dir()
@@ -88,6 +91,7 @@ fn build_session_manager(config: &lazyllm_core::config::GlobalConfig) -> Option<
 }
 
 #[tokio::main]
+#[allow(dead_code)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 

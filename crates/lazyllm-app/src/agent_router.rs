@@ -1,5 +1,4 @@
 use crate::agents::agent_role::{AgentPipeline, AgentRole};
-use lazyllm_core::pipeline::Pipeline;
 
 /// Routes user messages to appropriate agent pipelines
 pub struct AgentRouter;
@@ -63,7 +62,7 @@ impl AgentRouter {
     pub fn build_pipeline(
         &self,
         pipeline_type: PipelineType,
-        goal: &str,
+        _goal: &str,
     ) -> AgentPipeline {
         match pipeline_type {
             PipelineType::Chat => {

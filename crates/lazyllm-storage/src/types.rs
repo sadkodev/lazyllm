@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use lazyllm_core::chat::Chat;
-use lazyllm_core::Message;
 
 #[derive(Debug, Clone)]
 pub struct SearchResult {

@@ -1,7 +1,6 @@
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::path::Path;
-use tokio::sync::mpsc;
 
 use lazyllm_core::editor::AgentCommand;
 use lazyllm_core::security::RiskLevel;

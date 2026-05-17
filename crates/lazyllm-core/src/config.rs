@@ -6,7 +6,7 @@ use crate::model::ModelProvider;
 use crate::icons::{
     ICON_AGENT, ICON_AI, ICON_COMMAND, ICON_CURSOR, ICON_CTX, ICON_TERMINAL, ICON_TOOL_ACTION, ICON_MCP, ICON_MODEL, ICON_MODULE_GIT,
     ICON_NVIM, ICON_PROMPT, ICON_READY, ICON_SESSION, ICON_SKILL, ICON_SYSTEM, ICON_THINKING, ICON_USER, ICON_VISUAL,
-    ICON_LIST_BULLET, ICON_SESSION_ACTIVE, ICON_SESSION_ARCHIVED, ICON_SESSION_COMPACTED, ICON_PWD, ICON_ERROR,
+    ICON_LIST_BULLET, ICON_PWD, ICON_ERROR,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
@@ -497,6 +497,7 @@ fn default_slash() -> String { "/".to_string() }
 fn default_k() -> String { "k".to_string() }
 fn default_j() -> String { "j".to_string() }
 
+#[allow(dead_code)]
 fn default_y() -> String { "y".to_string() }
 fn default_n() -> String { "n".to_string() }
 fn default_vis_y() -> String { "y".to_string() }

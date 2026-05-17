@@ -109,7 +109,7 @@ impl EditorChangeInterpreter {
     }
 
     /// Format recent activity as bullet list for the system prompt
-    pub async fn get_recent_activity(&self, current_file: Option<&str>) -> String {
+    pub async fn get_recent_activity(&self, _current_file: Option<&str>) -> String {
         let entries = self.entries.read().await;
         let now = Instant::now();
         let mut lines = Vec::new();

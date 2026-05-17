@@ -73,6 +73,7 @@ pub struct Tui {
     pub(crate) permission_bar: Option<PermissionBar>,
 }
 
+#[allow(dead_code)]
 fn generate_session_title(first_message: &str) -> String {
     let cleaned = first_message
         .lines()

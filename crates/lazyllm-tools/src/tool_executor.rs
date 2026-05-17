@@ -212,7 +212,7 @@ impl ToolExecutor {
         root: &std::path::Path,
         timeout_secs: u64,
         req: ToolRequest,
-        allowed: Option<Vec<String>>,
+        _allowed: Option<Vec<String>>,
     ) -> JoinHandle<(String, ToolResult)> {
         let tool_arc = Arc::clone(tool);
         let root_buf = root.to_path_buf();

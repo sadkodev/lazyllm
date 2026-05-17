@@ -8,7 +8,7 @@ pub struct ExploreAgent;
 impl ExploreAgent {
     pub async fn explore(
         goal: &str,
-        role: &AgentRole,
+        _role: &AgentRole,
         tool_executor: &ToolExecutor,
         _workspace_path: &std::path::Path,
     ) -> Result<AgentOutput, String> {

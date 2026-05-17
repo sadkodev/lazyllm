@@ -257,9 +257,10 @@ impl StorageBackend for SqliteSessionStorage {
                         id: row.get(0)?,
                         title: row.get(1)?,
                         created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(2)?)
+                            .map(|dt| dt.with_timezone(&chrono::Utc))
                             .unwrap_or_else(|_| chrono::Utc::now()),
-
                         updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(3)?)
+                            .map(|dt| dt.with_timezone(&chrono::Utc))
                             .unwrap_or_else(|_| chrono::Utc::now()),
 
                         status: string_to_status(&status_str),
@@ -451,9 +452,10 @@ fn row_to_session(row: &rusqlite::Row) -> Result<Session, rusqlite::Error> {
         id: row.get(0)?,
         title: row.get(1)?,
         created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(2)?)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
             .unwrap_or_else(|_| chrono::Utc::now()),
-
         updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(3)?)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
             .unwrap_or_else(|_| chrono::Utc::now()),
 
         status: string_to_status(&status_str),
