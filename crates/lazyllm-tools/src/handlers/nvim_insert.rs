@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 use lazyllm_core::editor::AgentCommand;
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use crate::field_aliases::normalize_field_aliases;
 use lazyllm_core::ipc::SharedCommandTx;
 use lazyllm_core::editor::EditorClient;
 
@@ -49,13 +50,7 @@ impl Tool for NvimInsertTool {
     }
 
     fn normalize_input(&self, mut input: Value) -> Value {
-        // Alias normalization
-        if let Some(map) = input.as_object_mut() {
-            if let Some(v) = map.remove("lineNumber") { map.insert("line".to_string(), v); }
-            if let Some(v) = map.remove("col") { map.insert("column".to_string(), v); }
-            if let Some(v) = map.remove("content") { map.insert("text".to_string(), v); }
-            if let Some(v) = map.remove("new_text") { map.insert("text".to_string(), v); }
-        }
+        normalize_field_aliases(&mut input, &[("lineNumber", "line"), ("col", "column"), ("content", "text"), ("new_text", "text")]);
         input
     }
 

@@ -11,6 +11,26 @@ use crate::model_info_cache::{ModelInfoCache, CachedModelInfo, ContextSource};
 use tracing::{info, warn, error};
 use lazyllm_core::llm::{LlmError, LlmRequest, NativeToolCall, StreamChunk};
 
+pub fn resolve_context_limit_by_family(model_name: &str) -> usize {
+        let base = model_name.split(':').next().unwrap_or(model_name);
+        if base.contains("gemma4") || base.contains("gemma-4") { 131072 }
+        else if base.contains("gemma3") || base.contains("gemma-3") { 131072 }
+        else if base.contains("phi3") || base.contains("phi4") { 131072 }
+        else if base.contains("llama3") || base.contains("llama-3") { 131072 }
+        else if base.contains("mistral") || base.contains(" Mixtral") { 131072 }
+        else if base.contains("qwen") { 131072 }
+        else if base.contains("deepseek") { 131072 }
+        else if base.contains("kimi") || base.contains("moonshot") { 262144 }
+        else if base.contains("glm") { 131072 }
+        else if base.contains("enterprise") || base.contains("entreprise") { 262144 }
+        else if base.contains("gemini") || base.contains("gpt") || base.contains("claude") { 128000 }
+        else if base.contains("command") || base.contains("anthropic") { 200000 }
+        else {
+            tracing::warn!("Unknown model '{}' in context limit resolution, using 32768", model_name);
+            32768
+        }
+    }
+
 pub struct OllamaProvider {
     base_url: String,
     model: String,
@@ -235,39 +255,8 @@ impl OllamaProvider {
             }
         }
 
-        let base_name = model_name.split(':').next().unwrap_or(model_name);
-        let fallback = if base_name.contains("gemma4") || base_name.contains("gemma-4") {
-            131072
-        } else if base_name.contains("gemma3") || base_name.contains("gemma-3") {
-            131072
-        } else if base_name.contains("phi3") || base_name.contains("phi4") {
-            131072
-        } else if base_name.contains("llama3") || base_name.contains("llama-3") {
-            131072
-        } else if base_name.contains("mistral") || base_name.contains(" Mixtral") {
-            131072
-        } else if base_name.contains("qwen") {
-            131072
-        } else if base_name.contains("deepseek") {
-            131072
-        } else if base_name.contains("kimi") || base_name.contains("moonshot") {
-            262144
-        } else if base_name.contains("glm") {
-            131072
-        } else if base_name.contains("enterprise") || base_name.contains("entreprise") {
-            262144
-        } else if base_name.contains("gemini") || base_name.contains("gpt") || base_name.contains("claude") {
-            128000
-        } else if base_name.contains("command") || base_name.contains("anthropic") {
-            200000
-        } else {
-            tracing::warn!("Unknown model family for '{}', defaulting to 32768 context", model_name);
-            32768
-        };
-        tracing::warn!(
-            "Ollama fallback context limit {} for model '{}'",
-            fallback, model_name
-        );
+        let fallback = resolve_context_limit_by_family(model_name);
+        tracing::warn!("Ollama fallback context limit {} for model '{}'", fallback, model_name);
         fallback
     }
 }
@@ -522,23 +511,7 @@ impl LlmProvider for OllamaProvider {
                 return limit as usize;
             }
         }
-        let base = self.model.split(':').next().unwrap_or(&self.model);
-        let fallback = if base.contains("gemma4") || base.contains("gemma-4") { 131072 }
-            else if base.contains("gemma3") || base.contains("gemma-3") { 131072 }
-            else if base.contains("phi3") || base.contains("phi4") { 131072 }
-            else if base.contains("llama3") || base.contains("llama-3") { 131072 }
-            else if base.contains("mistral") || base.contains(" Mixtral") { 131072 }
-            else if base.contains("qwen") { 131072 }
-            else if base.contains("deepseek") { 131072 }
-            else if base.contains("kimi") || base.contains("moonshot") { 262144 }
-            else if base.contains("glm") { 131072 }
-            else if base.contains("enterprise") || base.contains("entreprise") { 262144 }
-            else if base.contains("gemini") || base.contains("gpt") || base.contains("claude") { 128000 }
-            else if base.contains("command") || base.contains("anthropic") { 200000 }
-            else {
-                tracing::warn!("Unknown model '{}' in get_context_limit, defaulting to 32768", self.model);
-                32768
-            };
+        let fallback = resolve_context_limit_by_family(&self.model);
         tracing::info!("Ollama context limit {} for '{}' from heuristic fallback", fallback, self.model);
         fallback
     }

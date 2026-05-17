@@ -5,6 +5,7 @@ use std::path::Path;
 use lazyllm_core::editor::AgentCommand;
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use crate::field_aliases::normalize_field_aliases;
 use lazyllm_core::ipc::SharedCommandTx;
 use lazyllm_core::editor::EditorClient;
 
@@ -44,9 +45,7 @@ impl Tool for NvimGetDiagnosticsTool {
     }
 
     fn normalize_input(&self, mut input: Value) -> Value {
-        if let Some(map) = input.as_object_mut() {
-            if let Some(v) = map.remove("path") { map.insert("file".to_string(), v); }
-        }
+        normalize_field_aliases(&mut input, &[("path", "file")]);
         input
     }
 

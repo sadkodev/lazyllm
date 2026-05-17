@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 use lazyllm_core::editor::AgentCommand;
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use crate::field_aliases::normalize_field_aliases;
 use lazyllm_core::ipc::SharedCommandTx;
 use lazyllm_core::editor::EditorClient;
 
@@ -54,12 +55,8 @@ impl Tool for NvimReplaceLinesTool {
     }
 
     fn normalize_input(&self, mut input: Value) -> Value {
-        // Alias normalization
+        normalize_field_aliases(&mut input, &[("startLine", "start_line"), ("endLine", "end_line"), ("lines", "new_lines")]);
         if let Some(map) = input.as_object_mut() {
-            if let Some(v) = map.remove("startLine") { map.insert("start_line".to_string(), v); }
-            if let Some(v) = map.remove("endLine") { map.insert("end_line".to_string(), v); }
-            if let Some(v) = map.remove("lines") { map.insert("new_lines".to_string(), v); }
-            // Convert scalar text/new_text to array new_lines if new_lines missing
             if !map.contains_key("new_lines") {
                 let text_value = map.remove("new_text").or_else(|| map.remove("text"));
                 if let Some(text) = text_value {
