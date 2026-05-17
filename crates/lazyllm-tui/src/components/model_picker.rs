@@ -2,7 +2,7 @@ use lazyllm_app::ports::llm_provider::ModelInfo;
 use lazyllm_core::config::IconConfig;
 use lazyllm_core::model::ModelProvider;
 
-use super::centered_rect;
+use crate::components::centered_rect;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},

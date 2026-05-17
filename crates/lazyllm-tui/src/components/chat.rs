@@ -1,4 +1,4 @@
-use super::MarkdownRenderer;
+use crate::components::markdown::MarkdownRenderer;
 use super::{centered_rect, BG_EMULATOR, BG_SELECTION, BG_CURSOR, BG_HIGHLIGHT, FG_DIM, FG_LINE_NUM, FG_LINE_NUM_ACTIVE, FG_DIVIDER, FG_USER, FG_AI, FG_SYSTEM, FG_SEARCH_HIT};
 use lazyllm_core::theme::Theme;
 use crate::icons::SPINNER_FRAMES;

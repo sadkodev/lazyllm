@@ -1,4 +1,4 @@
-use crate::agent_role::AgentOutput;
+use crate::agents::agent_role::AgentOutput;
 use lazyllm_llm::provider::LlmProvider;
 use lazyllm_core::llm::{LlmMessage, LlmRequest};
 use lazyllm_core::message::MessageRole;

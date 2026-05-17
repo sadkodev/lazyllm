@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use lazyllm_core::config::IconConfig;
-use crate::components::AgentMode;
+use lazyllm_core::mode::AgentMode;
 use lazyllm_core::theme::Theme;
 use crate::icons::*;
 
@@ -41,7 +41,7 @@ pub struct HeaderData {
     pub spinner_frame: usize,
     pub nvim_connected: bool,
     pub active_agent: Option<String>,
-    pub agent_mode: crate::components::AgentMode,
+    pub agent_mode: lazyllm_core::mode::AgentMode,
 }
 
 #[derive(Clone, PartialEq)]

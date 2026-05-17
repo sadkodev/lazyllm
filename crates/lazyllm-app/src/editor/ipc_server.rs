@@ -11,7 +11,7 @@ use tokio_util::codec::FramedRead;
 use lazyllm_core::editor::{AgentCommand, EditorEvent, EditorPosition};
 use crate::editor::codec::MessagePackCodec;
 use crate::editor::state::AgentContext;
-use lazyllm_tui::event::AppEvent;
+use lazyllm_core::events::AppEvent;
 
 pub type SharedCommandTx = Arc<tokio::sync::RwLock<Option<mpsc::Sender<AgentCommand>>>>;
 

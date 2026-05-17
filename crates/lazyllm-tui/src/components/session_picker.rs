@@ -1,6 +1,6 @@
 use lazyllm_core::session::Session;
 use lazyllm_core::theme::Theme;
-use super::centered_rect;
+use crate::components::centered_rect;
 
 use ratatui::{
     Frame,

@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use lazyllm_core::theme::Theme;
-use crate::components::AgentMode;
+use lazyllm_core::mode::AgentMode;
 
 /// Visual indicator for active multi-agent pipeline
 pub struct AgentStatus {

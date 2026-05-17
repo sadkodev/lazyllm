@@ -26,7 +26,7 @@ use lazyllm_app::state::AgentContext;
 use lazyllm_storage::SqliteSessionStorage;
 use crate::event::{AppEvent, PermissionResponse};
 use lazyllm_core::security::RiskLevel;
-use crate::clipboard_copy;
+use crate::clipboard::clipboard_copy;
 use lazyllm_core::message::PrefixedMessage;
 use crate::icons::{ICON_PLAN, ICON_SUCCESS, ICON_WARNING, ICON_INFO, ICON_APPROVED, TOOL_PREVIEW_MAX_LINES, TOOL_PREVIEW_TOP_LINES, TOOL_PREVIEW_BOTTOM_LINES};
 use crate::{
@@ -34,8 +34,8 @@ use crate::{
     ui::components::header::{CallStatus, HeaderData},
 };
 
-use super::components::chat::{ChatMessageType, ContentFormat};
-use super::components::thinking_bar::ModelState;
+use crate::components::chat::{ChatMessageType, ContentFormat};
+use crate::components::thinking_bar::ModelState;
 use super::{
     components::{
         ActionItem, ActionMenu, AgentStatus, ChatArea, Header, InputArea, LayoutManager, ModelPicker,

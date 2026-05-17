@@ -3,7 +3,7 @@
 //! This module provides file-based access to model-specific configuration,
 //! implementing the `ModelConfigRepository` trait defined in the application layer.
 
-use lazyllm_core::config::ModelConfigRepository;
+use crate::ports::model_repository::ModelConfigRepository;
 use lazyllm_core::config::{ConfigError, ModelConfig};
 use std::fs;
 use std::io::Write;

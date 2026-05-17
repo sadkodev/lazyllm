@@ -52,7 +52,7 @@ pub enum AppEvent {
         is_error: bool,
     },
     AgentChanged(Option<String>),
-    AgentModeChanged(crate::components::AgentMode),
+    AgentModeChanged(lazyllm_core::mode::AgentMode),
     AgentPipelineStarted { name: String, steps: Vec<String> },
     AgentPipelineStep { step: usize, total: usize, name: String },
     AgentPipelineEnded,

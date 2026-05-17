@@ -33,3 +33,4 @@ pub use tool::{Tool, ToolResult};
 pub mod guardian;
 pub mod sandbox;
 pub mod ipc;
+pub mod text_utils;

@@ -25,3 +25,6 @@ fuzzy-matcher.workspace = true
 uuid.workspace = true
 lazyllm-llm.workspace = true
 lazyllm-storage.workspace = true
+atty.workspace = true
+regex.workspace = true
+tokio-util.workspace = true

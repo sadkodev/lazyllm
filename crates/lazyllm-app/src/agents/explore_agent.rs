@@ -1,4 +1,4 @@
-use crate::agents::{AgentOutput, AgentRole};
+use crate::agents::agent_role::{AgentOutput, AgentRole};
 use crate::tool_executor::ToolExecutor;
 use std::collections::HashMap;
 

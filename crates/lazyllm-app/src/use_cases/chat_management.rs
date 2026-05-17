@@ -7,21 +7,25 @@ use std::sync::Arc;
 use thiserror::Error;
 use tokio::fs;
 
-use crate::{
-    application::ports::llm_provider::LlmProvider,
-    application::tool_executor::ToolExecutor,
-    application::background::{BgTask, OllamaEmbedder, RagRetriever},
-    application::agent_router::{AgentRouter, PipelineType},
-    application::pipeline_executor::PipelineExecutor,
-    application::agent_loop::AgentLoop,
-    domain::{agent::{Agent, AgentRegistry}, chat::Chat, message::MessageRole, model::Model, plan::Plan},
-    domain::llm::ToolDefinition,
-    infrastructure::security::Sandbox,
-    ui::event::AppEvent,
-    ui::tool_permissions::ToolPermissions,
-};
+use lazyllm_llm::provider::LlmProvider;
+use crate::tool_executor::ToolExecutor;
+use crate::background::task::BgTask;
+use crate::background::embedder::OllamaEmbedder;
+use crate::background::retriever::RagRetriever;
+use crate::agent_router::{AgentRouter, PipelineType};
+use crate::pipeline_executor::PipelineExecutor;
+use crate::agent_loop::AgentLoop;
+use lazyllm_core::agent::{Agent, AgentRegistry};
+use lazyllm_core::chat::Chat;
+use lazyllm_core::message::MessageRole;
+use lazyllm_core::model::Model;
+use lazyllm_core::plan::Plan;
+use lazyllm_core::llm::ToolDefinition;
+use lazyllm_core::sandbox::Sandbox;
+use lazyllm_core::events::AppEvent;
+use lazyllm_core::permissions::ToolPermissions;
 use lazyllm_tools::tool_trait::Tool;
-use lazyllm_tui::components::AgentMode;
+use lazyllm_core::mode::AgentMode;
 
 #[derive(Debug, Error)]
 pub enum ChatServiceError {
@@ -120,7 +124,7 @@ impl ChatService {
         self.vector_store = Some(store);
     }
 
-    pub fn set_tool_permissions(&mut self, perms: std::sync::Arc<tokio::sync::Mutex<lazyllm_tui::tool_permissions::ToolPermissions>>) {
+    pub fn set_tool_permissions(&mut self, perms: std::sync::Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>) {
         self.tool_permissions = perms;
     }
 
@@ -453,7 +457,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
                 MessageRole::Assistant => {
                     let raw = msg.content();
                     if !is_recent && raw.contains("<thinking>") {
-                        lazyllm_tui::strip_thinking_blocks(raw).0
+                        lazyllm_core::text_utils::strip_thinking_blocks(raw).0
                     } else {
                         raw.to_string()
                     }
@@ -789,7 +793,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             .await
             .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
 
-        let (cleaned, stripped_chars) = lazyllm_tui::strip_thinking_blocks(&result.content);
+        let (cleaned, stripped_chars) = lazyllm_core::text_utils::strip_thinking_blocks(&result.content);
         let final_content = if cleaned.is_empty() && stripped_chars > 0 {
             info!("AGENT_LOOP_FINALIZE | EMPTY after stripping — using raw response");
             result.content.clone()
@@ -912,7 +916,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             }
         }
 
-        let (cleaned, stripped_chars) = lazyllm_tui::strip_thinking_blocks(&final_content);
+        let (cleaned, stripped_chars) = lazyllm_core::text_utils::strip_thinking_blocks(&final_content);
         let final_response = if cleaned.is_empty() && stripped_chars > 0 {
             info!("CHAT_STREAM | EMPTY after stripping — using raw response");
             final_content.clone()
@@ -975,7 +979,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             .cloned()
             .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
 
-        let (cleaned, stripped_chars) = lazyllm_tui::strip_thinking_blocks(&full_response);
+        let (cleaned, stripped_chars) = lazyllm_core::text_utils::strip_thinking_blocks(&full_response);
         let clean_len = cleaned.len();
         info!(
             "LLM_FINALIZE | raw={}chars | clean={}chars | thinking_stripped={}chars",

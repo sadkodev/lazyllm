@@ -7,8 +7,8 @@ use crate::tool_executor::ToolExecutor;
 use lazyllm_core::llm::{LlmError, LlmMessage, LlmRequest, NativeToolCall, ToolDefinition};
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::security::RiskLevel;
-use lazyllm_tui::event::{AppEvent, PermissionResponse};
-use lazyllm_tui::tool_permissions::ToolPermissions;
+use lazyllm_core::events::{AppEvent, PermissionResponse};
+use lazyllm_core::permissions::ToolPermissions;
 
 const MAX_TOOL_ITERATIONS: usize = 10;
 const TOOL_RESULT_MAX_CHARS: usize = 2000;
@@ -190,15 +190,15 @@ impl AgentLoop {
                     if let Some(ref perms) = tool_permissions {
                         let guard = perms.lock().await;
                         match guard.check(&call.name, &tool_risk) {
-                            lazyllm_tui::tool_permissions::PermissionVerdict::Allow => {
+                            lazyllm_core::permissions::PermissionVerdict::Allow => {
                                 skip_permission = true;
                                 permission_allowed = true;
                             }
-                            lazyllm_tui::tool_permissions::PermissionVerdict::Deny => {
+                            lazyllm_core::permissions::PermissionVerdict::Deny => {
                                 skip_permission = true;
                                 permission_allowed = false;
                             }
-                            lazyllm_tui::tool_permissions::PermissionVerdict::Ask => {
+                            lazyllm_core::permissions::PermissionVerdict::Ask => {
                                 skip_permission = false;
                             }
                         }

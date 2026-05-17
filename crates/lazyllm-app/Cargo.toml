@@ -33,4 +33,3 @@ tokio-util.workspace = true
 once_cell.workspace = true
 rmp-serde.workspace = true
 toml.workspace = true
-lazyllm-tui.workspace = true

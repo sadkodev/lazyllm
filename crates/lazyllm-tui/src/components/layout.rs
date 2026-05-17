@@ -6,7 +6,7 @@ use ratatui::{
 };
 
 use super::{ChatArea, Header, InputArea, StatusBar, ThinkingBar};
-use super::centered_rect;
+use crate::components::centered_rect;
 
 pub struct LayoutManager;
 
@@ -40,7 +40,7 @@ impl LayoutManager {
 
     pub fn render_help_screen(f: &mut Frame, help_text: &str) {
         use ratatui::widgets::Wrap;
-use super::centered_rect;
+use crate::components::centered_rect;
 
         let help = Paragraph::new(help_text)
             .block(Block::default().title("Help").borders(Borders::ALL))

@@ -1,4 +1,4 @@
-use crate::agents::{AgentPipeline, AgentRole};
+use crate::agents::agent_role::{AgentPipeline, AgentRole};
 use lazyllm_core::pipeline::Pipeline;
 
 /// Routes user messages to appropriate agent pipelines

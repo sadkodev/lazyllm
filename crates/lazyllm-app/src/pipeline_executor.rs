@@ -1,4 +1,4 @@
-use crate::agents::{AgentOutput, AgentRole};
+use crate::agents::agent_role::{AgentOutput, AgentRole};
 use crate::loop_guard::{LoopGuard, LoopCheck};
 use crate::tool_executor::{ToolExecutor, ToolRequest};
 use lazyllm_core::pipeline::{Pipeline, PipelineStep, StepStatus};

@@ -1,4 +1,4 @@
-use lazyllm_storage::{SearchResult, VectorStore};
+use lazyllm_storage::types::{SearchResult, VectorStore};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
