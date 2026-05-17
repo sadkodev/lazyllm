@@ -28,3 +28,4 @@ lazyllm-storage.workspace = true
 atty.workspace = true
 regex.workspace = true
 tokio-util.workspace = true
+lazyllm-app.workspace = true

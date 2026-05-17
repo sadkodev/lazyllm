@@ -1,6 +1,6 @@
 use ratatui::style::Color;
 
-use super::BarModule;
+use crate::components::bar::BarModule;
 use lazyllm_core::config::IconConfig;
 use lazyllm_core::theme::Theme;
 

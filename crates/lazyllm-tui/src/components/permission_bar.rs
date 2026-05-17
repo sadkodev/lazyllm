@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use lazyllm_core::security::RiskLevel;
-use super::theme_tokens;
+use crate::components::theme_tokens;
 
 pub struct PermissionBar {
     pub tool_name: String,

@@ -9,7 +9,7 @@ use ratatui::{
 };
 use std::time::Instant;
 
-use super::theme_tokens::{FG_DIM, FG_SYSTEM};
+use crate::components::theme_tokens::{FG_DIM, FG_SYSTEM};
 
 const THINKING_TEXT: &str = "THINKING...";
 const TOOL_TEXT: &str = "EXECUTING TOOL...";

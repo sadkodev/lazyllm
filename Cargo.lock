@@ -1363,6 +1363,7 @@ dependencies = [
  "dirs",
  "futures",
  "fuzzy-matcher",
+ "lazyllm-app",
  "lazyllm-core",
  "lazyllm-llm",
  "lazyllm-storage",

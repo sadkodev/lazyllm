@@ -17,13 +17,13 @@ use lazyllm_core::config::{GlobalConfig};
 use lazyllm_core::model::{Model, ModelProvider};
 use lazyllm_core::config::ShortcutMode;
 use lazyllm_core::workspace::{WorkspaceState, dir_to_name};
-use lazyllm_app::global_config::FileConfigRepository;
-use lazyllm_app::theme_config::ThemeRepository;
+use lazyllm_app::config::global_config::FileConfigRepository;
+use lazyllm_app::config::theme_config::ThemeRepository;
 use lazyllm_llm::provider_factory::{DefaultLlmProviderFactory, LlmProviderFactory};
-use lazyllm_app::SystemInfo;
-use lazyllm_app::ipc_server::{IpcServer, SharedCommandTx};
-use lazyllm_app::state::AgentContext;
-use lazyllm_storage::SqliteSessionStorage;
+use lazyllm_app::security::system_info::SystemInfo;
+use lazyllm_app::editor::ipc_server::{IpcServer, SharedCommandTx};
+use lazyllm_app::editor::state::AgentContext;
+use lazyllm_storage::sqlite_storage::SqliteSessionStorage;
 use crate::event::{AppEvent, PermissionResponse};
 use lazyllm_core::security::RiskLevel;
 use crate::clipboard::clipboard_copy;
@@ -1574,9 +1574,9 @@ Use /agent list to see available agents", e));
                 AppEvent::LlmResponseChunk(chunk) => {
                     if chunk.starts_with("LOADED_MODELS:") {
                         let models_str = chunk.replace("LOADED_MODELS:", "");
-                        let models: Vec<lazyllm_app::ports::llm_provider::ModelInfo> =
+                        let models: Vec<lazyllm_core::events::ModelInfo> =
                             models_str.split(',')
-                                .map(|s| lazyllm_app::ports::llm_provider::ModelInfo {
+                                .map(|s| lazyllm_core::events::ModelInfo {
                                     name: s.to_string(),
                                     context_length: Some(8192),
                                 })
@@ -1586,11 +1586,11 @@ Use /agent list to see available agents", e));
                         self.model_picker.set_models(
                             ModelProvider::Gemini,
                             vec![
-                                lazyllm_app::ports::llm_provider::ModelInfo {
+                                lazyllm_core::events::ModelInfo {
                                     name: "gemini-1.5-flash".to_string(),
                                     context_length: Some(1048576),
                                 },
-                                lazyllm_app::ports::llm_provider::ModelInfo {
+                                lazyllm_core::events::ModelInfo {
                                     name: "gemini-1.5-pro".to_string(),
                                     context_length: Some(1048576),
                                 },
@@ -1599,11 +1599,11 @@ Use /agent list to see available agents", e));
                         self.model_picker.set_models(
                             ModelProvider::OpenAI,
                             vec![
-                                lazyllm_app::ports::llm_provider::ModelInfo {
+                                lazyllm_core::events::ModelInfo {
                                     name: "gpt-4o".to_string(),
                                     context_length: Some(128000),
                                 },
-                                lazyllm_app::ports::llm_provider::ModelInfo {
+                                lazyllm_core::events::ModelInfo {
                                     name: "gpt-4-turbo".to_string(),
                                     context_length: Some(128000),
                                 },
@@ -1633,7 +1633,7 @@ Use /agent list to see available agents", e));
                     let ai_content = self.chat_area.ai_buffer_content();
 
                     let before_len = ai_content.len();
-                    let clean_content = crate::preprocess_llm_output(&ai_content);
+                    let clean_content = lazyllm_core::text_utils::preprocess_llm_output(&ai_content);
                     let after_len = clean_content.len();
                     debug!(
                         "THINK_STRIP | before={}chars | after={}chars",

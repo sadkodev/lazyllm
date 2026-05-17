@@ -1,6 +1,6 @@
 use ratatui::style::Color;
 
-use super::BarModule;
+use crate::components::bar::BarModule;
 
 pub struct RuntimeModule;
 
