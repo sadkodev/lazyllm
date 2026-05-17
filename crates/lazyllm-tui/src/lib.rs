@@ -1,3 +1,4 @@
+pub mod controllers;
 pub mod clipboard;
 pub mod components;
 pub mod event;

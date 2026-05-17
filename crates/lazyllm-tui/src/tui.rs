@@ -28,6 +28,7 @@ use crate::icons::{ICON_PLAN, ICON_SUCCESS, ICON_WARNING, ICON_INFO, ICON_APPROV
 use crate::components::header::{CallStatus, HeaderData};
 
 use crate::components::chat::{ChatMessageType, ContentFormat};
+use crate::controllers::{CommandsController, SessionController, ModelController, MessageProcessor};
 use crate::components::thinking_bar::ModelState;
 use crate::components::{
     ActionItem, ActionMenu, AgentStatus, ChatArea, Header, InputArea, LayoutManager, ModelPicker,
@@ -54,6 +55,9 @@ pub struct Tui {
     active_cancel_token: Option<CancellationToken>,
     session_picker: SessionPicker,
     session_port: Option<Arc<dyn SessionPort>>,
+    session_ctrl: SessionController,
+    commands_ctrl: CommandsController,
+    model_ctrl: ModelController,
     last_tool_output: String,
     last_tool_call_hash: String,
     repetition_count: usize,
@@ -135,6 +139,9 @@ impl Tui {
         }
 
         let agent_status = AgentStatus::new(theme.clone());
+        let session_ctrl = SessionController::new(session_port.clone());
+        let commands_ctrl = CommandsController::new(chat_port.clone());
+        let model_ctrl = ModelController::new(chat_port.clone());
 
         Ok(Self {
             terminal_manager: TerminalManager::new()?,
@@ -194,6 +201,9 @@ impl Tui {
             active_cancel_token: None,
             session_picker: SessionPicker::new(),
             session_port,
+            session_ctrl,
+            commands_ctrl,
+            model_ctrl,
             last_tool_output: String::new(),
             last_tool_call_hash: String::new(),
             repetition_count: 0,
@@ -224,44 +234,29 @@ impl Tui {
     }
 
     async fn initialize_session(&mut self) {
-        if let Some(ref port) = self.session_port {
-            match port.list_sessions().await {
-                Ok(sessions) if !sessions.is_empty() => {
-                    let mut sorted_sessions = sessions;
-                    sorted_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                    let latest = &sorted_sessions[0];
+        if let Some(result) = self.session_ctrl.initialize_session().await {
+            self.status_bar.session_id = result.session.id.clone();
+            let model_name = result.session.model_name.clone();
 
-                    let loaded_result = port.load_session(&latest.id).await;
-                    match loaded_result {
-                        Ok((loaded_session, ctx)) => {
-                            self.status_bar.session_id = loaded_session.id.clone();
-                            let model_name = loaded_session.model_name.clone();
+            let msgs: Vec<(lazyllm_core::message::MessageRole, String)> = result.context.messages.iter()
+                .map(|m| (m.role().clone(), m.content().to_string()))
+                .collect();
+            let _ = self.chat_port.sync_session_context(msgs, result.session.id.clone()).await;
 
-                            let msgs: Vec<(lazyllm_core::message::MessageRole, String)> = ctx.messages.iter()
-                                .map(|m| (m.role().clone(), m.content().to_string()))
-                                .collect();
-                            let _ = self.chat_port.sync_session_context(msgs, loaded_session.id.clone()).await;
-
-                            for msg in &ctx.messages {
-                                let msg_type = match msg.role() {
-                                    lazyllm_core::message::MessageRole::User => ChatMessageType::User,
-                                    lazyllm_core::message::MessageRole::Assistant => ChatMessageType::AI,
-                                    lazyllm_core::message::MessageRole::System => ChatMessageType::System,
-                                    lazyllm_core::message::MessageRole::Tool => ChatMessageType::System,
-                                };
-                                self.chat_area.push_message(msg_type, msg.content().to_string());
-                            }
-                            self.status_bar.context_tokens = ctx.token_count as u32;
-
-                            let provider = loaded_session.model_provider.parse()
-                                .unwrap_or(lazyllm_core::model::ModelProvider::Ollama);
-                            self.apply_model_change(provider, model_name).await;
-                        }
-                        Err(_) => self.create_new_session().await,
-                    }
-                }
-                _ => self.create_new_session().await,
+            for msg in &result.context.messages {
+                let msg_type = match msg.role() {
+                    lazyllm_core::message::MessageRole::User => ChatMessageType::User,
+                    lazyllm_core::message::MessageRole::Assistant => ChatMessageType::AI,
+                    lazyllm_core::message::MessageRole::System => ChatMessageType::System,
+                    lazyllm_core::message::MessageRole::Tool => ChatMessageType::System,
+                };
+                self.chat_area.push_message(msg_type, msg.content().to_string());
             }
+            self.status_bar.context_tokens = result.token_count as u32;
+
+            let provider = result.session.model_provider.parse()
+                .unwrap_or(lazyllm_core::model::ModelProvider::Ollama);
+            self.apply_model_change(provider, model_name).await;
         } else {
             self.create_new_session().await;
         }
@@ -274,9 +269,8 @@ impl Tui {
         // Initialize first session
         self.initialize_session().await;
 
-        let master_prompt = Self::load_master_prompt();
-
-        self.chat_port.run_init(master_prompt, String::new()).await;
+        let master_prompt = ModelController::load_master_prompt().await;
+        self.model_ctrl.initialize(master_prompt).await;
         self.chat_port.fetch_models(self.event_sender.clone()).await;
         self.chat_port.fetch_available_models(self.event_sender.clone()).await;
 
@@ -1097,148 +1091,48 @@ Debug Args: {}", tool_output, arg_str),
                 AppEvent::SendMessage(text) => {
                     self.thinking_bar.tool_active = false;
                     
-                    // Direct Command Handling from messages
-                    if text == "/clear" || text == "/c" {
-                        self.chat_area.clear();
-                        self.clear_active_session().await;
-                        return Ok(false);
+                    // Delegate slash commands to CommandsController
+                    let result = self.commands_ctrl.handle_slash_command(
+                        &text,
+                        self.event_sender.clone(),
+                        &mut Vec::new(),
+                    ).await;
+                    match result {
+                        Some(AppEvent::ClearChat) => {
+                            self.chat_area.clear();
+                            self.clear_active_session().await;
+                            return Ok(false);
+                        }
+                        Some(AppEvent::SendMessage(_t)) => {}
+                        None => return Ok(false),
+                        _ => {}
                     }
 
-                    // /plan command: structured planning + execution
-                    if let Some(goal) = text.strip_prefix("/plan ") {
-                        let goal = goal.to_string();
-                        if goal.trim().is_empty() {
-                            self.chat_area.push_message(ChatMessageType::System, "Usage: /plan <goal> — Generate a structured execution plan.".to_string());
-                            return Ok(false);
-                        }
-                        let goal_msg = format!(
-                            "Generate a structured execution plan for the following goal:
-
-{}",
-                            goal
-                        );
-                        let chat_port_clone = Arc::clone(&self.chat_port);
-                        let event_sender_clone = self.event_sender.clone();
-                        tokio::spawn(async move {
-                            let _ = chat_port_clone.run_chat_request(&goal_msg, event_sender_clone.clone()).await;
-                        });
-                        return Ok(false);
-                    }
-                    
-                    // /agent commands
-                    if text == "/agent list" {
-                        let chat_port_clone = Arc::clone(&self.chat_port);
-                        let event_sender_clone = self.event_sender.clone();
-                        tokio::spawn(async move {
-                            // fetch_agents sends the agent list as events
-                            chat_port_clone.fetch_agents(event_sender_clone).await;
-                        });
-                        return Ok(false);
-                    }
-                    if let Some(agent_name) = text.strip_prefix("/agent ") {
-                        let agent_name = agent_name.trim().to_string();
-                        if agent_name == "reset" || agent_name == "default" {
-                            self.chat_port.deactivate_agent().await;
-                            let _ = self.event_sender.send(AppEvent::AgentChanged(None)).await;
-                            self.chat_area.push_message(ChatMessageType::System, "[AGENT] Reset to default orchestrator".to_string());
-                            return Ok(false);
-                        }
-                        if agent_name == "info" {
-                            let msg = if let Some(agent) = self.chat_port.get_active_agent().await {
-                                let tools_str = agent.tools.join(", ");
-                                format!("[AGENT_INFO] Active: **{}** ({})
-Tools: [{}]
-Timeout multiplier: {}x
-Auto-approve: {}",
-                                    agent.name, agent.description, tools_str,
-                                    agent.timeout_multiplier, agent.auto_approve)
-                            } else {
-                                "[AGENT_INFO] No active agent (default orchestrator)".to_string()
-                            };
-                            let _ = self.event_sender.send(AppEvent::SendMessage(msg)).await;
-                            return Ok(false);
-                        }
-                        // /agent <name> — activate an agent
-                        match self.chat_port.activate_agent(&agent_name).await {
-                            Ok(agent) => {
-                                    let tools_str = agent.tools.join(", ");
-                                    self.chat_area.push_message(ChatMessageType::System,
-                                        format!("[AGENT] Activated: **{}** ({})
-Tools: [{}]
-Auto-approve: {}",
-                                            agent.name, agent.description, tools_str, agent.auto_approve));
-                                let _ = self.event_sender.send(AppEvent::AgentChanged(
-                                    Some(agent.name.clone())
-                                )).await;
-                            }
-                            Err(e) => {
-                                self.chat_area.push_message(ChatMessageType::System,
-                                    format!("[AGENT] Error: {}
-Use /agent list to see available agents", e));
-                            }
-                        }
-                        return Ok(false);
-                    }
-                    if text == "/profile" {
-                        // Show user profile for current workspace (learned from conversations)
-                        let profile_info = if let Some(ref port) = self.session_port {
-                            "[No profile data yet. Chat more to build it.]".to_string()
-                        } else {
-                            "[Session storage not available]".to_string()
-                        };
-                        self.chat_area.push_message(
-                            ChatMessageType::System,
-                            format!("## User Profile (this workspace)
-{}", profile_info),
-                        );
-                        return Ok(false);
-                    }
+                    // /model command — handled directly
                     if let Some(model_name) = text.strip_prefix("/model ") {
                         let provider = self.global_config.default_provider.parse::<ModelProvider>().unwrap_or(ModelProvider::Ollama);
                         self.apply_model_change(provider, model_name.trim().to_string()).await;
                         return Ok(false);
                     }
 
-                    if text.is_empty() {
-                        self.chat_area.push_message(ChatMessageType::System, format!("{} Empty message — nothing to send", ICON_INFO));
-                        return Ok(false);
+                    let parsed = MessageProcessor::parse(&text);
+                    self.last_tool_output = parsed.clean_text.clone();
+
+                    let repetition_msg = PrefixedMessage::parse(&text);
+                    if let PrefixedMessage::ToolOutput(stripped) = &repetition_msg {
+                        if *stripped == self.last_tool_call_hash {
+                            self.repetition_count += 1;
+                        } else {
+                            self.last_tool_call_hash = stripped.clone();
+                            self.repetition_count = 0;
+                        }
+                    }
+                    if matches!(&repetition_msg, PrefixedMessage::Normal(_)) {
+                        self.repetition_count = 0;
                     }
 
-                    let msg = PrefixedMessage::parse(&text);
-                    let (role, display_type, clean_text, should_trigger_llm, visual_indicator) = match &msg {
-                        PrefixedMessage::Plan(stripped) => {
-                            self.last_tool_output = stripped.clone();
-                            (lazyllm_core::message::MessageRole::System, ChatMessageType::System, stripped.clone(), false, Some(format!("{} Plan", ICON_PLAN)))
-                        }
-                        PrefixedMessage::ToolOutput(stripped) => {
-                            self.last_tool_output = stripped.clone();
-                            if stripped == &self.last_tool_call_hash {
-                                self.repetition_count += 1;
-                            } else {
-                                self.last_tool_call_hash = stripped.clone();
-                                self.repetition_count = 0;
-                            }
-                            let tool_name = stripped.split(':').next().unwrap_or("tool");
-                            if self.repetition_count >= 2 {
-                                (lazyllm_core::message::MessageRole::System, ChatMessageType::System, "Loop detected — skipping repeated tool output.".to_string(), false, Some(format!("{} Loop Detected", ICON_WARNING)))
-                            } else {
-                                (lazyllm_core::message::MessageRole::Tool, ChatMessageType::System, stripped.clone(), true, Some(format!("{} {}", ICON_SUCCESS, tool_name)))
-                            }
-                        }
-                        PrefixedMessage::ToolError(stripped) => {
-                            self.last_tool_output = stripped.clone();
-                            let error_summary = stripped.lines().next().unwrap_or("Tool Error");
-                            (lazyllm_core::message::MessageRole::Tool, ChatMessageType::System, stripped.clone(), false, Some(format!("{} {}", ICON_WARNING, error_summary)))
-                        }
-                        PrefixedMessage::UserApprovedStdout(stripped) => {
-                            self.last_tool_output = stripped.clone();
-                            (lazyllm_core::message::MessageRole::Tool, ChatMessageType::System, stripped.clone(), true, Some(format!("{} Approved output", ICON_APPROVED)))
-                        }
-                        PrefixedMessage::Normal(_) => {
-                            self.repetition_count = 0;
-                            (lazyllm_core::message::MessageRole::User, ChatMessageType::User, text.clone(), true, None)
-                        }
-                    };
+                    let (role, display_type, clean_text, should_trigger_llm, visual_indicator) =
+                        (parsed.role, parsed.display_type, parsed.clean_text, parsed.should_trigger_llm, parsed.visual_indicator);
 
                     let role_label = match role {
                         lazyllm_core::message::MessageRole::User => "User",
@@ -1270,44 +1164,31 @@ Use /agent list to see available agents", e));
                         return Ok(false);
                     }
 
-                    if let Some(ref port) = self.session_port {
-                        // CRITICAL: Send ONLY the raw content to the AI.
-                        // Headers like "Tool Result:" are for humans and confuse the model's logic.
+                    if self.session_ctrl.has_port().await {
                         let raw_content = if let Some(stripped) = clean_text.strip_prefix("Tool Result") {
                             stripped.splitn(2, ':').nth(1).unwrap_or(stripped).trim().to_string()
                         } else {
                             clean_text.clone()
                         };
-                        let before_ctx = port.active_token_count().await;
-                        let _ = port.add_message(role.clone(), raw_content.clone()).await;
-                        self.status_bar.context_tokens = port.active_token_count().await as u32;
-                        self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
-                        debug!("LINEAR_DEBUG_SEND | add_message | before_ctx={} after_ctx={} max={}", before_ctx, self.status_bar.context_tokens, self.status_bar.max_context_tokens);
-                        let _ = port.flush().await;
+                        let (tokens, max) = self.session_ctrl.add_message(role.clone(), raw_content.clone()).await.unwrap_or((0, 0));
+                        self.status_bar.context_tokens = tokens;
+                        self.status_bar.max_context_tokens = max;
+                        debug!("LINEAR_DEBUG_SEND | add_message | ctx={} max={}", tokens, max);
                         tracing::debug!("CHECKPOINT | user message persisted | chars={}", raw_content.len());
 
-                        // Auto-compact: if context exceeds 80% threshold, trigger compaction
-                        if port.needs_compaction().await {
-                            let before = port.active_token_count().await;
-                            match port.compact().await {
+                        // Auto-compact
+                        if self.session_ctrl.needs_compaction().await {
+                            match self.session_ctrl.compact().await {
                                 Ok(result) => {
-                                    tracing::info!(
-                                        "AUTO_COMPACT | strategy={} | before={} | after={} | removed={}",
-                                        result.strategy_name, result.original_tokens,
-                                        result.compacted_tokens, result.messages_removed
-                                    );
-                                    self.status_bar.context_tokens = port.active_token_count().await as u32;
+                                    tracing::info!("AUTO_COMPACT | strategy={} | before={} | after={}", result.strategy_name, result.original_tokens, result.compacted_tokens);
+                                    self.status_bar.context_tokens = self.session_ctrl.get_context_state().await.0;
 
-                                    // Sync compacted messages back to ChatService's Chat
-                                    // so build_conversation_messages() uses the compacted history
-                                    if let Some(ctx) = port.get_active_context().await {
+                                    if let Some(ctx) = self.session_ctrl.get_active_context().await {
                                         let msgs: Vec<(lazyllm_core::message::MessageRole, String)> = ctx.messages.iter()
                                             .map(|m| (m.role().clone(), m.content().to_string()))
                                             .collect();
-                                        let session_id = String::new();
-                                        let _ = self.chat_port.sync_session_context(msgs, session_id).await;
+                                        let _ = self.chat_port.sync_session_context(msgs, String::new()).await;
                                     }
-
                                     self.chat_area.push_message(
                                         ChatMessageType::System,
                                         format!("{} Context compacted ({}→{} tokens, {} messages trimmed)",
@@ -1315,9 +1196,7 @@ Use /agent list to see available agents", e));
                                             result.compacted_tokens, result.messages_removed),
                                     );
                                 }
-                                Err(e) => {
-                                    tracing::warn!("AUTO_COMPACT_FAILED | error={}", e);
-                                }
+                                Err(e) => { tracing::warn!("AUTO_COMPACT_FAILED | error={}", e); }
                             }
                         }
                     }
@@ -1467,16 +1346,15 @@ Use /agent list to see available agents", e));
                     );
 
                     // Add AI message to session manager for persistence
-                    if let Some(ref port) = self.session_port {
-                        let _ = port.add_message(lazyllm_core::message::MessageRole::Assistant, clean_content.clone()).await;
-                        self.status_bar.context_tokens = port.active_token_count().await as u32;
-                        self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
-                        let _ = port.flush().await;
-                        // Trigger smart checkpoint if enough messages accumulated
-                        match port.maybe_checkpoint().await {
-                            Ok(true) => tracing::info!("Checkpoint generated for workspace"),
-                            _ => {},
-                        }
+                    {
+                        let (tokens, max) = self.session_ctrl.add_message(
+                            lazyllm_core::message::MessageRole::Assistant,
+                            clean_content.clone()
+                        ).await.unwrap_or((0, 0));
+                        self.status_bar.context_tokens = tokens;
+                        self.status_bar.max_context_tokens = max;
+                        self.session_ctrl.flush().await.ok();
+                        self.session_ctrl.maybe_checkpoint().await;
                         tracing::debug!("CHECKPOINT | assistant response persisted | chars={}", clean_content.len());
                     }
 
@@ -1504,11 +1382,10 @@ Use /agent list to see available agents", e));
                     debug!("LINEAR_DEBUG_END_FINAL | effective_in={} effective_out={} total_in={} total_out={} context={} max={}", effective_input, effective_output, self.status_bar.input_tokens, self.status_bar.output_tokens, self.status_bar.context_tokens, self.status_bar.max_context_tokens);
                     
                     // Update cumulative context tokens
-                    if let Some(ref port) = self.session_port {
-                        if let Some(ctx) = port.get_active_context().await {
-                            self.status_bar.context_tokens = ctx.token_count as u32;
-                            self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
-                        }
+                    {
+                        let (tokens, max) = self.session_ctrl.get_context_state().await;
+                        self.status_bar.context_tokens = tokens;
+                        self.status_bar.max_context_tokens = max;
                     }
 
                     // Check if context is near exhaustion
@@ -1707,64 +1584,36 @@ Use /agent list to see available agents", e));
     }
 
     async fn open_sessions_popup(&mut self) {
-        if let Some(ref port) = self.session_port {
-            match port.list_sessions().await {
-                Ok(sessions) => {
-                    self.session_picker.set_sessions(sessions);
-                    self.current_view = View::WithPopup("sessions".to_string());
-                }
-                Err(e) => {
-                    self.chat_area.push_message(
-                        ChatMessageType::System,
-                        format!("Failed to load sessions: {}", e),
-                    );
-                    self.current_view = View::Normal;
-                }
+        match self.session_ctrl.open_sessions_popup().await {
+            Ok(sessions) => {
+                self.session_ctrl.picker.set_sessions(sessions);
+                self.current_view = View::WithPopup("sessions".to_string());
             }
-        } else {
-            self.chat_area.push_message(
-                ChatMessageType::System,
-                "Session storage not available".to_string(),
-            );
+            Err(e) => {
+                self.chat_area.push_message(ChatMessageType::System, format!("Failed to load sessions: {}", e));
+                self.current_view = View::Normal;
+            }
         }
     }
 
     async fn switch_to_selected_session(&mut self) {
         if let Some(session) = self.session_picker.get_selected() {
-            let mut model_change: Option<(ModelProvider, String)> = None;
-            let mut loaded_session_opt: Option<lazyllm_core::session::Session> = None;
-            if let Some(ref port) = self.session_port {
-                match port.load_session(&session.id).await {
-                    Ok(loaded_session) => {
-                        let model_name = loaded_session.0.model_name.clone();
-                        let provider = loaded_session.0.model_provider.parse::<lazyllm_core::model::ModelProvider>()
-                            .unwrap_or(ModelProvider::Ollama);
-                        model_change = Some((provider, model_name));
-                        loaded_session_opt = Some(loaded_session.0);
-                    }
-                    Err(e) => {
-                        self.chat_area.push_message(
-                            ChatMessageType::System,
-                            format!("Failed to load session: {}", e),
-                        );
-                        self.current_view = View::Normal;
-                        return;
-                    }
+            match self.session_ctrl.load_session(&session.id).await {
+                Ok(result) => {
+                    self.status_bar.session_id = result.session.id.clone();
+                    self.chat_area.clear();
+                    self.chat_area.push_message(
+                        ChatMessageType::System,
+                        format!("Switched to session: {}", result.session.title),
+                    );
+                    let provider = result.session.model_provider.parse::<lazyllm_core::model::ModelProvider>()
+                        .unwrap_or(ModelProvider::Ollama);
+                    self.apply_model_change(provider, result.session.model_name).await;
+                    self.status_bar.context_tokens = result.token_count as u32;
+                    self.status_bar.max_context_tokens = result.max_tokens as u32;
                 }
-            }
-            if let Some(loaded_session) = loaded_session_opt {
-                self.status_bar.session_id = loaded_session.id.clone();
-                self.chat_area.clear();
-                self.chat_area.push_message(
-                    ChatMessageType::System,
-                    format!("Switched to session: {}", loaded_session.title),
-                );
-                if let Some((provider, model_name)) = model_change {
-                    self.apply_model_change(provider, model_name).await;
-                }
-                if let Some(ref port) = self.session_port {
-                    self.status_bar.context_tokens = port.active_token_count().await as u32;
-                    self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
+                Err(e) => {
+                    self.chat_area.push_message(ChatMessageType::System, format!("Failed to load session: {}", e));
                 }
             }
         }
@@ -1772,167 +1621,115 @@ Use /agent list to see available agents", e));
     }
 
     async fn create_new_session(&mut self) {
-        if let Some(ref port) = self.session_port {
-            let session_id = uuid::Uuid::new_v4().to_string();
-            let mode = self.input_area.agent_mode();
-            let session_type = mode.session_type();
-            let prefix = if mode.is_chat() { "Chat" } else { "Session" };
-            let title = format!("{} {}", prefix, chrono::Local::now().format("%m-%d %H:%M"));
-            let model = self.header.data.model.clone();
-            let provider = self.chat_port.current_model().await.provider().to_string();
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let mode = self.input_area.agent_mode();
+        let session_type = mode.session_type();
+        let prefix = if mode.is_chat() { "Chat" } else { "Session" };
+        let title = format!("{} {}", prefix, chrono::Local::now().format("%m-%d %H:%M"));
+        let model = self.header.data.model.clone();
+        let provider = self.chat_port.current_model().await.provider().to_string();
 
-            match port.create_session_with_type(session_id.clone(), title.clone(), model, provider, session_type).await {
-                Ok(session) => {
-                    self.status_bar.session_id = session.id.clone();
-                    self.chat_area.clear();
-                    self.chat_area.push_message(
-                        ChatMessageType::System,
-                        format!("Created new session: {}", title),
-                    );
-
-                    let _ = self.chat_port.clear_history().await;
-                    // P3: Sync max_context_tokens to status bar for new sessions
-                    self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
-                }
-                Err(e) => {
-                    self.chat_area.push_message(
-                        ChatMessageType::System,
-                        format!("Failed to create session: {}", e),
-                    );
-                }
+        match self.session_ctrl.create_new_session(session_id.clone(), title.clone(), model, provider, session_type).await {
+            Ok(session) => {
+                self.status_bar.session_id = session.id.clone();
+                self.chat_area.clear();
+                self.chat_area.push_message(
+                    ChatMessageType::System,
+                    format!("Created new session: {}", title),
+                );
+                let _ = self.chat_port.clear_history().await;
+                let (_tokens, max) = self.session_ctrl.get_context_state().await;
+                self.status_bar.max_context_tokens = max;
             }
-        } else {
-            self.chat_area.push_message(
-                ChatMessageType::System,
-                "Session storage not available".to_string(),
-            );
+            Err(e) => {
+                self.chat_area.push_message(
+                    ChatMessageType::System,
+                    format!("Failed to create session: {}", e),
+                );
+            }
         }
     }
 
     async fn switch_session_for_mode(&mut self, mode: AgentMode) {
         let target_type = mode.session_type();
-        if let Some(ref port) = self.session_port {
-            // Save current session first
-            let _ = port.save_active_session().await;
-
-            // Find the most recent session of the target type
-            if let Ok(sessions) = port.list_sessions().await {
-                let matching: Vec<_> = sessions.iter()
-                    .filter(|s| s.session_type == target_type)
-                    .collect();
-
-                if let Some(target_session) = matching.first() {
-                    // Load existing session of the right type
-                    match port.load_session(&target_session.id).await {
-                        Ok(session) => {
-                            self.status_bar.session_id = session.0.id.clone();
-                            self.chat_area.clear();
-                            self.chat_area.push_message(
-                                ChatMessageType::System,
-                                format!("Switched to {} session: {}", target_type, session.0.title),
-                            );
-                            let _ = self.chat_port.clear_history().await;
-                            // Load session context messages into chat area
-                            if let Some(ctx) = port.get_active_context().await {
-                                for msg in &ctx.messages {
-                                    let msg_type = match msg.role() {
-                                        lazyllm_core::message::MessageRole::User => ChatMessageType::User,
-                                        lazyllm_core::message::MessageRole::Assistant => ChatMessageType::AI,
-                                        lazyllm_core::message::MessageRole::System => ChatMessageType::System,
-                                        lazyllm_core::message::MessageRole::Tool => ChatMessageType::System,
-                                    };
-                                    self.chat_area.push_message(msg_type, msg.content().to_string());
-                                }
-                            }
-                        }
-                        Err(_) => {
-                            // Failed to load, create new
-                            self.create_new_session().await;
-                        }
-                    }
-                } else {
-                    // No session of the right type exists, create one
-                    self.create_new_session().await;
-                }
+        if let Some(result) = self.session_ctrl.switch_session_for_mode(mode).await {
+            self.status_bar.session_id = result.session.id.clone();
+            self.chat_area.clear();
+            self.chat_area.push_message(
+                ChatMessageType::System,
+                format!("Switched to {} session: {}", target_type, result.session.title),
+            );
+            let _ = self.chat_port.clear_history().await;
+            for msg in &result.context.messages {
+                let msg_type = match msg.role() {
+                    lazyllm_core::message::MessageRole::User => ChatMessageType::User,
+                    lazyllm_core::message::MessageRole::Assistant => ChatMessageType::AI,
+                    lazyllm_core::message::MessageRole::System => ChatMessageType::System,
+                    lazyllm_core::message::MessageRole::Tool => ChatMessageType::System,
+                };
+                self.chat_area.push_message(msg_type, msg.content().to_string());
             }
+        } else {
+            self.create_new_session().await;
         }
     }
 
     async fn delete_selected_session(&mut self) {
         if let Some(session) = self.session_picker.get_selected() {
-            if let Some(ref port) = self.session_port {
-                match port.delete_session(&session.id).await {
-                    Ok(()) => {
-                        self.chat_area.push_message(
-                            ChatMessageType::System,
-                            format!("Deleted session: {}", session.title),
-                        );
-                        if let Ok(sessions) = port.list_sessions().await {
-                            self.session_picker.set_sessions(sessions);
-                        }
-                    }
-                    Err(e) => {
-                        self.chat_area.push_message(
-                            ChatMessageType::System,
-                            format!("Failed to delete session: {}", e),
-                        );
-                    }
+            match self.session_ctrl.delete_session(&session.id).await {
+                Ok(sessions) => {
+                    self.chat_area.push_message(
+                        ChatMessageType::System,
+                        format!("Deleted session: {}", session.title),
+                    );
+                    self.session_picker.set_sessions(sessions);
+                }
+                Err(e) => {
+                    self.chat_area.push_message(ChatMessageType::System, format!("Failed to delete session: {}", e));
                 }
             }
         }
     }
 
     async fn save_checkpoint(&self) {
-        if let Some(ref port) = self.session_port {
-            if let Err(e) = port.save_active_session().await {
-                tracing::error!("Failed to save session: {:?} | details: {}", e, e);
-            }
-        }
+        self.session_ctrl.save_checkpoint().await;
     }
 
     async fn clear_active_session(&mut self) {
-        if let Some(ref port) = self.session_port {
-            let _ = port.clear_active_session().await;
-            let _ = self.chat_port.clear_history().await;
+        let _ = self.session_ctrl.clear_active_session().await;
+        let _ = self.chat_port.clear_history().await;
 
-            self.status_bar.context_tokens = 0;
-            self.status_bar.input_tokens = 0;
-            self.status_bar.output_tokens = 0;
-            self.status_bar.streaming_chars = 0;
-            self.status_bar.is_streaming = false;
+        self.status_bar.context_tokens = 0;
+        self.status_bar.input_tokens = 0;
+        self.status_bar.output_tokens = 0;
+        self.status_bar.streaming_chars = 0;
+        self.status_bar.is_streaming = false;
 
-            self.chat_area.clear();
-            self.chat_area.push_message(
-                ChatMessageType::System,
-                "Session cleared and context reset".to_string()
-            );
-        }
+        self.chat_area.clear();
+        self.chat_area.push_message(
+            ChatMessageType::System,
+            "Session cleared and context reset".to_string()
+        );
     }
 
     async fn apply_model_change(&mut self, provider: lazyllm_core::model::ModelProvider, model_name: String) {
-        let provider_name = provider.to_string().to_lowercase();
-        match self.chat_port.update_model(&provider_name, &model_name).await {
-            Ok((prov, _name, ctx_limit)) => {
-                self.header.data.model = model_name.clone();
+        match self.model_ctrl.switch_model(provider, &model_name).await {
+            Ok(result) => {
+                self.header.data.model = result.model_name.clone();
                 self.chat_area.push_message(
                     ChatMessageType::System,
-                    format!("Engine Hot-Swapped to {} ({})", model_name, prov),
+                    format!("Engine Hot-Swapped to {} ({})", result.model_name, result.provider),
                 );
-                if let Some(ref port) = self.session_port {
-                    let _ = port.update_session_model(
-                        model_name.clone(),
-                        prov.to_string(),
-                        ctx_limit,
-                    ).await;
-                    port.set_token_counter_model(&model_name).await;
-                    self.status_bar.max_context_tokens = ctx_limit as u32;
-                }
+                let _ = self.session_ctrl.update_session_model(
+                    result.model_name.clone(),
+                    result.provider.to_string(),
+                    result.context_limit,
+                ).await;
+                self.session_ctrl.set_token_counter_model(&result.model_name).await;
+                self.status_bar.max_context_tokens = result.context_limit as u32;
             }
             Err(e) => {
-                self.chat_area.push_message(
-                    ChatMessageType::System,
-                    format!("Failed to switch model: {}", e),
-                );
+                self.chat_area.push_message(ChatMessageType::System, format!("Failed to switch model: {}", e));
             }
         }
     }
