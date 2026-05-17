@@ -59,7 +59,7 @@ pub struct ChatService {
     last_system_prompt_tokens: usize,
     bg_tx: Option<tokio::sync::mpsc::Sender<BgTask>>,
     rag_retriever: Option<RagRetriever>,
-    vector_store: Option<Arc<tokio::sync::Mutex<dyn lazyllm_storage::VectorStore>>>,
+    vector_store: Option<Arc<tokio::sync::Mutex<dyn lazyllm_storage::types::VectorStore>>>,
     embedder: OllamaEmbedder,
     user_profile_ctx: Option<String>,
     agent_router: AgentRouter,
@@ -115,7 +115,7 @@ impl ChatService {
 
     pub fn attach_vector_store(
         &mut self,
-        store: Arc<tokio::sync::Mutex<dyn lazyllm_storage::VectorStore>>,
+        store: Arc<tokio::sync::Mutex<dyn lazyllm_storage::types::VectorStore>>,
     ) {
         self.vector_store = Some(store);
     }
@@ -316,7 +316,7 @@ impl ChatService {
         self.chats.keys().cloned().collect()
     }
 
-    pub async fn list_models_detailed(&self) -> Result<Vec<crate::ports::llm_provider::ModelInfo>, ChatServiceError> {
+    pub async fn list_models_detailed(&self) -> Result<Vec<lazyllm_core::events::ModelInfo>, ChatServiceError> {
         self.llm_provider
             .list_models_detailed()
             .await
@@ -540,7 +540,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         }
     }
     fn build_ground_truth_block(&self, buf: &mut String) {
-        let env_state = crate::SystemInfo::get_full_environment();
+        let env_state = crate::security::system_info::SystemInfo::get_full_environment();
         buf.push_str("## ENV: ");
         buf.push_str(&env_state);
         buf.push_str("\n\n");

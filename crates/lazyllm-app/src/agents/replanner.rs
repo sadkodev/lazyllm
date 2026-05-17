@@ -1,5 +1,5 @@
 use lazyllm_core::plan::Plan;
-use crate::ports::llm_provider::LlmProvider;
+use lazyllm_llm::provider::LlmProvider;
 use lazyllm_core::llm::{LlmMessage, LlmRequest};
 use lazyllm_core::message::MessageRole;
 use std::sync::Arc;

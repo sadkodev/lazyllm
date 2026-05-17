@@ -1,4 +1,4 @@
-use crate::ports::llm_provider::LlmProvider;
+use lazyllm_llm::provider::LlmProvider;
 use lazyllm_core::config::{ConfigError, GlobalConfig};
 use lazyllm_core::llm::LlmError;
 use lazyllm_core::model::{Model, ModelProvider};

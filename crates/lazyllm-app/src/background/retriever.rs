@@ -14,7 +14,7 @@ impl RagRetriever {
         &self,
         query: &str,
         store: &Arc<Mutex<dyn VectorStore>>,
-        embedder: &super::OllamaEmbedder,
+        embedder: &crate::background::embedder::OllamaEmbedder,
         k: usize,
     ) -> Result<Vec<SearchResult>, String> {
         let embedding = embedder.placeholder_embedding(query);

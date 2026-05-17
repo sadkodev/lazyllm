@@ -2,7 +2,7 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::ports::llm_provider::LlmProvider;
+use lazyllm_llm::provider::LlmProvider;
 use crate::tool_executor::ToolExecutor;
 use lazyllm_core::llm::{LlmError, LlmMessage, LlmRequest, NativeToolCall, ToolDefinition};
 use lazyllm_core::message::MessageRole;

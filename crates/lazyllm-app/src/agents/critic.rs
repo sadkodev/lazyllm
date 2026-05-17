@@ -1,5 +1,5 @@
-use crate::agents::AgentOutput;
-use crate::ports::llm_provider::LlmProvider;
+use crate::agent_role::AgentOutput;
+use lazyllm_llm::provider::LlmProvider;
 use lazyllm_core::llm::{LlmMessage, LlmRequest};
 use lazyllm_core::message::MessageRole;
 use std::sync::Arc;

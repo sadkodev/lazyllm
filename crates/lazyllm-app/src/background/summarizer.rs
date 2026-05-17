@@ -1,4 +1,4 @@
-use crate::ports::llm_provider::LlmProvider;
+use lazyllm_llm::provider::LlmProvider;
 use lazyllm_core::message::MessageRole;
 use std::sync::Arc;
 use tokio::sync::Mutex;

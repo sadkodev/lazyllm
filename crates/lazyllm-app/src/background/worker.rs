@@ -1,6 +1,9 @@
-use super::{BgTask, BgResult, OllamaEmbedder, RagRetriever, CheckpointSummarizer};
-use crate::ports::llm_provider::LlmProvider;
-use lazyllm_storage::VectorStore;
+use crate::background::task::BgTask;
+use crate::background::embedder::OllamaEmbedder;
+use crate::background::retriever::RagRetriever;
+use crate::background::summarizer::CheckpointSummarizer;
+use lazyllm_llm::provider::LlmProvider;
+use lazyllm_storage::types::VectorStore;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 use tracing::{info, error};

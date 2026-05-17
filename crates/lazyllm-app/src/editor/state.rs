@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use lazyllm_core::editor::EditorPosition;
-use super::interpreter::EditorChangeInterpreter;
+use crate::editor::interpreter::EditorChangeInterpreter;
 use std::sync::Arc;
 use std::time::Instant;
 use std::time::Duration;
