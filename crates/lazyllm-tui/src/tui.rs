@@ -34,7 +34,7 @@ use crate::components::{
     ActionItem, ActionMenu, AgentStatus, ChatArea, Header, InputArea, LayoutManager, ModelPicker,
     PermissionBar, SessionPicker, ShortcutPicker, StatusBar, ThinkingBar, TuiMode, AgentMode, View,
 };
-use crate::handler::{event_handler::EventHandler, terminal_manager::TerminalManager};
+use crate::handler::terminal_manager::TerminalManager;
 
 pub struct Tui {
     terminal_manager: TerminalManager,
@@ -1062,13 +1062,26 @@ Debug Args: {}", tool_output, arg_str),
                             return self.handle_event(app_event).await;
                         }
                     } else {
-                        let result = EventHandler::handle_key_event(
-                            key,
-                            &mut self.input_area,
-                            &mut self.current_view,
-                        );
-                        should_quit = result.should_quit;
-                        if let Some(response) = result.permission {
+                        let response = match key.code {
+                            crossterm::event::KeyCode::Char('y') => {
+                                self.current_view = View::Normal;
+                                Some(PermissionResponse { allowed: true, remember: false })
+                            }
+                            crossterm::event::KeyCode::Char('a') => {
+                                self.current_view = View::Normal;
+                                Some(PermissionResponse { allowed: true, remember: true })
+                            }
+                            crossterm::event::KeyCode::Char('n') => {
+                                self.current_view = View::Normal;
+                                Some(PermissionResponse { allowed: false, remember: true })
+                            }
+                            crossterm::event::KeyCode::Esc => {
+                                self.current_view = View::Normal;
+                                Some(PermissionResponse { allowed: false, remember: false })
+                            }
+                            _ => None,
+                        };
+                        if let Some(response) = response {
                             if let Some(tx) = self.pending_permission_tx.take() {
                                 if response.remember && response.allowed {
                                     if let Some(ref bar) = self.permission_bar {
@@ -1735,8 +1748,44 @@ Debug Args: {}", tool_output, arg_str),
     }
 
     fn update_status_bar(&mut self) {
-        let (_mode_text, mut hint_text) =
-            EventHandler::update_status_hints(&self.input_area, &self.current_view);
+        let hint_text = match (&self.current_view, self.input_area.input_mode()) {
+            (View::Normal, TuiMode::Normal) => {
+                let cfg = &self.input_area.shortcut_engine.config();
+                format!(
+                    "{}: Insert | {}: Help | {}: Quit | {}: Models | {}: Shortcuts",
+                    cfg.normal.enter_insert,
+                    cfg.normal.show_help,
+                    cfg.normal.quit,
+                    cfg.normal.open_model_picker,
+                    if cfg.normal.open_shortcut_editor.starts_with("Ctrl+") { "Ctrl" } else { "" }
+                )
+            }
+            (View::Normal, TuiMode::Insert) => {
+                let cfg = &self.input_area.shortcut_engine.config();
+                format!(
+                    "{}: Send | {}: NewLine | {}: Normal",
+                    cfg.insert.send_message,
+                    cfg.insert.new_line,
+                    cfg.insert.enter_normal
+                )
+            }
+            (View::Normal, TuiMode::Visual) => {
+                let cfg = &self.input_area.shortcut_engine.config();
+                format!(
+                    "y: Copy | {}: Normal | {}: Search",
+                    cfg.visual.enter_normal,
+                    cfg.visual.open_search
+                )
+            }
+            (View::Normal, TuiMode::Command) => "Enter: Execute | Esc: Cancel".to_string(),
+            (View::Help, _) => "Esc: Back to Normal".to_string(),
+            (View::WithPopup(_), _) => "Enter/Esc: Close".to_string(),
+            (View::PermissionPrompt, _) => "[y] Allow once | [a] Always allow | [n] Never | [Esc] Deny once".to_string(),
+            (View::SessionList, _) => "↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close".to_string(),
+            (View::ShortcutEditor, _) => "Tab: Switch Mode | Enter: Rebind | Esc: Close".to_string(),
+            _ => "".to_string(),
+        };
+        let mut hint_text = hint_text;
         // Sync agent mode to header
         self.header.data.agent_mode = self.input_area.agent_mode();
         if self.current_view == View::WithPopup("model_picker".to_string()) {
