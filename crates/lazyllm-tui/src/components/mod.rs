@@ -11,6 +11,7 @@ pub mod bar;
 pub mod chat;
 pub mod footer_hint;
 pub mod header;
+pub mod input_buffer;
 pub mod input;
 pub mod layout;
 pub mod markdown;
