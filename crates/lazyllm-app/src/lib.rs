@@ -10,6 +10,7 @@ pub mod session;
 pub mod use_cases;
 pub mod tool_executor;
 pub mod loop_guard;
+pub mod prompt_builder;
 pub mod agent_router;
 pub mod debug_logger;
 pub mod pipeline_executor;

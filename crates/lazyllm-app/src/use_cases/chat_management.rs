@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use tracing::info;
 use futures::{Stream, StreamExt};
+use crate::prompt_builder::{compute_max_tokens, PromptBlocks};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,6 +49,7 @@ pub struct ChatService {
     chats: HashMap<String, Chat>,
     root_path: PathBuf,
     master_prompt: Option<String>,
+    prompt_blocks: PromptBlocks,
     agent_registry: AgentRegistry,
     active_agent: Option<String>,
     tool_executor: ToolExecutor,
@@ -80,6 +82,7 @@ impl ChatService {
             chats: HashMap::new(),
             root_path: root_path.clone(),
             master_prompt: None,
+            prompt_blocks: PromptBlocks::new(None, root_path.clone()),
             agent_registry: AgentRegistry::new(),
             active_agent: None,
             tool_executor: ToolExecutor::new(root_path),
@@ -140,6 +143,18 @@ impl ChatService {
         self.agent_router.route(user_message, "")
     }
 
+    fn index_message(&self, session_id: &str, role: MessageRole, content: &str, chat: &Chat) {
+        if let Some(ref tx) = self.bg_tx {
+            let _ = tx.try_send(BgTask::IndexMessage {
+                session_id: session_id.to_string(),
+                workspace: String::new(),
+                role,
+                content: content.to_string(),
+                message_index: chat.messages().len().saturating_sub(1),
+            });
+        }
+    }
+
     pub fn enqueue_index(&self, task: BgTask) {
         if let Some(ref tx) = self.bg_tx {
             let _ = tx.try_send(task);
@@ -183,7 +198,7 @@ impl ChatService {
     }
 
     pub fn set_master_prompt(&mut self, prompt: String) {
-        self.master_prompt = Some(prompt);
+        self.prompt_blocks.set_master_prompt(prompt);
     }
 
     pub fn set_plan(&mut self, plan: Plan) {
@@ -529,67 +544,13 @@ When asked to check for hardcoding: use read_file to inspect component files, th
 
         Ok((messages, system_prompt_tokens))
     }
-    fn build_constitution_block(&self, buf: &mut String) {
-        if let Some(master) = &self.master_prompt {
-            buf.push_str(master);
-            buf.push_str("\n\n");
-        }
-    }
-    fn build_ground_truth_block(&self, buf: &mut String) {
-        let env_state = crate::security::system_info::SystemInfo::get_full_environment();
-        buf.push_str("## ENV\n");
-        buf.push_str("PWD: ");
-        buf.push_str(&self.root_path.to_string_lossy());
-        buf.push_str("\n");
-        buf.push_str(&env_state);
-        buf.push_str("\n\n");
-    }
+    fn build_constitution_block(&self, buf: &mut String) { self.prompt_blocks.constitution(buf); }
+    fn build_ground_truth_block(&self, buf: &mut String) { self.prompt_blocks.ground_truth(buf); }
 
-    fn build_agent_role_block(&self, buf: &mut String) {
-        if let Some(agent) = self.active_agent() {
-            buf.push_str("\n## ROLE: ");
-            buf.push_str(&agent.render_prompt());
-            buf.push('\n');
-        }
-    }
+    fn build_agent_role_block(&self, buf: &mut String) { self.prompt_blocks.agent_role(buf, self.active_agent()); }
 
 
-    fn build_mode_block(&self, buf: &mut String, mode: AgentMode) {
-        match mode {
-            AgentMode::None => {
-                buf.push_str("\n## MODE: CHAT\n");
-                buf.push_str("You are in CHAT mode — a pure conversational assistant.\n");
-                buf.push_str("CRITICAL RULES:\n");
-                buf.push_str("- You have NO tools, NO file access, NO shell access.\n");
-                buf.push_str("- NEVER output tool calls, JSON, or function invocations.\n");
-                buf.push_str("- Reply with plain text only.\n");
-                buf.push_str("- Answer questions directly and naturally.\n");
-                buf.push_str("- If asked to edit code or run commands, explain that CHAT mode cannot do that and suggest switching to BUILD mode.\n");
-            },
-            AgentMode::Plan => {
-                buf.push_str("\n## MODE: PLAN (READ-ONLY)\n");
-                buf.push_str("You are in PLAN mode — you CAN read and explore files but CANNOT edit them.\n\n");
-                buf.push_str("Available tools (ONLY these): read_file, shell_command, background_research.\n");
-                buf.push_str("You CANNOT use: file_write, file_replace, nvim_insert, nvim_replace_lines.\n\n");
-                buf.push_str("Rules:\n");
-                buf.push_str("- Respond with a numbered PLAN of steps to take.\n");
-                buf.push_str("- You MAY use read_file and shell_command to inspect the codebase and gather information.\n");
-                buf.push_str("- Use FUTURE tense for any write/edit actions: we would need to modify..., the next step would be to create...\n");
-                buf.push_str("- Never use past tense or fake completion markers for edits.\n");
-                buf.push_str("- NEVER write or edit files — you are PLANNING, not executing changes.\n");
-                buf.push_str("- Each step must mention specific files in backticks.\n");
-                buf.push_str("- End with: Press Tab to switch to Build mode to execute this plan.\n");
-            },
-            AgentMode::Build => {
-                buf.push_str("\n## MODE: BUILD\n");
-                buf.push_str("Available tools (ONLY these): read_file, shell_command, file_write, file_replace, nvim_read_file, nvim_insert, nvim_replace_lines, nvim_exec_command, nvim_get_diagnostics. You CANNOT use: background_research. NEVER invent tool names - use ONLY shell_command for all shell operations. Use read_file to read files instead of shell_command cat. If a task requires deep exploration first, say: \"Press Tab to switch to Explore mode.\"\n");
-            },
-            AgentMode::Explore => {
-                buf.push_str("\n## MODE: EXPLORE\n");
-                buf.push_str("Available tools (ONLY these): read_file, shell_command, background_research, nvim_read_file, nvim_get_diagnostics. You CANNOT use: file_write, file_replace, nvim_insert, nvim_replace_lines, nvim_exec_command. NEVER edit or create files. NEVER invent tool names - use read_file to read files, shell_command for ls, grep, find, tree. If the user asks you to edit code, say: \"Press Tab to switch to Build mode.\"\n");
-            },
-        }
-    }
+    fn build_mode_block(&self, buf: &mut String, mode: AgentMode) { self.prompt_blocks.mode(buf, mode); }
 
 
     /// Sends a user message and streams the LLM response.
@@ -621,13 +582,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             .add_message(role.clone(), &original_content)
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
 
-        self.enqueue_index(BgTask::IndexMessage {
-            session_id: active_id.clone(),
-            workspace: String::new(),
-            role: role.clone(),
-            content: original_content.clone(),
-            message_index: active_chat.messages().len().saturating_sub(1),
-        });
+        self.index_message(&active_id, role.clone(), &original_content, &active_chat);
 
         if role == MessageRole::User {
             if let Some(ref retriever) = self.rag_retriever {
@@ -652,16 +607,13 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
         let context_limit = self.llm_provider.get_context_limit();
         let system_prompt_tokens = self.last_system_prompt_tokens;
-        let prompt_chars: usize = messages.iter().map(|m| m.content.len()).sum();
-        let estimated_prompt_tokens = (prompt_chars as f32 / 4.0).ceil() as usize;
-        let safety_margin = 500;
-        let available = context_limit.saturating_sub(estimated_prompt_tokens + safety_margin);
-        let max_tokens = available.min(16384).max(512) as u32;
+        let max_tokens = compute_max_tokens(&messages, context_limit);
 
+        let prompt_chars: usize = messages.iter().map(|m| m.content.len()).sum();
         info!(
-            "REQ_BUILD | model={} | msgs={} | prompt_chars={} | prompt_tok_approx={} | ctx_limit={} | max_tok={} | gemma4={}",
+            "REQ_BUILD | model={} | msgs={} | prompt_chars={} | ctx_limit={} | max_tok={} | gemma4={}",
             model_name, messages.len(), prompt_chars,
-            estimated_prompt_tokens, context_limit, max_tokens, is_gemma4
+            context_limit, max_tokens, is_gemma4
         );
 
         let tool_definitions = if is_small {
@@ -719,13 +671,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             .add_message(MessageRole::User, user_content)
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
 
-        self.enqueue_index(BgTask::IndexMessage {
-            session_id: active_id.clone(),
-            workspace: String::new(),
-            role: MessageRole::User,
-            content: user_content.to_string(),
-            message_index: active_chat.messages().len().saturating_sub(1),
-        });
+        self.index_message(&active_id, MessageRole::User, user_content, &active_chat);
 
         if let Some(ref retriever) = self.rag_retriever {
             tracing::info!("RAG_RETRIEVE | user_message_chars={}", user_content.len());
@@ -744,11 +690,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         let model_name = self.current_model.name().to_string();
         let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
         let context_limit = self.llm_provider.get_context_limit();
-        let prompt_chars: usize = messages.iter().map(|m| m.content.len()).sum();
-        let estimated_prompt_tokens = (prompt_chars as f32 / 4.0).ceil() as usize;
-        let safety_margin = 500;
-        let available = context_limit.saturating_sub(estimated_prompt_tokens + safety_margin);
-        let max_tokens = available.min(16384).max(512) as u32;
+        let max_tokens = compute_max_tokens(&messages, context_limit);
 
         let tool_definitions = if is_small {
             Vec::new()
@@ -804,13 +746,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             info!("AGENT_LOOP_FINALIZE | skipping empty assistant message");
         }
 
-        self.enqueue_index(BgTask::IndexMessage {
-            session_id: active_id.clone(),
-            workspace: String::new(),
-            role: MessageRole::Assistant,
-            content: final_content.clone(),
-            message_index: active_chat.messages().len().saturating_sub(1),
-        });
+        self.index_message(&active_id, MessageRole::Assistant, &final_content, &active_chat);
 
         self.chats.insert(active_id, active_chat);
 
@@ -845,24 +781,14 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             .add_message(MessageRole::User, user_content)
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
 
-        self.enqueue_index(BgTask::IndexMessage {
-            session_id: active_id.clone(),
-            workspace: String::new(),
-            role: MessageRole::User,
-            content: user_content.to_string(),
-            message_index: active_chat.messages().len().saturating_sub(1),
-        });
+        self.index_message(&active_id, MessageRole::User, user_content, &active_chat);
 
         let (messages, system_tokens) = self.build_conversation_messages(&active_chat, AgentMode::None).await?;
         self.last_system_prompt_tokens = system_tokens;
 
         let model_name = self.current_model.name().to_string();
         let context_limit = self.llm_provider.get_context_limit();
-        let prompt_chars: usize = messages.iter().map(|m| m.content.len()).sum();
-        let estimated_prompt_tokens = (prompt_chars as f32 / 4.0).ceil() as usize;
-        let safety_margin = 500;
-        let available = context_limit.saturating_sub(estimated_prompt_tokens + safety_margin);
-        let max_tokens = available.min(16384).max(512) as u32;
+        let max_tokens = compute_max_tokens(&messages, context_limit);
 
         info!(
             "CHAT_STREAM | model={} | msgs={} | max_tok={} | tools=0 | mode=CHAT",
@@ -924,13 +850,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
                 .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
         }
 
-        self.enqueue_index(BgTask::IndexMessage {
-            session_id: active_id.clone(),
-            workspace: String::new(),
-            role: MessageRole::Assistant,
-            content: final_response.clone(),
-            message_index: active_chat.messages().len().saturating_sub(1),
-        });
+        self.index_message(&active_id, MessageRole::Assistant, &final_response, &active_chat);
 
         self.chats.insert(active_id, active_chat);
 
