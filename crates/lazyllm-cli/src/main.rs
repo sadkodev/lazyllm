@@ -2,15 +2,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use lazyllm::application::ChatService;
-use lazyllm::application::background::{BackgroundWorker, BgTask};
-use lazyllm::infrastructure::config::global_config::FileConfigRepository;
-use lazyllm::infrastructure::editor::ipc_server::{SharedCommandTx, create_shared_tx};
-use lazyllm::infrastructure::editor::state::AgentContext;
-use lazyllm::infrastructure::llm_api::{initialize_background_llm, initialize_llm_components};
-use lazyllm::infrastructure::rag::SqliteVecStore;
-use lazyllm::infrastructure::repository::in_memory::InMemoryChatRepository;
-use lazyllm::ui::tui::Tui;
+use lazyllm_app::use_cases::chat_management::ChatService;
+use lazyllm_app::background::worker::BackgroundWorker;
+use lazyllm_app::background::task::BgTask;
+use lazyllm_app::config::global_config::FileConfigRepository;
+use lazyllm_app::editor::ipc_server::{SharedCommandTx, create_shared_tx};
+use lazyllm_app::editor::state::AgentContext;
+use lazyllm_llm::llm_api::{initialize_background_llm, initialize_llm_components};
+use lazyllm_storage::sqlite_vec_impl::SqliteVecStore;
+use lazyllm_storage::in_memory::InMemoryChatRepository;
+use lazyllm_storage::types::ChatRepository;
+use lazyllm_tui::tui::Tui;
 
 #[derive(Parser)]
 #[command(name = "lazyllm")]
@@ -75,7 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chat_repository = Box::new(InMemoryChatRepository::new());
 
     let tool_permissions = std::sync::Arc::new(tokio::sync::Mutex::new(
-        lazyllm::ui::tool_permissions::ToolPermissions::new(),
+        lazyllm_core::permissions::ToolPermissions::new(),
     ));
 
     let mut chat_service_instance = ChatService::new(
@@ -99,7 +101,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(store) => {
                 tracing::info!("RAG_STORE | initialized at {:?}", rag_db);
                 let store_arc: Arc<
-                    tokio::sync::Mutex<dyn lazyllm::infrastructure::rag::VectorStore>,
+                    tokio::sync::Mutex<dyn lazyllm_storage::types::VectorStore>,
                 > = Arc::new(tokio::sync::Mutex::new(store));
                 Some(store_arc)
             }
@@ -152,30 +154,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ipc_ctx = AgentContext::new();
 
     // Register Tools
-    chat_service_instance.register_tool(Arc::new(lazyllm::tool_system::handlers::FileWriteTool));
-    chat_service_instance.register_tool(Arc::new(lazyllm::tool_system::handlers::FileReplaceTool));
-    chat_service_instance.register_tool(Arc::new(lazyllm::tool_system::handlers::ShellCommandTool));
-    chat_service_instance.register_tool(Arc::new(lazyllm::tool_system::handlers::ReadFileTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm_tools::handlers::file_write::FileWriteTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm_tools::handlers::file_replace::FileReplaceTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm_tools::handlers::shell_command::ShellCommandTool));
+    chat_service_instance.register_tool(Arc::new(lazyllm_tools::handlers::read_file::ReadFileTool));
     if global_config.experimental.nvim_integration {
         chat_service_instance.register_tool(Arc::new(
-            lazyllm::tool_system::handlers::NvimReplaceLinesTool::new(
+            lazyllm_tools::handlers::nvim_replace_lines::NvimReplaceLinesTool::new(
                 ipc_tx.clone(),
-                ipc_ctx.clone(),
+                Arc::new(ipc_ctx.clone()) as Arc<dyn lazyllm_core::editor::EditorClient>,
             ),
         ));
         chat_service_instance.register_tool(Arc::new(
-            lazyllm::tool_system::handlers::NvimInsertTool::new(ipc_tx.clone(), ipc_ctx.clone()),
+            lazyllm_tools::handlers::nvim_insert::NvimInsertTool::new(ipc_tx.clone(), ipc_ctx.clone()),
         ));
         chat_service_instance.register_tool(Arc::new(
-            lazyllm::tool_system::handlers::NvimReadFileTool::new(ipc_ctx.clone()),
+            lazyllm_tools::handlers::nvim_read_file::NvimReadFileTool::new(Arc::new(ipc_ctx.clone()) as Arc<dyn lazyllm_core::editor::EditorClient>),
         ));
         chat_service_instance.register_tool(Arc::new(
-            lazyllm::tool_system::handlers::NvimExecCommandTool::new(ipc_tx.clone()),
+            lazyllm_tools::handlers::nvim_exec_command::NvimExecCommandTool::new(ipc_tx.clone()),
         ));
         chat_service_instance.register_tool(Arc::new(
-            lazyllm::tool_system::handlers::NvimGetDiagnosticsTool::new(
+            lazyllm_tools::handlers::nvim_get_diagnostics::NvimGetDiagnosticsTool::new(
                 ipc_tx.clone(),
-                ipc_ctx.clone(),
+                Arc::new(ipc_ctx.clone()) as Arc<dyn lazyllm_core::editor::EditorClient>,
             ),
         ));
     }
@@ -189,7 +191,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing::info!("RAG | vector_store attached to ChatService");
         }
         guard.register_tool(Arc::new(
-            lazyllm::tool_system::handlers::BackgroundResearchTool::new(chat_service.clone()),
+            lazyllm_tools::handlers::background_research::BackgroundResearchTool::new(chat_service.clone()),
         ));
         // Enable multi-agent mode if experimental flag is set
         guard.enable_multi_agent(global_config.experimental.multi_agent);
@@ -199,7 +201,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         chat_service.clone(),
         &global_config,
         ipc_tx,
-        ipc_ctx.clone(),
+        Arc::new(ipc_ctx.clone()) as Arc<dyn lazyllm_core::editor::EditorClient>,
         tool_permissions.clone(),
     )?;
     tui.run().await?;

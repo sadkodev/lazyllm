@@ -40,16 +40,11 @@ pub enum ChatServiceError {
 }
 
 #[async_trait]
-pub trait ChatRepository {
-    async fn save_chat(&self, chat: &Chat) -> Result<(), String>;
-    async fn load_chat(&self, id: &str) -> Result<Option<Chat>, String>;
-    async fn delete_chat(&self, id: &str) -> Result<(), String>;
-    async fn list_chats(&self) -> Result<Vec<String>, String>;
-}
+
 
 pub struct ChatService {
     llm_provider: Box<dyn LlmProvider + Send + Sync>,
-    chat_repository: Box<dyn ChatRepository + Send + Sync>,
+    chat_repository: Box<dyn lazyllm_storage::types::ChatRepository + Send + Sync>,
     current_model: Model,
     secondary_model: Option<Model>,
     active_chat_id: Option<String>,
@@ -75,7 +70,7 @@ pub struct ChatService {
 impl ChatService {
     pub fn new(
         llm_provider: Box<dyn LlmProvider + Send + Sync>,
-        chat_repository: Box<dyn ChatRepository + Send + Sync>,
+        chat_repository: Box<dyn lazyllm_storage::types::ChatRepository + Send + Sync>,
         current_model: Model,
         root_path: PathBuf,
     ) -> Self {

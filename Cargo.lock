@@ -1266,9 +1266,14 @@ name = "lazyllm-cli"
 version = "0.9.0"
 dependencies = [
  "clap",
+ "crossterm 0.29.0",
+ "dirs",
  "env_logger",
  "lazyllm-app",
  "lazyllm-core",
+ "lazyllm-llm",
+ "lazyllm-storage",
+ "lazyllm-tools",
  "lazyllm-tui",
  "serde",
  "serde_json",

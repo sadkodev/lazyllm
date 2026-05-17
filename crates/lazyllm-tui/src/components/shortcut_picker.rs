@@ -2,7 +2,8 @@ use lazyllm_core::config::ShortcutMode;
 use lazyllm_core::shortcut::{ShortcutAction, key_event_to_string};
 use lazyllm_core::theme::Theme;
 use lazyllm_core::config::IconConfig;
-use super::{centered_rect, BORDER_COLOR, BG_EMULATOR, BG_CURSOR, FG_DIM};
+use crate::components::centered_rect;
+use super::{ BORDER_COLOR, BG_EMULATOR, BG_CURSOR, FG_DIM};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{

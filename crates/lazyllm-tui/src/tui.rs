@@ -12,7 +12,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use ratatui::layout::Rect;
 
-use lazyllm_app::session::{SessionManager, SimpleTokenCounter, TruncateStrategy, SummarizeStrategy, RagCompactStrategy, NoOpStrategy};
+use lazyllm_app::session::session_manager::SessionManager;
+use lazyllm_app::session::strategies::{SimpleTokenCounter, TruncateStrategy, SummarizeStrategy, RagCompactStrategy, NoOpStrategy};
 use lazyllm_core::config::{GlobalConfig};
 use lazyllm_core::model::{Model, ModelProvider};
 use lazyllm_core::config::ShortcutMode;
@@ -29,21 +30,17 @@ use lazyllm_core::security::RiskLevel;
 use crate::clipboard::clipboard_copy;
 use lazyllm_core::message::PrefixedMessage;
 use crate::icons::{ICON_PLAN, ICON_SUCCESS, ICON_WARNING, ICON_INFO, ICON_APPROVED, TOOL_PREVIEW_MAX_LINES, TOOL_PREVIEW_TOP_LINES, TOOL_PREVIEW_BOTTOM_LINES};
-use crate::{
-    application::ChatService,
-    ui::components::header::{CallStatus, HeaderData},
-};
+use lazyllm_app::use_cases::chat_management::ChatService;
+use crate::components::header::{CallStatus, HeaderData};
 
 use crate::components::chat::{ChatMessageType, ContentFormat};
 use crate::components::thinking_bar::ModelState;
-use super::{
-    components::{
-        ActionItem, ActionMenu, AgentStatus, ChatArea, Header, InputArea, LayoutManager, ModelPicker,
-        PermissionBar, SessionPicker, ShortcutPicker, StatusBar, ThinkingBar, TuiMode, AgentMode, View,
-    },
-    handler::{EventHandler, TerminalManager},
-    tool_permissions::ToolPermissions,
+use crate::components::{
+    ActionItem, ActionMenu, AgentStatus, ChatArea, Header, InputArea, LayoutManager, ModelPicker,
+    PermissionBar, SessionPicker, ShortcutPicker, StatusBar, ThinkingBar, TuiMode, AgentMode, View,
 };
+use crate::handler::{event_handler::EventHandler, terminal_manager::TerminalManager};
+use lazyllm_core::permissions::ToolPermissions;
 
 pub struct Tui {
     terminal_manager: TerminalManager,

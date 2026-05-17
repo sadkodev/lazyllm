@@ -16,9 +16,9 @@ use lazyllm_core::config::{CommandsConfig, ShortcutConfig, ShortcutMode};
 use lazyllm_core::context::{ContextTrigger, Suggestion};
 use lazyllm_core::shortcut::ShortcutAction;
 use lazyllm_core::theme::Theme;
-use lazyllm_app::ContextAnalyzer;
+use lazyllm_app::context::analyzer::ContextAnalyzer;
 use crate::event::AppEvent;
-use crate::{clipboard_copy, clipboard_paste};
+use crate::clipboard::{clipboard_copy, clipboard_paste};
 
 #[derive(Debug, Clone)]
 pub struct InputBuffer {

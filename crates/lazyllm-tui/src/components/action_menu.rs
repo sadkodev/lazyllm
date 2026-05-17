@@ -1,5 +1,6 @@
 use lazyllm_core::config::IconConfig;
-use super::{centered_rect, EMULATOR_BG, POPUP_BORDER, BG_EMULATOR};
+use crate::components::centered_rect;
+use super::{ EMULATOR_BG, POPUP_BORDER, BG_EMULATOR};
 
 use ratatui::{
     Frame,

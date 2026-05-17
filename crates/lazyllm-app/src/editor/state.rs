@@ -162,3 +162,26 @@ impl Default for AgentContext {
         Self::new()
     }
 }
+
+#[async_trait::async_trait]
+impl lazyllm_core::editor::EditorClient for AgentContext {
+    async fn current_position(&self) -> Option<lazyllm_core::editor::EditorPosition> {
+        self.current_editor.read().await.clone()
+    }
+    async fn wait_for_idle(&self, file: std::path::PathBuf) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let state = {
+                let states = self.file_states.read().await;
+                states.get(&file).cloned()
+            };
+            match state {
+                Some(crate::editor::state::FileState::Idle { .. }) => return,
+                _ => {
+                    if std::time::Instant::now() > deadline { return; }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+}
