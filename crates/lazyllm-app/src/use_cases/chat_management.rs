@@ -537,7 +537,10 @@ When asked to check for hardcoding: use read_file to inspect component files, th
     }
     fn build_ground_truth_block(&self, buf: &mut String) {
         let env_state = crate::security::system_info::SystemInfo::get_full_environment();
-        buf.push_str("## ENV: ");
+        buf.push_str("## ENV\n");
+        buf.push_str("PWD: ");
+        buf.push_str(&self.root_path.to_string_lossy());
+        buf.push_str("\n");
         buf.push_str(&env_state);
         buf.push_str("\n\n");
     }
@@ -555,13 +558,13 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         match mode {
             AgentMode::None => {
                 buf.push_str("\n## MODE: CHAT\n");
-                buf.push_str("You are in CHAT mode — a general-purpose conversational assistant.\n");
-                buf.push_str("Answer questions conversationally. You have access to all tools but should use them sparingly — only for research or information lookup when needed.\n");
-                buf.push_str("This mode is NOT the coding agent. For focused coding tasks, switch modes:\n");
-                buf.push_str("- Press Tab to switch to PLAN (read + plan, no editing)\n");
-                buf.push_str("- Press Tab to switch to BUILD (full edit capabilities)\n");
-                buf.push_str("- Press Tab to switch to EXPLORE (deep codebase research)\n");
-                buf.push_str("When the user asks a direct question, answer it. When they ask you to modify code, suggest switching to BUILD mode.\n");
+                buf.push_str("You are in CHAT mode — a pure conversational assistant.\n");
+                buf.push_str("CRITICAL RULES:\n");
+                buf.push_str("- You have NO tools, NO file access, NO shell access.\n");
+                buf.push_str("- NEVER output tool calls, JSON, or function invocations.\n");
+                buf.push_str("- Reply with plain text only.\n");
+                buf.push_str("- Answer questions directly and naturally.\n");
+                buf.push_str("- If asked to edit code or run commands, explain that CHAT mode cannot do that and suggest switching to BUILD mode.\n");
             },
             AgentMode::Plan => {
                 buf.push_str("\n## MODE: PLAN (READ-ONLY)\n");
