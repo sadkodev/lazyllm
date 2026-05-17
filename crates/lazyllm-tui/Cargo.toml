@@ -1,0 +1,27 @@
+[package]
+name = "lazyllm-tui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+lazyllm-core.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+syntect.workspace = true
+unicode-width.workspace = true
+arboard.workspace = true
+dirs.workspace = true
+rand.workspace = true
+fuzzy-matcher.workspace = true
+uuid.workspace = true
+lazyllm-llm.workspace = true
+lazyllm-storage.workspace = true

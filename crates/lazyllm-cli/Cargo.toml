@@ -1,0 +1,22 @@
+[package]
+name = "lazyllm-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "lazyllm"
+path = "src/main.rs"
+
+[dependencies]
+lazyllm-core.workspace = true
+lazyllm-app.workspace = true
+lazyllm-tui.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+env_logger.workspace = true
+serde.workspace = true
+serde_json.workspace = true

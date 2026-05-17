@@ -1,0 +1,24 @@
+use lazyllm_storage::{SearchResult, VectorStore};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+pub struct RagRetriever;
+
+impl RagRetriever {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Retrieve top-k relevant context for a query.
+    pub async fn retrieve(
+        &self,
+        query: &str,
+        store: &Arc<Mutex<dyn VectorStore>>,
+        embedder: &super::OllamaEmbedder,
+        k: usize,
+    ) -> Result<Vec<SearchResult>, String> {
+        let embedding = embedder.placeholder_embedding(query);
+        let guard = store.lock().await;
+        guard.search(&embedding, k)
+    }
+}

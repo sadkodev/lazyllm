@@ -1,0 +1,105 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmMessage {
+    pub role: crate::message::MessageRole,
+    pub content: String,
+    pub tool_call_id: Option<String>,
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_calls: Option<Vec<NativeToolCall>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NativeToolCall {
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmRequest {
+    pub messages: Vec<LlmMessage>,
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub tools: Option<Vec<ToolDefinition>>,
+    pub tool_choice: Option<String>,
+}
+
+impl Default for LlmRequest {
+    fn default() -> Self {
+        Self {
+            messages: Vec::new(),
+            max_tokens: 4096,
+            temperature: 0.7,
+            tools: None,
+            tool_choice: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LlmResponse {
+    pub content: String,
+    pub tool_calls: Option<Vec<ToolCall>>,
+    pub usage: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StreamChunk {
+    pub content: String,
+    pub tool_calls: Vec<NativeToolCall>,
+    pub is_final: bool,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+impl StreamChunk {
+    pub fn content(text: impl Into<String>) -> Self {
+        Self {
+            content: text.into(),
+            tool_calls: Vec::new(),
+            is_final: false,
+            input_tokens: None,
+            output_tokens: None,
+        }
+    }
+
+    pub fn final_chunk(input_tokens: Option<u64>, output_tokens: Option<u64>) -> Self {
+        Self {
+            content: String::new(),
+            tool_calls: Vec::new(),
+            is_final: true,
+            input_tokens,
+            output_tokens,
+        }
+    }
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum LlmError {
+    #[error("Transport error: {0}")]
+    Transport(String),
+
+    #[error("Failed to parse LLM response: {0}")]
+    Parse(String),
+
+    #[error("Provider error: {0}")]
+    Provider(String),
+
+    #[error("Invalid request: {0}")]
+    InvalidRequest(String),
+}

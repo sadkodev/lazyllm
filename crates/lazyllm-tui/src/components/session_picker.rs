@@ -1,0 +1,168 @@
+use lazyllm_core::session::Session;
+use lazyllm_core::theme::Theme;
+use super::centered_rect;
+
+use ratatui::{
+    Frame,
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::Line,
+    widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
+};
+
+pub struct SessionPicker {
+    pub sessions: Vec<Session>,
+    pub selected_idx: usize,
+    pub scroll_offset: usize,
+    pub max_visible: usize,
+}
+
+impl SessionPicker {
+    pub fn new() -> Self {
+        Self {
+            sessions: Vec::new(),
+            selected_idx: 0,
+            scroll_offset: 0,
+            max_visible: 15,
+        }
+    }
+
+    pub fn set_sessions(&mut self, sessions: Vec<Session>) {
+        self.sessions = sessions;
+        self.selected_idx = 0;
+        self.scroll_offset = 0;
+    }
+
+    pub fn render(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
+        if area.height < 8 || area.width < 50 {
+            return;
+        }
+
+        let picker_area = centered_rect(70, 70, area);
+        let border_color = Theme::to_ratatui_color(theme.colors.border);
+        f.render_widget(Clear, picker_area);
+
+        let title = Line::from(" Sessions ")
+            .style(Style::default().fg(Theme::to_ratatui_color(theme.colors.accent_primary)));
+
+        let visible_count = (picker_area.height as usize - 4)
+            .min(self.max_visible)
+            .max(5);
+        let visible_sessions: Vec<_> = self
+            .sessions
+            .iter()
+            .skip(self.scroll_offset)
+            .take(visible_count)
+            .enumerate()
+            .map(|(i, s)| {
+                let idx = self.scroll_offset + i;
+                let is_selected = idx == self.selected_idx;
+                self.render_session_item(s, is_selected, theme)
+            })
+            .collect();
+
+        let list = List::new(visible_sessions)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(border_color))
+                    .title(title)
+                    .title_style(
+                        Style::default().fg(Theme::to_ratatui_color(theme.colors.accent_primary)),
+                    ),
+            )
+            .highlight_style(
+                Style::default()
+                    .bg(Color::Rgb(40, 50, 70))
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol(crate::icons::ICON_CURSOR);
+
+        f.render_widget(list, picker_area);
+
+        super::footer_hint::render_footer_hint(
+            f, area, picker_area,
+            " ↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close ",
+            Theme::to_ratatui_color(theme.colors.inactive.unwrap_or([120, 120, 120])),
+        );
+    }
+
+    fn render_session_item(
+        &self,
+        session: &Session,
+        is_selected: bool,
+        _theme: &Theme,
+    ) -> ListItem<'_> {
+        let status_icon = match session.status {
+            lazyllm_core::session::SessionStatus::Active => crate::icons::ICON_SESSION_ACTIVE,
+            lazyllm_core::session::SessionStatus::Archived => crate::icons::ICON_SESSION_ARCHIVED,
+            lazyllm_core::session::SessionStatus::Compacted => crate::icons::ICON_SESSION_COMPACTED,
+        };
+
+        let updated = session.updated_at.format("%m-%d %H:%M").to_string();
+
+        let _compact_info = if session.compaction_count > 0 {
+            format!(" [{}x]", session.compaction_count)
+        } else {
+            String::new()
+        };
+
+        let tokens_info = if session.token_count > 0 {
+            format!(" ({}t)", session.token_count)
+        } else {
+            String::new()
+        };
+
+        let type_tag = if session.session_type == "chat" {
+            "[CHAT]"
+        } else {
+            "[CODE]"
+        };
+
+        let content = format!(
+            "{} {} {:10} | {:8}{} | {} ",
+            status_icon,
+            type_tag,
+            &session.title[..session.title.len().min(10)],
+            &session.model_name[..session.model_name.len().min(8)],
+            tokens_info,
+            updated,
+        );
+
+        let style = if is_selected {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::White)
+        };
+
+        ListItem::new(content).style(style)
+    }
+
+    pub fn next(&mut self) {
+        if self.sessions.is_empty() {
+            return;
+        }
+        if self.selected_idx < self.sessions.len() - 1 {
+            self.selected_idx += 1;
+            if self.selected_idx >= self.scroll_offset + self.max_visible {
+                self.scroll_offset += 1;
+            }
+        }
+    }
+
+    pub fn prev(&mut self) {
+        if self.selected_idx > 0 {
+            self.selected_idx -= 1;
+            if self.selected_idx < self.scroll_offset {
+                self.scroll_offset = self.scroll_offset.saturating_sub(1);
+            }
+        }
+    }
+
+    pub fn get_selected(&self) -> Option<&Session> {
+        self.sessions.get(self.selected_idx)
+    }
+}
