@@ -70,7 +70,7 @@ pub struct Tui {
     agent_ctx: AgentContext,
     shared_tx: Option<SharedCommandTx>,
     agent_status: AgentStatus,
-    tool_permissions: Arc<tokio::sync::Mutex<crate::tool_permissions::ToolPermissions>>,
+    tool_permissions: Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>,
     pending_permission_tx: Option<tokio::sync::oneshot::Sender<PermissionResponse>>,
     permission_bar: Option<PermissionBar>,
 }
@@ -94,7 +94,7 @@ fn generate_session_title(first_message: &str) -> String {
 }
 
 impl Tui {
-    pub fn new(chat_service: Arc<Mutex<ChatService>>, config: &GlobalConfig, shared_tx: SharedCommandTx, agent_ctx: AgentContext, tool_permissions: Arc<tokio::sync::Mutex<crate::tool_permissions::ToolPermissions>>) -> io::Result<Self> {
+    pub fn new(chat_service: Arc<Mutex<ChatService>>, config: &GlobalConfig, shared_tx: SharedCommandTx, agent_ctx: AgentContext, tool_permissions: Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>) -> io::Result<Self> {
         let (event_sender, event_receiver) = mpsc::channel(100);
         let root_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let theme_repo = ThemeRepository::new();

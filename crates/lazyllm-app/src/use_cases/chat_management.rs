@@ -39,9 +39,6 @@ pub enum ChatServiceError {
     RepositoryError(String),
 }
 
-#[async_trait]
-
-
 pub struct ChatService {
     llm_provider: Box<dyn LlmProvider + Send + Sync>,
     chat_repository: Box<dyn lazyllm_storage::types::ChatRepository + Send + Sync>,
@@ -533,7 +530,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         Ok((messages, system_prompt_tokens))
     }
     fn build_constitution_block(&self, buf: &mut String) {
-        if let Some(ref master) = self.master_prompt {
+        if let Some(master) = &self.master_prompt {
             buf.push_str(master);
             buf.push_str("\n\n");
         }
@@ -1203,5 +1200,35 @@ Rules:
         }
 
         Ok(results)
+    }
+}
+
+#[async_trait::async_trait]
+impl lazyllm_tools::tool_trait::BackgroundClient for ChatService {
+    async fn analyze_text(&self, text: &str, instruction: &str) -> Result<String, String> {
+        ChatService::analyze_text(self, text, instruction)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+
+
+pub struct BackgroundClientAdapter {
+    chat_service: std::sync::Arc<tokio::sync::Mutex<ChatService>>,
+}
+
+impl BackgroundClientAdapter {
+    pub fn new(chat_service: std::sync::Arc<tokio::sync::Mutex<ChatService>>) -> Self {
+        Self { chat_service }
+    }
+}
+
+#[async_trait::async_trait]
+impl lazyllm_tools::tool_trait::BackgroundClient for BackgroundClientAdapter {
+    async fn analyze_text(&self, text: &str, instruction: &str) -> Result<String, String> {
+        self.chat_service.lock().await.analyze_text(text, instruction)
+            .await
+            .map_err(|e| e.to_string())
     }
 }

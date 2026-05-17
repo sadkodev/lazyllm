@@ -162,14 +162,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         chat_service_instance.register_tool(Arc::new(
             lazyllm_tools::handlers::nvim_replace_lines::NvimReplaceLinesTool::new(
                 ipc_tx.clone(),
-                Arc::new(ipc_ctx.clone()) as Arc<dyn lazyllm_core::editor::EditorClient>,
+                Arc::new(ipc_ctx.clone()),
             ),
         ));
         chat_service_instance.register_tool(Arc::new(
-            lazyllm_tools::handlers::nvim_insert::NvimInsertTool::new(ipc_tx.clone(), ipc_ctx.clone()),
+            lazyllm_tools::handlers::nvim_insert::NvimInsertTool::new(ipc_tx.clone(), Arc::new(ipc_ctx.clone())),
         ));
         chat_service_instance.register_tool(Arc::new(
-            lazyllm_tools::handlers::nvim_read_file::NvimReadFileTool::new(Arc::new(ipc_ctx.clone()) as Arc<dyn lazyllm_core::editor::EditorClient>),
+            lazyllm_tools::handlers::nvim_read_file::NvimReadFileTool::new(Arc::new(ipc_ctx.clone())),
         ));
         chat_service_instance.register_tool(Arc::new(
             lazyllm_tools::handlers::nvim_exec_command::NvimExecCommandTool::new(ipc_tx.clone()),
@@ -177,7 +177,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         chat_service_instance.register_tool(Arc::new(
             lazyllm_tools::handlers::nvim_get_diagnostics::NvimGetDiagnosticsTool::new(
                 ipc_tx.clone(),
-                Arc::new(ipc_ctx.clone()) as Arc<dyn lazyllm_core::editor::EditorClient>,
+                Arc::new(ipc_ctx.clone()),
             ),
         ));
     }
@@ -191,7 +191,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing::info!("RAG | vector_store attached to ChatService");
         }
         guard.register_tool(Arc::new(
-            lazyllm_tools::handlers::background_research::BackgroundResearchTool::new(chat_service.clone()),
+            lazyllm_tools::handlers::background_research::BackgroundResearchTool::new(Arc::new(lazyllm_app::use_cases::chat_management::BackgroundClientAdapter::new(chat_service.clone())) as Arc<dyn lazyllm_tools::tool_trait::BackgroundClient>),
         ));
         // Enable multi-agent mode if experimental flag is set
         guard.enable_multi_agent(global_config.experimental.multi_agent);
@@ -201,7 +201,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         chat_service.clone(),
         &global_config,
         ipc_tx,
-        Arc::new(ipc_ctx.clone()) as Arc<dyn lazyllm_core::editor::EditorClient>,
+        ipc_ctx.clone(),
         tool_permissions.clone(),
     )?;
     tui.run().await?;
