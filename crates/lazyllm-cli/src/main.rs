@@ -3,15 +3,22 @@ use std::sync::Arc;
 
 use clap::Parser;
 use lazyllm_app::use_cases::chat_management::ChatService;
+use lazyllm_app::adapters::{ChatServiceAdapter, SessionManagerAdapter};
 use lazyllm_app::background::worker::BackgroundWorker;
 use lazyllm_app::background::task::BgTask;
 use lazyllm_app::config::global_config::FileConfigRepository;
 use lazyllm_app::editor::ipc_server::{SharedCommandTx, create_shared_tx};
 use lazyllm_app::editor::state::AgentContext;
+use lazyllm_app::session::session_manager::SessionManager;
+use lazyllm_app::session::strategies::{TruncateStrategy, SimpleTokenCounter, SummarizeStrategy, RagCompactStrategy, NoOpStrategy};
 use lazyllm_llm::llm_api::{initialize_background_llm, initialize_llm_components};
 use lazyllm_storage::sqlite_vec_impl::SqliteVecStore;
+use lazyllm_storage::sqlite_storage::SqliteSessionStorage;
 use lazyllm_storage::in_memory::InMemoryChatRepository;
 use lazyllm_storage::types::ChatRepository;
+use lazyllm_core::ports::{ChatPort, SessionPort};
+use lazyllm_core::config::SessionStorageType;
+use lazyllm_core::workspace::WorkspaceState;
 use lazyllm_tui::tui::Tui;
 
 #[derive(Parser)]
@@ -33,6 +40,51 @@ fn setup_panic_hook() {
         tracing::error!("Application panicked: {}", panic_info);
         std::process::exit(1);
     }));
+}
+
+fn build_session_manager(config: &lazyllm_core::config::GlobalConfig) -> Option<SessionManager> {
+    let mut ws = WorkspaceState::load_or_default();
+    let current_dir = std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .to_string_lossy()
+        .to_string();
+    ws.activate_or_register_current_dir(&current_dir);
+
+    let storage: Arc<dyn lazyllm_core::session::StorageBackend> = match &config.session.storage_type {
+        SessionStorageType::Sqlite => {
+            let db_path = ws.active_db_path();
+            if let Some(parent) = db_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match SqliteSessionStorage::new(&db_path) {
+                Ok(raw) => Arc::new(raw),
+                Err(e) => {
+                    tracing::warn!("Failed to init session storage: {}", e);
+                    return None;
+                }
+            }
+        }
+        SessionStorageType::Postgres => {
+            return None;
+        }
+    };
+
+    let token_counter: Arc<dyn lazyllm_core::session::TokenCounter> = Arc::new(SimpleTokenCounter::new());
+    let token_strategy: Arc<dyn lazyllm_core::session::TokenStrategy> =
+        match config.session.token_strategy.as_str() {
+            "summarize" => Arc::new(SummarizeStrategy::new()),
+            "rag_compact" => Arc::new(RagCompactStrategy::new()),
+            "noop" => Arc::new(NoOpStrategy::default()),
+            _ => Arc::new(TruncateStrategy::new()),
+        };
+
+    let manager = SessionManager::new(storage, token_counter, token_strategy)
+        .with_max_tokens(config.session.max_context_tokens.resolve(32768))
+        .with_auto_compact_threshold(config.session.auto_compact_threshold)
+        .with_auto_compact(config.session.auto_compact)
+        .with_workspace(current_dir);
+
+    Some(manager)
 }
 
 #[tokio::main]
@@ -197,8 +249,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         guard.enable_multi_agent(global_config.experimental.multi_agent);
     }
 
-    let tui = Tui::new(
+    // ── Build TUI port adapters ────────────────────────────────────────
+    let chat_port: Arc<dyn ChatPort> = Arc::new(ChatServiceAdapter::new(
         chat_service.clone(),
+        &global_config,
+    ));
+
+    let session_port: Option<Arc<dyn SessionPort>> = build_session_manager(&global_config)
+        .map(|mgr| Arc::new(SessionManagerAdapter::new(mgr)) as Arc<dyn SessionPort>);
+
+    let tui = Tui::new(
+        chat_port,
+        session_port,
         &global_config,
         ipc_tx,
         ipc_ctx.clone(),

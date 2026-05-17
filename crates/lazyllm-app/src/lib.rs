@@ -1,3 +1,4 @@
+pub mod adapters;
 pub mod agents;
 pub mod background;
 pub mod config;

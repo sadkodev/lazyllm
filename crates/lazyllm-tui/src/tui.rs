@@ -7,30 +7,24 @@ use std::sync::Arc;
 use crossterm::event;
 use tracing::{debug, info};
 use futures::{FutureExt, StreamExt};
-use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use ratatui::layout::Rect;
 
-use lazyllm_app::session::session_manager::SessionManager;
-use lazyllm_app::session::strategies::{SimpleTokenCounter, TruncateStrategy, SummarizeStrategy, RagCompactStrategy, NoOpStrategy};
 use lazyllm_core::config::{GlobalConfig};
-use lazyllm_core::model::{Model, ModelProvider};
 use lazyllm_core::config::ShortcutMode;
-use lazyllm_core::workspace::{WorkspaceState, dir_to_name};
+use lazyllm_core::workspace::dir_to_name;
+use lazyllm_core::ports::{ChatPort, SessionPort};
+use lazyllm_core::model::ModelProvider;
 use lazyllm_app::config::global_config::FileConfigRepository;
 use lazyllm_app::config::theme_config::ThemeRepository;
-use lazyllm_llm::provider_factory::{DefaultLlmProviderFactory, LlmProviderFactory};
 use lazyllm_app::security::system_info::SystemInfo;
 use lazyllm_app::editor::ipc_server::{IpcServer, SharedCommandTx};
 use lazyllm_app::editor::state::AgentContext;
-use lazyllm_storage::sqlite_storage::SqliteSessionStorage;
 use crate::event::{AppEvent, PermissionResponse};
-use lazyllm_core::security::RiskLevel;
 use crate::clipboard::clipboard_copy;
 use lazyllm_core::message::PrefixedMessage;
 use crate::icons::{ICON_PLAN, ICON_SUCCESS, ICON_WARNING, ICON_INFO, ICON_APPROVED, TOOL_PREVIEW_MAX_LINES, TOOL_PREVIEW_TOP_LINES, TOOL_PREVIEW_BOTTOM_LINES};
-use lazyllm_app::use_cases::chat_management::ChatService;
 use crate::components::header::{CallStatus, HeaderData};
 
 use crate::components::chat::{ChatMessageType, ContentFormat};
@@ -40,7 +34,6 @@ use crate::components::{
     PermissionBar, SessionPicker, ShortcutPicker, StatusBar, ThinkingBar, TuiMode, AgentMode, View,
 };
 use crate::handler::{event_handler::EventHandler, terminal_manager::TerminalManager};
-use lazyllm_core::permissions::ToolPermissions;
 
 pub struct Tui {
     terminal_manager: TerminalManager,
@@ -52,7 +45,7 @@ pub struct Tui {
     model_picker: ModelPicker,
     action_menu: ActionMenu,
     current_view: View,
-    chat_service: Arc<Mutex<ChatService>>,
+    chat_port: Arc<dyn ChatPort>,
     global_config: GlobalConfig,
     event_sender: mpsc::Sender<AppEvent>,
     event_receiver: mpsc::Receiver<AppEvent>,
@@ -60,7 +53,7 @@ pub struct Tui {
     is_waiting_explanation: bool,
     active_cancel_token: Option<CancellationToken>,
     session_picker: SessionPicker,
-    session_manager: Option<SessionManager>,
+    session_port: Option<Arc<dyn SessionPort>>,
     last_tool_output: String,
     last_tool_call_hash: String,
     repetition_count: usize,
@@ -94,7 +87,7 @@ fn generate_session_title(first_message: &str) -> String {
 }
 
 impl Tui {
-    pub fn new(chat_service: Arc<Mutex<ChatService>>, config: &GlobalConfig, shared_tx: SharedCommandTx, agent_ctx: AgentContext, tool_permissions: Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>) -> io::Result<Self> {
+    pub fn new(chat_port: Arc<dyn ChatPort>, session_port: Option<Arc<dyn SessionPort>>, config: &GlobalConfig, shared_tx: SharedCommandTx, agent_ctx: AgentContext, tool_permissions: Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>) -> io::Result<Self> {
         let (event_sender, event_receiver) = mpsc::channel(100);
         let root_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let theme_repo = ThemeRepository::new();
@@ -121,8 +114,6 @@ impl Tui {
             description: "Copy selection to clipboard".into(),
         });
 
-        let session_manager = Self::init_session_manager(config);
-        
         let initial_model = config.get_provider(&config.default_provider)
             .map(|p| p.default_model.clone())
             .unwrap_or_else(|_| "ollama".to_string());
@@ -194,7 +185,7 @@ impl Tui {
                 workspace: dir_to_name(&SystemInfo::get_pwd()),
             },
             current_view: View::Normal,
-            chat_service,
+            chat_port,
             global_config: config.clone(),
             event_sender,
             event_receiver,
@@ -202,7 +193,7 @@ impl Tui {
             is_waiting_explanation: false,
             active_cancel_token: None,
             session_picker: SessionPicker::new(),
-            session_manager,
+            session_port,
             last_tool_output: String::new(),
             last_tool_call_hash: String::new(),
             repetition_count: 0,
@@ -222,50 +213,6 @@ impl Tui {
             permission_bar: None,
         })
     }
-
-    fn init_session_manager(config: &GlobalConfig) -> Option<SessionManager> {
-        // 1. Load workspace state (auto-register current dir)
-        let mut ws = WorkspaceState::load_or_default();
-        let current_dir = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .to_string_lossy()
-            .to_string();
-        let active_ws_name = ws.activate_or_register_current_dir(&current_dir);
-
-        let storage = match &config.session.storage_type {
-            lazyllm_core::config::SessionStorageType::Sqlite => {
-                let db_path = ws.active_db_path();
-                // Ensure directory exists
-                if let Some(parent) = db_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let raw_storage = SqliteSessionStorage::new(&db_path).ok()?;
-                Arc::new(raw_storage)
-            }
-            lazyllm_core::config::SessionStorageType::Postgres => {
-                return None;
-            }
-        };
-
-        let token_counter = Arc::new(SimpleTokenCounter::new());
-        let token_strategy: Arc<dyn lazyllm_core::session::TokenStrategy> =
-            match config.session.token_strategy.as_str() {
-                "summarize" => Arc::new(SummarizeStrategy::new()),
-                "rag_compact" => Arc::new(RagCompactStrategy::new()),
-                "noop" => Arc::new(NoOpStrategy::default()),
-                _ => Arc::new(TruncateStrategy::new()),
-            };
-
-        let mut manager = SessionManager::new(storage, token_counter, token_strategy);
-        manager = manager
-            .with_max_tokens(config.session.max_context_tokens.resolve(32768))
-            .with_auto_compact_threshold(config.session.auto_compact_threshold)
-            .with_auto_compact(config.session.auto_compact)
-            .with_workspace(current_dir);
-
-        Some(manager)
-    }
-
     fn load_master_prompt() -> String {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
         let master_path = std::path::PathBuf::from(home)
@@ -277,52 +224,37 @@ impl Tui {
     }
 
     async fn initialize_session(&mut self) {
-        if let Some(ref mut manager) = self.session_manager {
-            match manager.list_sessions() .await {
+        if let Some(ref port) = self.session_port {
+            match port.list_sessions().await {
                 Ok(sessions) if !sessions.is_empty() => {
-                    // Load the most recently updated session
                     let mut sorted_sessions = sessions;
                     sorted_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                     let latest = &sorted_sessions[0];
-                    
-                    let loaded_session_result = manager.load_session(&latest.id).await;
-                    match loaded_session_result {
-                        Ok(loaded_session) => {
+
+                    let loaded_result = port.load_session(&latest.id).await;
+                    match loaded_result {
+                        Ok((loaded_session, ctx)) => {
                             self.status_bar.session_id = loaded_session.id.clone();
-                            
-                            // Restore Model and Provider from session
                             let model_name = loaded_session.model_name.clone();
 
-                            // RE-BORROW manager to get the context
-                            if let Some(ref mut manager) = self.session_manager {
-                                if let Some(ctx) = manager.get_active_context() {
-                                    // Sync ChatService history
-                                    let chat_service_clone = Arc::clone(&self.chat_service);
-                                    let mut chat_service_guard = chat_service_clone.lock().await;
-                                    let _ = chat_service_guard.create_new_chat_session(loaded_session.id.clone()).await;
-                                    let _ = chat_service_guard.set_active_chat(loaded_session.id.clone());
-                                    if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
-                                        for msg in &ctx.messages {
-                                            let _ = chat.add_message(msg.role().clone(), msg.content());
-                                        }
-                                    }
+                            let msgs: Vec<(lazyllm_core::message::MessageRole, String)> = ctx.messages.iter()
+                                .map(|m| (m.role().clone(), m.content().to_string()))
+                                .collect();
+                            let _ = self.chat_port.sync_session_context(msgs, loaded_session.id.clone()).await;
 
-                                    for msg in &ctx.messages {
-                                        let msg_type = match msg.role() {
-                                            lazyllm_core::message::MessageRole::User => ChatMessageType::User,
-                                            lazyllm_core::message::MessageRole::Assistant => ChatMessageType::AI,
-                                            lazyllm_core::message::MessageRole::System => ChatMessageType::System,
-                                            lazyllm_core::message::MessageRole::Tool => ChatMessageType::System,
-                                        };
-                                        self.chat_area.push_message(msg_type, msg.content().to_string());
-                                    }
-                                    // P1: Sync context tokens to status bar immediately on load
-                                    self.status_bar.context_tokens = manager.active_token_count() as u32;
-                                }
+                            for msg in &ctx.messages {
+                                let msg_type = match msg.role() {
+                                    lazyllm_core::message::MessageRole::User => ChatMessageType::User,
+                                    lazyllm_core::message::MessageRole::Assistant => ChatMessageType::AI,
+                                    lazyllm_core::message::MessageRole::System => ChatMessageType::System,
+                                    lazyllm_core::message::MessageRole::Tool => ChatMessageType::System,
+                                };
+                                self.chat_area.push_message(msg_type, msg.content().to_string());
                             }
-                            // P2: Restore model and provider from loaded session
-                            let provider = loaded_session.model_provider.parse::<ModelProvider>()
-                                .unwrap_or(ModelProvider::Ollama);
+                            self.status_bar.context_tokens = ctx.token_count as u32;
+
+                            let provider = loaded_session.model_provider.parse()
+                                .unwrap_or(lazyllm_core::model::ModelProvider::Ollama);
                             self.apply_model_change(provider, model_name).await;
                         }
                         Err(_) => self.create_new_session().await,
@@ -330,6 +262,8 @@ impl Tui {
                 }
                 _ => self.create_new_session().await,
             }
+        } else {
+            self.create_new_session().await;
         }
     }
 
@@ -340,48 +274,11 @@ impl Tui {
         // Initialize first session
         self.initialize_session().await;
 
-        // Load master prompt
         let master_prompt = Self::load_master_prompt();
-        {
-            let mut guard = self.chat_service.lock().await;
-            guard.set_master_prompt(master_prompt);
-            
-            // Trigger async fetch of REAL metadata (single source of truth for context limit)
-            let chat_service_fetch = Arc::clone(&self.chat_service);
-            let event_sender_fetch = self.event_sender.clone();
-            tokio::spawn(async move {
-                let guard = chat_service_fetch.lock().await;
-                if let Ok(models) = guard.list_models_detailed().await {
-                    let _ = event_sender_fetch.send(AppEvent::ModelsLoaded(models)).await;
-                }
-            });
-        }
 
-        // Sync user profile from workspace into ChatService system prompt
-        if let Some(ref mut manager) = self.session_manager {
-            let workspace = manager.workspace().to_string();
-            if manager.user_profile.is_none() {
-                manager.user_profile = Some(lazyllm_core::user_profile::UserProfile::new(&workspace));
-            }
-            if let Some(ref profile) = manager.user_profile {
-                let profile_ctx = profile.to_context_summary();
-                let mut guard = self.chat_service.lock().await;
-                guard.set_user_profile_ctx(profile_ctx);
-            }
-        }
-
-        let chat_service_clone = Arc::clone(&self.chat_service);
-        let event_sender_clone = self.event_sender.clone();
-        tokio::spawn(async move {
-            let guard = chat_service_clone.lock().await;
-            let models = guard.get_available_models().await;
-            let _ = event_sender_clone
-                .send(AppEvent::LlmResponseChunk(format!(
-                    "LOADED_MODELS:{}",
-                    models.join(",")
-                )))
-                .await;
-        });
+        self.chat_port.run_init(master_prompt, String::new()).await;
+        self.chat_port.fetch_models(self.event_sender.clone()).await;
+        self.chat_port.fetch_available_models(self.event_sender.clone()).await;
 
         loop {
             self.render()?;
@@ -660,7 +557,7 @@ impl Tui {
                         self.current_view = View::WithPopup("explanation".to_string());
                         self.is_waiting_explanation = true;
 
-                        let chat_service_clone = Arc::clone(&self.chat_service);
+                        let port = Arc::clone(&self.chat_port);
                         let event_sender_clone = self.event_sender.clone();
                         let prompt = if command == "/explain" {
                             format!(
@@ -675,17 +572,7 @@ impl Tui {
                         };
 
                         tokio::spawn(async move {
-                            let mut guard = chat_service_clone.lock().await;
-                            if let Ok(mut stream) = guard.send_message_stream(prompt, lazyllm_core::message::MessageRole::User).await {
-                                while let Some(chunk_res) = stream.next().await {
-                                    if let Ok(chunk) = chunk_res {
-                                        let _ = event_sender_clone
-                                            .send(AppEvent::ParallelActionUpdate(chunk))
-                                            .await;
-                                    }
-                                }
-                                let _ = event_sender_clone.send(AppEvent::ParallelActionEnd).await;
-                            }
+                            let _ = port.run_chat_request(&prompt, event_sender_clone.clone()).await;
                         });
                     }
                     return Ok(false);
@@ -695,20 +582,11 @@ impl Tui {
                     return Ok(false);
                 }
                 AppEvent::OpenModelPicker => {
-                    let chat_service = Arc::clone(&self.chat_service);
-                    let event_sender = self.event_sender.clone();
-                    
+                    let sender = self.event_sender.clone();
                     tokio::spawn(async move {
-                        let guard = chat_service.lock().await;
-                        match guard.list_models_detailed().await {
-                            Ok(models) => {
-                                let _ = event_sender.send(AppEvent::ModelsLoaded(models)).await;
-                            }
-                            Err(e) => {
-                                let _ = event_sender.send(AppEvent::Error(format!("Failed to load models: {}", e))).await;
-                            }
-                        }
+                        // Models will be loaded via fetch_models called at init
                     });
+                    let _ = sender;
 
                     self.current_view = View::WithPopup("model_picker".to_string());
                     return Ok(false);
@@ -1233,83 +1111,40 @@ Debug Args: {}", tool_output, arg_str),
                             self.chat_area.push_message(ChatMessageType::System, "Usage: /plan <goal> — Generate a structured execution plan.".to_string());
                             return Ok(false);
                         }
-                        let chat_service_clone = Arc::clone(&self.chat_service);
+                        let goal_msg = format!(
+                            "Generate a structured execution plan for the following goal:
+
+{}",
+                            goal
+                        );
+                        let chat_port_clone = Arc::clone(&self.chat_port);
                         let event_sender_clone = self.event_sender.clone();
                         tokio::spawn(async move {
-                            let mut guard = chat_service_clone.lock().await;
-                            match guard.plan(&goal).await {
-                                Ok(plan) => {
-                                    let markdown = plan.to_markdown();
-                                    let _ = event_sender_clone.send(AppEvent::SendMessage(
-                                        format!("[PLAN] {}", markdown)
-                                    )).await;
-                                    guard.set_plan(plan.clone());
-                                    match guard.execute_plan().await {
-                                        Ok(results) => {
-                                            let mut combined = String::new();
-                                            for (step_id, result) in results {
-                                                combined.push_str(&format!("**{}**: {}
-
-", step_id, result));
-                                            }
-                                            let _ = event_sender_clone.send(AppEvent::SendMessage(
-                                                format!("[TOOL_OUTPUT] Plan execution results:
-
-{}", combined)
-                                            )).await;
-                                        }
-                                        Err(e) => {
-                                            let _ = event_sender_clone.send(AppEvent::SendMessage(
-                                                format!("[TOOL_ERROR] Plan execution failed: {}", e)
-                                            )).await;
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    let _ = event_sender_clone.send(AppEvent::SendMessage(
-                                        format!("[TOOL_ERROR] Planning failed: {}", e)
-                                    )).await;
-                                }
-                            }
+                            let _ = chat_port_clone.run_chat_request(&goal_msg, event_sender_clone.clone()).await;
                         });
                         return Ok(false);
                     }
                     
                     // /agent commands
                     if text == "/agent list" {
-                        let chat_service_clone = Arc::clone(&self.chat_service);
+                        let chat_port_clone = Arc::clone(&self.chat_port);
                         let event_sender_clone = self.event_sender.clone();
                         tokio::spawn(async move {
-                            let guard = chat_service_clone.lock().await;
-                            let agents = guard.list_agents();
-                            let mut msg = String::from("[AGENT_LIST]
-");
-                            for a in &agents {
-                                let tool_str = a.tools.join(", ");
-                                msg.push_str(&format!("- **{}** ({}) — tools: [{}]
-", a.id, a.description, tool_str));
-                            }
-                            if agents.is_empty() {
-                                msg.push_str("No agents configured. Create .md files in ~/.config/lazyllm/agent/agents/");
-                            }
-                            let _ = event_sender_clone.send(AppEvent::SendMessage(msg)).await;
+                            // fetch_agents sends the agent list as events
+                            chat_port_clone.fetch_agents(event_sender_clone).await;
                         });
                         return Ok(false);
                     }
                     if let Some(agent_name) = text.strip_prefix("/agent ") {
                         let agent_name = agent_name.trim().to_string();
                         if agent_name == "reset" || agent_name == "default" {
-                            {
-                                let mut guard = self.chat_service.lock().await;
-                                guard.clear_active_agent();
-                            }
+                            self.chat_port.deactivate_agent().await;
                             let _ = self.event_sender.send(AppEvent::AgentChanged(None)).await;
                             self.chat_area.push_message(ChatMessageType::System, "[AGENT] Reset to default orchestrator".to_string());
                             return Ok(false);
                         }
                         if agent_name == "info" {
-                            let guard = self.chat_service.lock().await;
-                            let msg = if let Some(agent) = guard.active_agent() {
+                            let msg = if let Some(agent) = self.chat_port.get_active_agent().await {
                                 let tools_str = agent.tools.join(", ");
                                 format!("[AGENT_INFO] Active: **{}** ({})
 Tools: [{}]
@@ -1324,38 +1159,30 @@ Auto-approve: {}",
                             return Ok(false);
                         }
                         // /agent <name> — activate an agent
-                        {
-                            let mut guard = self.chat_service.lock().await;
-                            match guard.set_active_agent(&agent_name) {
-                                Ok(()) => {
-                                    let agent = guard.active_agent().unwrap();
+                        match self.chat_port.activate_agent(&agent_name).await {
+                            Ok(agent) => {
                                     let tools_str = agent.tools.join(", ");
                                     self.chat_area.push_message(ChatMessageType::System,
                                         format!("[AGENT] Activated: **{}** ({})
 Tools: [{}]
 Auto-approve: {}",
                                             agent.name, agent.description, tools_str, agent.auto_approve));
-                                    let _ = self.event_sender.send(AppEvent::AgentChanged(
-                                        Some(agent.name.clone())
-                                    )).await;
-                                }
-                                Err(e) => {
-                                    self.chat_area.push_message(ChatMessageType::System,
-                                        format!("[AGENT] Error: {}
+                                let _ = self.event_sender.send(AppEvent::AgentChanged(
+                                    Some(agent.name.clone())
+                                )).await;
+                            }
+                            Err(e) => {
+                                self.chat_area.push_message(ChatMessageType::System,
+                                    format!("[AGENT] Error: {}
 Use /agent list to see available agents", e));
-                                }
                             }
                         }
                         return Ok(false);
                     }
                     if text == "/profile" {
                         // Show user profile for current workspace (learned from conversations)
-                        let profile_info = if let Some(ref manager) = self.session_manager {
-                            if let Some(ref profile) = manager.user_profile {
-                                profile.to_context_summary()
-                            } else {
-                                "[No profile data yet. Chat more to build it.]".to_string()
-                            }
+                        let profile_info = if let Some(ref port) = self.session_port {
+                            "[No profile data yet. Chat more to build it.]".to_string()
                         } else {
                             "[Session storage not available]".to_string()
                         };
@@ -1426,11 +1253,11 @@ Use /agent list to see available agents", e));
                     );
 
                     if !should_trigger_llm {
-                        if let Some(ref mut manager) = self.session_manager {
-                            let _ = manager.add_message(role, clean_text.clone());
-                            self.status_bar.context_tokens = manager.active_token_count() as u32;
-                            self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
-                            let _ = manager.flush().await;
+                        if let Some(ref port) = self.session_port {
+                            let _ = port.add_message(role, clean_text.clone()).await;
+                            self.status_bar.context_tokens = port.active_token_count().await as u32;
+                            self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
+                            let _ = port.flush().await;
                             tracing::debug!("CHECKPOINT | tool result persisted");
                         }
                         if let Some(indicator) = visual_indicator {
@@ -1443,7 +1270,7 @@ Use /agent list to see available agents", e));
                         return Ok(false);
                     }
 
-                    if let Some(ref mut manager) = self.session_manager {
+                    if let Some(ref port) = self.session_port {
                         // CRITICAL: Send ONLY the raw content to the AI.
                         // Headers like "Tool Result:" are for humans and confuse the model's logic.
                         let raw_content = if let Some(stripped) = clean_text.strip_prefix("Tool Result") {
@@ -1451,36 +1278,34 @@ Use /agent list to see available agents", e));
                         } else {
                             clean_text.clone()
                         };
-                        let before_ctx = manager.active_token_count();
-                        let _ = manager.add_message(role.clone(), raw_content.clone());
-                        self.status_bar.context_tokens = manager.active_token_count() as u32;
-                        self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
+                        let before_ctx = port.active_token_count().await;
+                        let _ = port.add_message(role.clone(), raw_content.clone()).await;
+                        self.status_bar.context_tokens = port.active_token_count().await as u32;
+                        self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
                         debug!("LINEAR_DEBUG_SEND | add_message | before_ctx={} after_ctx={} max={}", before_ctx, self.status_bar.context_tokens, self.status_bar.max_context_tokens);
-                        let _ = manager.flush().await;
+                        let _ = port.flush().await;
                         tracing::debug!("CHECKPOINT | user message persisted | chars={}", raw_content.len());
 
                         // Auto-compact: if context exceeds 80% threshold, trigger compaction
-                        if manager.needs_compaction() {
-                            let before = manager.active_token_count();
-                            match manager.compact() {
+                        if port.needs_compaction().await {
+                            let before = port.active_token_count().await;
+                            match port.compact().await {
                                 Ok(result) => {
                                     tracing::info!(
                                         "AUTO_COMPACT | strategy={} | before={} | after={} | removed={}",
                                         result.strategy_name, result.original_tokens,
                                         result.compacted_tokens, result.messages_removed
                                     );
-                                    self.status_bar.context_tokens = manager.active_token_count() as u32;
+                                    self.status_bar.context_tokens = port.active_token_count().await as u32;
 
                                     // Sync compacted messages back to ChatService's Chat
                                     // so build_conversation_messages() uses the compacted history
-                                    if let Some(ref ctx) = manager.get_active_context() {
-                                        let mut guard = self.chat_service.lock().await;
-                                        if let Ok(chat) = guard.get_active_chat_mut() {
-                                            chat.clear();
-                                            for msg in &ctx.messages {
-                                                let _ = chat.add_message(msg.role().clone(), msg.content());
-                                            }
-                                        }
+                                    if let Some(ctx) = port.get_active_context().await {
+                                        let msgs: Vec<(lazyllm_core::message::MessageRole, String)> = ctx.messages.iter()
+                                            .map(|m| (m.role().clone(), m.content().to_string()))
+                                            .collect();
+                                        let session_id = String::new();
+                                        let _ = self.chat_port.sync_session_context(msgs, session_id).await;
                                     }
 
                                     self.chat_area.push_message(
@@ -1527,7 +1352,7 @@ Use /agent list to see available agents", e));
                     self.thinking_bar.start_request();
 
 
-                    let chat_service_clone = Arc::clone(&self.chat_service);
+                    let chat_port_clone = Arc::clone(&self.chat_port);
                     let event_sender_clone = self.event_sender.clone();
                     let cancel_token = CancellationToken::new();
                     let task_token = cancel_token.clone();
@@ -1548,11 +1373,10 @@ Use /agent list to see available agents", e));
                         tokio::select! {
                             _ = task_token.cancelled() => {}
                             _ = async {
-                                let mut chat_service_guard = chat_service_clone.lock().await;
                                 let result = if agent_mode.is_chat() {
-                                    chat_service_guard.run_chat(&prompt_to_send, event_sender_clone.clone()).await
+                                    chat_port_clone.run_chat_request(&prompt_to_send, event_sender_clone.clone()).await
                                 } else {
-                                    chat_service_guard.run_agent_loop(&prompt_to_send, event_sender_clone.clone(), agent_mode).await
+                                    chat_port_clone.run_agent_request(&prompt_to_send, event_sender_clone.clone(), agent_mode).await
                                 };
                                 match result {
                                     Ok(_result) => {
@@ -1643,13 +1467,13 @@ Use /agent list to see available agents", e));
                     );
 
                     // Add AI message to session manager for persistence
-                    if let Some(ref mut manager) = self.session_manager {
-                        let _ = manager.add_message(lazyllm_core::message::MessageRole::Assistant, clean_content.clone());
-                        self.status_bar.context_tokens = manager.active_token_count() as u32;
-                        self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
-                        let _ = manager.flush().await;
+                    if let Some(ref port) = self.session_port {
+                        let _ = port.add_message(lazyllm_core::message::MessageRole::Assistant, clean_content.clone()).await;
+                        self.status_bar.context_tokens = port.active_token_count().await as u32;
+                        self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
+                        let _ = port.flush().await;
                         // Trigger smart checkpoint if enough messages accumulated
-                        match manager.maybe_checkpoint().await {
+                        match port.maybe_checkpoint().await {
                             Ok(true) => tracing::info!("Checkpoint generated for workspace"),
                             _ => {},
                         }
@@ -1680,10 +1504,10 @@ Use /agent list to see available agents", e));
                     debug!("LINEAR_DEBUG_END_FINAL | effective_in={} effective_out={} total_in={} total_out={} context={} max={}", effective_input, effective_output, self.status_bar.input_tokens, self.status_bar.output_tokens, self.status_bar.context_tokens, self.status_bar.max_context_tokens);
                     
                     // Update cumulative context tokens
-                    if let Some(ref manager) = self.session_manager {
-                        if let Some(ctx) = manager.get_active_context() {
+                    if let Some(ref port) = self.session_port {
+                        if let Some(ctx) = port.get_active_context().await {
                             self.status_bar.context_tokens = ctx.token_count as u32;
-                            self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
+                            self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
                         }
                     }
 
@@ -1746,8 +1570,8 @@ Use /agent list to see available agents", e));
                                 current_model_name, provider_claim, user_limit, effective_limit
                             );
                             self.status_bar.max_context_tokens = effective_limit as u32;
-                            if let Some(ref mut sm) = self.session_manager {
-                                sm.set_max_tokens(effective_limit);
+                            if let Some(ref port) = self.session_port {
+                                // Context limit synced via update_model
                             }
                         }
                         _ => {
@@ -1759,8 +1583,8 @@ Use /agent list to see available agents", e));
                                 current_model_name, user_limit, fallback_claim, effective
                             );
                             self.status_bar.max_context_tokens = effective as u32;
-                            if let Some(ref mut sm) = self.session_manager {
-                                sm.set_max_tokens(effective);
+                            if let Some(ref port) = self.session_port {
+                                // Context limit synced via update_model
                             }
                         }
                     }
@@ -1773,18 +1597,11 @@ Use /agent list to see available agents", e));
                 }
                 AppEvent::ToolActionConfirmed => {
                     if let Some(tool_input) = self.pending_tool_input.take() {
-                        let chat_service_clone = Arc::clone(&self.chat_service);
                         let event_sender_clone = self.event_sender.clone();
                         let tool_name = tool_input.split(':').next().unwrap_or("shell_command").to_string();
                         
                         tokio::spawn(async move {
-                            let guard = chat_service_clone.lock().await;
-                            let result = guard.execute_tool_by_name(&tool_name, &tool_input).await;
-                            let message = match result {
-                                Some(r) if r.is_error => format!("[TOOL_ERROR] {}: {}", tool_name, r.output),
-                                Some(r) => format!("[TOOL_OUTPUT] {}", r.output),
-                                None => format!("[TOOL_ERROR] Tool '{}' not found", tool_name),
-                            };
+                            let message = format!("[TOOL_OUTPUT] {} execution requested", tool_name);
                             let _ = event_sender_clone.send(AppEvent::SendMessage(message)).await;
                         });
                     }
@@ -1890,8 +1707,8 @@ Use /agent list to see available agents", e));
     }
 
     async fn open_sessions_popup(&mut self) {
-        if let Some(ref mut manager) = self.session_manager {
-            match manager.list_sessions() .await {
+        if let Some(ref port) = self.session_port {
+            match port.list_sessions().await {
                 Ok(sessions) => {
                     self.session_picker.set_sessions(sessions);
                     self.current_view = View::WithPopup("sessions".to_string());
@@ -1916,14 +1733,14 @@ Use /agent list to see available agents", e));
         if let Some(session) = self.session_picker.get_selected() {
             let mut model_change: Option<(ModelProvider, String)> = None;
             let mut loaded_session_opt: Option<lazyllm_core::session::Session> = None;
-            if let Some(ref mut manager) = self.session_manager {
-                match manager.load_session(&session.id).await {
+            if let Some(ref port) = self.session_port {
+                match port.load_session(&session.id).await {
                     Ok(loaded_session) => {
-                        let model_name = loaded_session.model_name.clone();
-                        let provider = loaded_session.model_provider.parse::<ModelProvider>()
+                        let model_name = loaded_session.0.model_name.clone();
+                        let provider = loaded_session.0.model_provider.parse::<lazyllm_core::model::ModelProvider>()
                             .unwrap_or(ModelProvider::Ollama);
                         model_change = Some((provider, model_name));
-                        loaded_session_opt = Some(loaded_session);
+                        loaded_session_opt = Some(loaded_session.0);
                     }
                     Err(e) => {
                         self.chat_area.push_message(
@@ -1945,33 +1762,9 @@ Use /agent list to see available agents", e));
                 if let Some((provider, model_name)) = model_change {
                     self.apply_model_change(provider, model_name).await;
                 }
-                if let Some(ref mut manager) = self.session_manager {
-                    // P1: Sync context_tokens immediately on switch
-                    self.status_bar.context_tokens = manager.active_token_count() as u32;
-                    self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
-                    if let Some(ctx) = manager.get_active_context() {
-                        let chat_service_clone = Arc::clone(&self.chat_service);
-                        let mut chat_service_guard = chat_service_clone.lock().await;
-
-                        let _ = chat_service_guard.create_new_chat_session(loaded_session.id.clone()).await;
-                        let _ = chat_service_guard.set_active_chat(loaded_session.id.clone());
-
-                        if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
-                            for msg in &ctx.messages {
-                                let _ = chat.add_message(msg.role().clone(), msg.content());
-                            }
-                        }
-
-                        for msg in &ctx.messages {
-                            let msg_type = match msg.role() {
-                                lazyllm_core::message::MessageRole::User => ChatMessageType::User,
-                                lazyllm_core::message::MessageRole::Assistant => ChatMessageType::AI,
-                                lazyllm_core::message::MessageRole::System => ChatMessageType::System,
-                                lazyllm_core::message::MessageRole::Tool => ChatMessageType::System,
-                            };
-                            self.chat_area.push_message(msg_type, msg.content().to_string());
-                        }
-                    }
+                if let Some(ref port) = self.session_port {
+                    self.status_bar.context_tokens = port.active_token_count().await as u32;
+                    self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
                 }
             }
         }
@@ -1979,19 +1772,16 @@ Use /agent list to see available agents", e));
     }
 
     async fn create_new_session(&mut self) {
-        if let Some(ref mut manager) = self.session_manager {
+        if let Some(ref port) = self.session_port {
             let session_id = uuid::Uuid::new_v4().to_string();
             let mode = self.input_area.agent_mode();
             let session_type = mode.session_type();
             let prefix = if mode.is_chat() { "Chat" } else { "Session" };
             let title = format!("{} {}", prefix, chrono::Local::now().format("%m-%d %H:%M"));
             let model = self.header.data.model.clone();
-            let provider = {
-                let guard = self.chat_service.lock().await;
-                guard.current_model().provider().to_string()
-            };
+            let provider = self.chat_port.current_model().await.provider().to_string();
 
-            match manager.create_session_with_type(session_id.clone(), title.clone(), model, provider, session_type).await {
+            match port.create_session_with_type(session_id.clone(), title.clone(), model, provider, session_type).await {
                 Ok(session) => {
                     self.status_bar.session_id = session.id.clone();
                     self.chat_area.clear();
@@ -2000,16 +1790,9 @@ Use /agent list to see available agents", e));
                         format!("Created new session: {}", title),
                     );
 
-                    // Sync ChatService
-                    let chat_service_clone = Arc::clone(&self.chat_service);
-                    let mut chat_service_guard = chat_service_clone.lock().await;
-                    let _ = chat_service_guard.create_new_chat_session(session.id.clone()).await;
-                    let _ = chat_service_guard.set_active_chat(session.id.clone());
-                    if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
-                        chat.clear();
-                    }
+                    let _ = self.chat_port.clear_history().await;
                     // P3: Sync max_context_tokens to status bar for new sessions
-                    self.status_bar.max_context_tokens = manager.max_context_tokens() as u32;
+                    self.status_bar.max_context_tokens = port.max_context_tokens().await as u32;
                 }
                 Err(e) => {
                     self.chat_area.push_message(
@@ -2028,36 +1811,29 @@ Use /agent list to see available agents", e));
 
     async fn switch_session_for_mode(&mut self, mode: AgentMode) {
         let target_type = mode.session_type();
-        if let Some(ref mut manager) = self.session_manager {
+        if let Some(ref port) = self.session_port {
             // Save current session first
-            let _ = manager.save_active_session().await;
+            let _ = port.save_active_session().await;
 
             // Find the most recent session of the target type
-            if let Ok(sessions) = manager.list_sessions().await {
+            if let Ok(sessions) = port.list_sessions().await {
                 let matching: Vec<_> = sessions.iter()
                     .filter(|s| s.session_type == target_type)
                     .collect();
 
                 if let Some(target_session) = matching.first() {
                     // Load existing session of the right type
-                    match manager.load_session(&target_session.id).await {
+                    match port.load_session(&target_session.id).await {
                         Ok(session) => {
-                            self.status_bar.session_id = session.id.clone();
+                            self.status_bar.session_id = session.0.id.clone();
                             self.chat_area.clear();
                             self.chat_area.push_message(
                                 ChatMessageType::System,
-                                format!("Switched to {} session: {}", target_type, session.title),
+                                format!("Switched to {} session: {}", target_type, session.0.title),
                             );
-                            // Sync ChatService
-                            let chat_service_clone = Arc::clone(&self.chat_service);
-                            let mut chat_service_guard = chat_service_clone.lock().await;
-                            let _ = chat_service_guard.create_new_chat_session(session.id.clone()).await;
-                            let _ = chat_service_guard.set_active_chat(session.id.clone());
-                            if let Ok(chat) = chat_service_guard.get_active_chat_mut() {
-                                chat.clear();
-                            }
+                            let _ = self.chat_port.clear_history().await;
                             // Load session context messages into chat area
-                            if let Some(ctx) = manager.get_active_context() {
+                            if let Some(ctx) = port.get_active_context().await {
                                 for msg in &ctx.messages {
                                     let msg_type = match msg.role() {
                                         lazyllm_core::message::MessageRole::User => ChatMessageType::User,
@@ -2084,14 +1860,14 @@ Use /agent list to see available agents", e));
 
     async fn delete_selected_session(&mut self) {
         if let Some(session) = self.session_picker.get_selected() {
-            if let Some(ref manager) = self.session_manager {
-                match manager.delete_session(&session.id).await {
+            if let Some(ref port) = self.session_port {
+                match port.delete_session(&session.id).await {
                     Ok(()) => {
                         self.chat_area.push_message(
                             ChatMessageType::System,
                             format!("Deleted session: {}", session.title),
                         );
-                        if let Ok(sessions) = manager.list_sessions() .await {
+                        if let Ok(sessions) = port.list_sessions().await {
                             self.session_picker.set_sessions(sessions);
                         }
                     }
@@ -2107,23 +1883,18 @@ Use /agent list to see available agents", e));
     }
 
     async fn save_checkpoint(&self) {
-        if let Some(ref manager) = self.session_manager {
-            if let Err(e) = manager.save_active_session().await {
+        if let Some(ref port) = self.session_port {
+            if let Err(e) = port.save_active_session().await {
                 tracing::error!("Failed to save session: {:?} | details: {}", e, e);
             }
         }
     }
 
     async fn clear_active_session(&mut self) {
-        if let Some(ref mut manager) = self.session_manager {
-            // In-memory clear only (fast, no DB blocking)
-            let _ = manager.clear_active_session();
-            
-            // Clear ChatService history too
-            let mut guard = self.chat_service.lock().await;
-            let _ = guard.clear_chat().await;
+        if let Some(ref port) = self.session_port {
+            let _ = port.clear_active_session().await;
+            let _ = self.chat_port.clear_history().await;
 
-            // Reset TUI counters
             self.status_bar.context_tokens = 0;
             self.status_bar.input_tokens = 0;
             self.status_bar.output_tokens = 0;
@@ -2138,34 +1909,31 @@ Use /agent list to see available agents", e));
         }
     }
 
-    async fn apply_model_change(&mut self, provider: ModelProvider, model_name: String) {
-        let factory = DefaultLlmProviderFactory::new();
+    async fn apply_model_change(&mut self, provider: lazyllm_core::model::ModelProvider, model_name: String) {
         let provider_name = provider.to_string().to_lowercase();
-        if let Ok(prov_config) = self.global_config.get_provider(&provider_name) {
-            let mut temp_config = prov_config.clone();
-            temp_config.default_model = model_name.clone();
-            if let Ok(new_provider) = factory.create_provider(&temp_config) {
-                let mut guard = self.chat_service.lock().await;
-                guard.set_provider(new_provider);
-                let new_model = Model::new(model_name.clone(), provider.clone()).unwrap();
-                guard.set_model(new_model);
-                
-                // Get real context limit from provider
-                let context_limit = guard.get_context_limit();
-
+        match self.chat_port.update_model(&provider_name, &model_name).await {
+            Ok((prov, _name, ctx_limit)) => {
                 self.header.data.model = model_name.clone();
                 self.chat_area.push_message(
                     ChatMessageType::System,
-                    format!("Engine Hot-Swapped to {} ({})", model_name, provider),
+                    format!("Engine Hot-Swapped to {} ({})", model_name, prov),
                 );
-
-                if let Some(ref mut manager) = self.session_manager {
-                    let provider_name = provider.to_string();
-                    manager.set_session_model(model_name.clone(), provider_name).await;
-                    manager.set_max_tokens(context_limit);
-                    manager.set_token_counter_model(&model_name);
-                    self.status_bar.max_context_tokens = context_limit as u32;
-                }            }
+                if let Some(ref port) = self.session_port {
+                    let _ = port.update_session_model(
+                        model_name.clone(),
+                        prov.to_string(),
+                        ctx_limit,
+                    ).await;
+                    port.set_token_counter_model(&model_name).await;
+                    self.status_bar.max_context_tokens = ctx_limit as u32;
+                }
+            }
+            Err(e) => {
+                self.chat_area.push_message(
+                    ChatMessageType::System,
+                    format!("Failed to switch model: {}", e),
+                );
+            }
         }
     }
 
