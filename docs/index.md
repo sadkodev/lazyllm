@@ -13,6 +13,12 @@ Welcome to the LazyLLM documentation. LazyLLM is a command-line interface tool f
 - [Utility Module](modules/util.md) - Helper functions and types
 - [API Reference](api/chat_service.md) - Detailed ChatService API documentation
 
+## Guides
+
+- [Configuration](guides/configuration.md) - How to configure LazyLLM
+- [Getting Started](guides/getting_started.md) - First steps with LazyLLM
+- [Base64 Image Strategies](guides/base64_image_strategies.md) - Best practices for sending images to LLMs
+
 ## Getting Started
 
 See the [README.md](../README.md) for basic usage instructions.

@@ -5,37 +5,43 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crossterm::event;
-use tracing::{debug, info};
 use futures::{FutureExt, StreamExt};
+use ratatui::layout::Rect;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use ratatui::layout::Rect;
+use tracing::{debug, info};
 
-use lazyllm_core::config::{GlobalConfig};
-use lazyllm_core::config::ShortcutMode;
-use lazyllm_core::workspace::dir_to_name;
-use lazyllm_core::ports::{ChatPort, SessionPort};
-use lazyllm_core::model::ModelProvider;
+use crate::clipboard::clipboard_copy;
+use crate::components::header::{CallStatus, HeaderData};
+use crate::event::{AppEvent, PermissionResponse};
+use crate::icons::{
+    ICON_APPROVED, ICON_INFO, ICON_PLAN, ICON_SUCCESS, ICON_WARNING, TOOL_PREVIEW_BOTTOM_LINES,
+    TOOL_PREVIEW_MAX_LINES, TOOL_PREVIEW_TOP_LINES,
+};
 use lazyllm_app::config::global_config::FileConfigRepository;
 use lazyllm_app::config::theme_config::ThemeRepository;
-use lazyllm_app::security::system_info::SystemInfo;
 use lazyllm_app::editor::ipc_server::{IpcServer, SharedCommandTx};
 use lazyllm_app::editor::state::AgentContext;
-use crate::event::{AppEvent, PermissionResponse};
-use crate::clipboard::clipboard_copy;
+use lazyllm_app::security::system_info::SystemInfo;
+use lazyllm_core::config::GlobalConfig;
+use lazyllm_core::config::ShortcutMode;
 use lazyllm_core::message::PrefixedMessage;
-use crate::icons::{ICON_PLAN, ICON_SUCCESS, ICON_WARNING, ICON_INFO, ICON_APPROVED, TOOL_PREVIEW_MAX_LINES, TOOL_PREVIEW_TOP_LINES, TOOL_PREVIEW_BOTTOM_LINES};
-use crate::components::header::{CallStatus, HeaderData};
+use lazyllm_core::model::ModelProvider;
+use lazyllm_core::ports::{ChatPort, SessionPort};
+use lazyllm_core::workspace::dir_to_name;
 
 use crate::components::chat::{ChatMessageType, ContentFormat};
-use crate::controllers::{CommandsController, SessionController, ModelController, MessageProcessor};
 use crate::components::thinking_bar::ModelState;
 use crate::components::{
-    ActionItem, ActionMenu, AgentStatus, ChatArea, Header, InputArea, LayoutManager, ModelPicker,
-    PermissionBar, SessionPicker, ShortcutPicker, StatusBar, ThinkingBar, TuiMode, AgentMode, View,
+    ActionItem, ActionMenu, AgentMode, AgentStatus, ChatArea, Header, InputArea, LayoutManager,
+    ModelPicker, PermissionBar, SessionPicker, ShortcutPicker, StatusBar, ThinkingBar, TuiMode,
+    View,
 };
-use crate::handler::terminal_manager::TerminalManager;
+use crate::controllers::{
+    CommandsController, MessageProcessor, ModelController, SessionController,
+};
 use crate::handle;
+use crate::handler::terminal_manager::TerminalManager;
 
 pub struct Tui {
     pub(crate) terminal_manager: TerminalManager,
@@ -68,7 +74,8 @@ pub struct Tui {
     pub(crate) agent_ctx: AgentContext,
     pub(crate) shared_tx: Option<SharedCommandTx>,
     pub(crate) agent_status: AgentStatus,
-    pub(crate) tool_permissions: Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>,
+    pub(crate) tool_permissions:
+        Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>,
     pub(crate) pending_permission_tx: Option<tokio::sync::oneshot::Sender<PermissionResponse>>,
     pub(crate) permission_bar: Option<PermissionBar>,
 }
@@ -93,13 +100,22 @@ fn generate_session_title(first_message: &str) -> String {
 }
 
 impl Tui {
-    pub fn new(chat_port: Arc<dyn ChatPort>, session_port: Option<Arc<dyn SessionPort>>, config: &GlobalConfig, shared_tx: SharedCommandTx, agent_ctx: AgentContext, tool_permissions: Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>) -> io::Result<Self> {
+    pub fn new(
+        chat_port: Arc<dyn ChatPort>,
+        session_port: Option<Arc<dyn SessionPort>>,
+        config: &GlobalConfig,
+        shared_tx: SharedCommandTx,
+        agent_ctx: AgentContext,
+        tool_permissions: Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>,
+    ) -> io::Result<Self> {
         let (event_sender, event_receiver) = mpsc::channel(100);
         let root_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let theme_repo = ThemeRepository::new();
         let theme = theme_repo.load(&config.ui.theme);
 
-        let mut action_items: Vec<ActionItem> = config.commands.slash_commands
+        let mut action_items: Vec<ActionItem> = config
+            .commands
+            .slash_commands
             .iter()
             .filter(|c| c.is_ai_agent)
             .map(|c| ActionItem {
@@ -120,7 +136,8 @@ impl Tui {
             description: "Copy selection to clipboard".into(),
         });
 
-        let initial_model = config.get_provider(&config.default_provider)
+        let initial_model = config
+            .get_provider(&config.default_provider)
             .map(|p| p.default_model.clone())
             .unwrap_or_else(|_| "ollama".to_string());
 
@@ -216,7 +233,7 @@ impl Tui {
                 dirs::config_dir()
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join("lazyllm")
-                    .join("lazyllm.toml")
+                    .join("lazyllm.toml"),
             ),
             pending_tool_input: None,
             agent_status,
@@ -227,11 +244,11 @@ impl Tui {
     }
     fn load_master_prompt() -> String {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        let master_path = std::path::PathBuf::from(home)
-            .join(".config/lazyllm/agent/MASTER.md");
-        
+        let master_path = std::path::PathBuf::from(home).join(".config/lazyllm/agent/MASTER.md");
+
         std::fs::read_to_string(master_path).unwrap_or_else(|_| {
-            "# Master Prompt\nYou are LazyLLM, a specialized software engineering assistant.".to_string()
+            "# Master Prompt\nYou are LazyLLM, a specialized software engineering assistant."
+                .to_string()
         })
     }
 
@@ -240,10 +257,16 @@ impl Tui {
             self.status_bar.session_id = result.session.id.clone();
             let model_name = result.session.model_name.clone();
 
-            let msgs: Vec<(lazyllm_core::message::MessageRole, String)> = result.context.messages.iter()
+            let msgs: Vec<(lazyllm_core::message::MessageRole, String)> = result
+                .context
+                .messages
+                .iter()
                 .map(|m| (m.role().clone(), m.content().to_string()))
                 .collect();
-            let _ = self.chat_port.sync_session_context(msgs, result.session.id.clone()).await;
+            let _ = self
+                .chat_port
+                .sync_session_context(msgs, result.session.id.clone())
+                .await;
 
             for msg in &result.context.messages {
                 let msg_type = match msg.role() {
@@ -252,11 +275,15 @@ impl Tui {
                     lazyllm_core::message::MessageRole::System => ChatMessageType::System,
                     lazyllm_core::message::MessageRole::Tool => ChatMessageType::System,
                 };
-                self.chat_area.push_message(msg_type, msg.content().to_string());
+                self.chat_area
+                    .push_message(msg_type, msg.content().to_string());
             }
             self.status_bar.context_tokens = result.token_count as u32;
 
-            let provider = result.session.model_provider.parse()
+            let provider = result
+                .session
+                .model_provider
+                .parse()
                 .unwrap_or(lazyllm_core::model::ModelProvider::Ollama);
             self.apply_model_change(provider, model_name).await;
         } else {
@@ -274,7 +301,9 @@ impl Tui {
         let master_prompt = ModelController::load_master_prompt().await;
         self.model_ctrl.initialize(master_prompt).await;
         self.chat_port.fetch_models(self.event_sender.clone()).await;
-        self.chat_port.fetch_available_models(self.event_sender.clone()).await;
+        self.chat_port
+            .fetch_available_models(self.event_sender.clone())
+            .await;
 
         loop {
             self.render()?;
@@ -476,7 +505,12 @@ impl Tui {
                         thinking_bar,
                         chat_width,
                     );
-                    LayoutManager::render_confirmation_popup(f, self.pending_tool_input.as_ref(), &tool_name, f.area());
+                    LayoutManager::render_confirmation_popup(
+                        f,
+                        self.pending_tool_input.as_ref(),
+                        &tool_name,
+                        f.area(),
+                    );
                 }
                 View::PermissionPrompt => {
                     LayoutManager::render_main_ui(
@@ -511,7 +545,13 @@ impl Tui {
                     );
                     let mode = self.shortcut_picker.current_mode;
                     let bindings = input_area.shortcut_engine.all_bindings_for_mode(mode);
-                    self.shortcut_picker.render(f, f.area(), &self.status_bar.theme, &self.status_bar.icons, &bindings);
+                    self.shortcut_picker.render(
+                        f,
+                        f.area(),
+                        &self.status_bar.theme,
+                        &self.status_bar.icons,
+                        &bindings,
+                    );
                 }
             }
         })?;
@@ -525,8 +565,13 @@ impl Tui {
         Box::pin(async move {
             let result = match event {
                 AppEvent::StopSignal => handle::stream_events::handle_stop_signal(self),
-                AppEvent::LlmResponseChunk(chunk) => handle::stream_events::handle_llm_chunk(self, chunk),
-                AppEvent::LlmResponseEnd { input_tokens, output_tokens } => handle::stream_events::handle_llm_end(self, input_tokens, output_tokens).await,
+                AppEvent::LlmResponseChunk(chunk) => {
+                    handle::stream_events::handle_llm_chunk(self, chunk)
+                }
+                AppEvent::LlmResponseEnd {
+                    input_tokens,
+                    output_tokens,
+                } => handle::stream_events::handle_llm_end(self, input_tokens, output_tokens).await,
                 AppEvent::Tick => handle::stream_events::handle_tick(self),
                 AppEvent::Error(e) => handle::stream_events::handle_error(self, e),
                 AppEvent::Mouse(mouse) => handle::stream_events::handle_mouse(self, mouse),
@@ -545,7 +590,10 @@ impl Tui {
                 self.current_view = View::WithPopup("sessions".to_string());
             }
             Err(e) => {
-                self.chat_area.push_message(ChatMessageType::System, format!("Failed to load sessions: {}", e));
+                self.chat_area.push_message(
+                    ChatMessageType::System,
+                    format!("Failed to load sessions: {}", e),
+                );
                 self.current_view = View::Normal;
             }
         }
@@ -561,14 +609,21 @@ impl Tui {
                         ChatMessageType::System,
                         format!("Switched to session: {}", result.session.title),
                     );
-                    let provider = result.session.model_provider.parse::<lazyllm_core::model::ModelProvider>()
+                    let provider = result
+                        .session
+                        .model_provider
+                        .parse::<lazyllm_core::model::ModelProvider>()
                         .unwrap_or(ModelProvider::Ollama);
-                    self.apply_model_change(provider, result.session.model_name).await;
+                    self.apply_model_change(provider, result.session.model_name)
+                        .await;
                     self.status_bar.context_tokens = result.token_count as u32;
                     self.status_bar.max_context_tokens = result.max_tokens as u32;
                 }
                 Err(e) => {
-                    self.chat_area.push_message(ChatMessageType::System, format!("Failed to load session: {}", e));
+                    self.chat_area.push_message(
+                        ChatMessageType::System,
+                        format!("Failed to load session: {}", e),
+                    );
                 }
             }
         }
@@ -584,7 +639,17 @@ impl Tui {
         let model = self.header.data.model.clone();
         let provider = self.chat_port.current_model().await.provider().to_string();
 
-        match self.session_ctrl.create_new_session(session_id.clone(), title.clone(), model, provider, session_type).await {
+        match self
+            .session_ctrl
+            .create_new_session(
+                session_id.clone(),
+                title.clone(),
+                model,
+                provider,
+                session_type,
+            )
+            .await
+        {
             Ok(session) => {
                 self.status_bar.session_id = session.id.clone();
                 self.chat_area.clear();
@@ -612,7 +677,10 @@ impl Tui {
             self.chat_area.clear();
             self.chat_area.push_message(
                 ChatMessageType::System,
-                format!("Switched to {} session: {}", target_type, result.session.title),
+                format!(
+                    "Switched to {} session: {}",
+                    target_type, result.session.title
+                ),
             );
             let _ = self.chat_port.clear_history().await;
             for msg in &result.context.messages {
@@ -622,7 +690,8 @@ impl Tui {
                     lazyllm_core::message::MessageRole::System => ChatMessageType::System,
                     lazyllm_core::message::MessageRole::Tool => ChatMessageType::System,
                 };
-                self.chat_area.push_message(msg_type, msg.content().to_string());
+                self.chat_area
+                    .push_message(msg_type, msg.content().to_string());
             }
         } else {
             self.create_new_session().await;
@@ -640,7 +709,10 @@ impl Tui {
                     self.session_picker.set_sessions(sessions);
                 }
                 Err(e) => {
-                    self.chat_area.push_message(ChatMessageType::System, format!("Failed to delete session: {}", e));
+                    self.chat_area.push_message(
+                        ChatMessageType::System,
+                        format!("Failed to delete session: {}", e),
+                    );
                 }
             }
         }
@@ -663,28 +735,43 @@ impl Tui {
         self.chat_area.clear();
         self.chat_area.push_message(
             ChatMessageType::System,
-            "Session cleared and context reset".to_string()
+            "Session cleared and context reset".to_string(),
         );
     }
 
-    pub(crate) async fn apply_model_change(&mut self, provider: lazyllm_core::model::ModelProvider, model_name: String) {
+    pub(crate) async fn apply_model_change(
+        &mut self,
+        provider: lazyllm_core::model::ModelProvider,
+        model_name: String,
+    ) {
         match self.model_ctrl.switch_model(provider, &model_name).await {
             Ok(result) => {
                 self.header.data.model = result.model_name.clone();
                 self.chat_area.push_message(
                     ChatMessageType::System,
-                    format!("Engine Hot-Swapped to {} ({})", result.model_name, result.provider),
+                    format!(
+                        "Engine Hot-Swapped to {} ({})",
+                        result.model_name, result.provider
+                    ),
                 );
-                let _ = self.session_ctrl.update_session_model(
-                    result.model_name.clone(),
-                    result.provider.to_string(),
-                    result.context_limit,
-                ).await;
-                self.session_ctrl.set_token_counter_model(&result.model_name).await;
+                let _ = self
+                    .session_ctrl
+                    .update_session_model(
+                        result.model_name.clone(),
+                        result.provider.to_string(),
+                        result.context_limit,
+                    )
+                    .await;
+                self.session_ctrl
+                    .set_token_counter_model(&result.model_name)
+                    .await;
                 self.status_bar.max_context_tokens = result.context_limit as u32;
             }
             Err(e) => {
-                self.chat_area.push_message(ChatMessageType::System, format!("Failed to switch model: {}", e));
+                self.chat_area.push_message(
+                    ChatMessageType::System,
+                    format!("Failed to switch model: {}", e),
+                );
             }
         }
     }
@@ -699,32 +786,39 @@ impl Tui {
                     cfg.normal.show_help,
                     cfg.normal.quit,
                     cfg.normal.open_model_picker,
-                    if cfg.normal.open_shortcut_editor.starts_with("Ctrl+") { "Ctrl" } else { "" }
+                    if cfg.normal.open_shortcut_editor.starts_with("Ctrl+") {
+                        "Ctrl"
+                    } else {
+                        ""
+                    }
                 )
             }
             (View::Normal, TuiMode::Insert) => {
                 let cfg = &self.input_area.shortcut_engine.config();
                 format!(
                     "{}: Send | {}: NewLine | {}: Normal",
-                    cfg.insert.send_message,
-                    cfg.insert.new_line,
-                    cfg.insert.enter_normal
+                    cfg.insert.send_message, cfg.insert.new_line, cfg.insert.enter_normal
                 )
             }
             (View::Normal, TuiMode::Visual) => {
                 let cfg = &self.input_area.shortcut_engine.config();
                 format!(
                     "y: Copy | {}: Normal | {}: Search",
-                    cfg.visual.enter_normal,
-                    cfg.visual.open_search
+                    cfg.visual.enter_normal, cfg.visual.open_search
                 )
             }
             (View::Normal, TuiMode::Command) => "Enter: Execute | Esc: Cancel".to_string(),
             (View::Help, _) => "Esc: Back to Normal".to_string(),
             (View::WithPopup(_), _) => "Enter/Esc: Close".to_string(),
-            (View::PermissionPrompt, _) => "[y] Allow once | [a] Always allow | [n] Never | [Esc] Deny once".to_string(),
-            (View::SessionList, _) => "↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close".to_string(),
-            (View::ShortcutEditor, _) => "Tab: Switch Mode | Enter: Rebind | Esc: Close".to_string(),
+            (View::PermissionPrompt, _) => {
+                "[y] Allow once | [a] Always allow | [n] Never | [Esc] Deny once".to_string()
+            }
+            (View::SessionList, _) => {
+                "↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close".to_string()
+            }
+            (View::ShortcutEditor, _) => {
+                "Tab: Switch Mode | Enter: Rebind | Esc: Close".to_string()
+            }
             _ => "".to_string(),
         };
         let mut hint_text = hint_text;
@@ -733,7 +827,12 @@ impl Tui {
         if self.current_view == View::WithPopup("model_picker".to_string()) {
             hint_text = format!(
                 "{} | Enter: Select | Esc: Normal",
-                self.input_area.shortcut_engine.config().normal.open_model_picker.clone()
+                self.input_area
+                    .shortcut_engine
+                    .config()
+                    .normal
+                    .open_model_picker
+                    .clone()
             );
         } else if self.current_view == View::SessionList
             || self.current_view == View::WithPopup("sessions".to_string())
