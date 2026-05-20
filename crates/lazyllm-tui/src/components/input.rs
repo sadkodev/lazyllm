@@ -41,7 +41,16 @@ pub struct InputArea {
     available_height: u16,
     content_lines: usize,
     desired_col: Option<u16>,
-    paste_line_count: Option<usize>,
+    paste_markers: Vec<PasteMarker>,
+}
+
+#[derive(Debug, Clone)]
+struct PasteMarker {
+    start: usize,
+    end: usize,
+    badge_text: String,
+    content: String,
+    color: Color,
 }
 
 impl InputArea {
@@ -71,7 +80,7 @@ impl InputArea {
             available_height: 3,
             content_lines: 1,
             desired_col: None,
-            paste_line_count: None,
+            paste_markers: Vec::new(),
         }
     }
 
@@ -320,22 +329,25 @@ impl InputArea {
             ));
         } else {
             let text = self.buffer.as_str();
-            if let Some(n) = self.paste_line_count {
-                spans.push(Span::styled(
-                    format!("[PASTE: {} lines] ", n),
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(accent_color)
-                        .add_modifier(Modifier::BOLD),
-                ));
-            }
             let selection = self.buffer.get_selection_range();
             let mut current_word = String::new();
             let mut word_start_idx = 0;
 
             for (i, c) in text.chars().enumerate() {
                 let is_last = i == text.len() - 1;
+                
+                // Color badge text using marker info
                 let mut style = Style::default().fg(theme_fg).bg(input_bg);
+                for marker in &self.paste_markers {
+                    if i >= marker.start && i < marker.end {
+                        style = Style::default()
+                            .fg(Color::Black)
+                            .bg(marker.color)
+                            .add_modifier(Modifier::BOLD);
+                        break;
+                    }
+                }
+                
                 if let Some((start, end)) = selection {
                     if i >= start && i < end {
                         style = style.bg(Color::Rgb(60, 60, 60)).fg(Color::White);
@@ -575,14 +587,8 @@ impl InputArea {
             return;
         }
 
-        let paste_offset = if let Some(n) = self.paste_line_count {
-            format!("[PASTE: {} lines] ", n).width() as u16
-        } else {
-            0
-        };
-
         let (cursor_line, cursor_col) =
-            self.compute_cursor_visual_pos(prefix_width + paste_offset, available_width);
+            self.compute_cursor_visual_pos(prefix_width, available_width);
 
         let visual_row = cursor_line as usize - self.scroll_offset;
         if visual_row >= area.height.saturating_sub(1) as usize {
@@ -708,7 +714,7 @@ impl InputArea {
                     if let Some(cmd) = self.commands_config.find_command(&cmd_name, cmd_trigger) {
                         self.buffer.clear();
                         self.suggestions.clear();
-                        self.paste_line_count = None;
+
 
                         match cmd.name.as_str() {
                             "clear" => {
@@ -767,7 +773,7 @@ impl InputArea {
                     if self.mode == TuiMode::Command || text.starts_with('/') || text.starts_with('$') {
                         self.buffer.clear();
                         self.suggestions.clear();
-                        self.paste_line_count = None;
+
                         return Some(AppEvent::SendMessage(format!("[TOOL_ERROR] Unknown command: {}{}", cmd_trigger, cmd_full)));
                     }
                 } else {
@@ -824,31 +830,76 @@ impl InputArea {
             return self.handle_action(action, &key);
         }
 
-        self.paste_line_count = None;
+        // Shift marker positions when editing after a paste
+        self.update_marker_positions_after_edit();
 
         match key.code {
             KeyCode::Char(c) => {
+                // If cursor is inside a marker area, NOP (badge is immovable)
+                let cursor = self.buffer.cursor();
+                if self.is_inside_marker(cursor) {
+                    return None;
+                }
                 self.buffer.insert(c);
+                self.shift_marker_positions(cursor, 1);
                 self.desired_col = None;
                 self.update_suggestions();
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Backspace => {
+                let cursor = self.buffer.cursor();
+                // If cursor is inside a marker, delete entire badge + marker
+                if let Some(marker_idx) = self.paste_markers.iter().position(|m| cursor > m.start && cursor <= m.end) {
+                    let m = &self.paste_markers[marker_idx];
+                    let badge_len = m.end - m.start;
+                    self.buffer.replace_range(m.start, m.end, "");
+                    self.shift_marker_positions(m.start, -(badge_len as isize));
+                    self.paste_markers.remove(marker_idx);
+                    self.desired_col = None;
+                    self.update_suggestions();
+                    self.scroll_to_cursor();
+                    return None;
+                }
+                // If cursor is right after a marker, delete the entire marker
+                if let Some(marker_idx) = self.paste_markers.iter().position(|m| cursor == m.end) {
+                    let m = &self.paste_markers[marker_idx];
+                    let badge_len = m.end - m.start;
+                    self.buffer.replace_range(m.start, m.end, "");
+                    self.shift_marker_positions(m.start, -(badge_len as isize));
+                    self.paste_markers.remove(marker_idx);
+                    self.desired_col = None;
+                    self.update_suggestions();
+                    self.scroll_to_cursor();
+                    return None;
+                }
                 self.buffer.delete();
+                self.shift_marker_positions(cursor, -1);
                 self.desired_col = None;
                 self.update_suggestions();
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Left => {
-                self.buffer.move_left();
+                let cursor = self.buffer.cursor();
+                // If at marker end, jump to marker start
+                if let Some(jump_to) = self.is_at_marker_boundary(cursor, "left") {
+                    self.buffer.set_cursor(jump_to);
+                } else {
+                    self.buffer.move_left();
+                }
                 self.desired_col = None;
                 self.scroll_to_cursor();
                 None
             }
             KeyCode::Right => {
-                self.buffer.move_right();
+                let cursor = self.buffer.cursor();
+                // If at marker start, jump to marker end
+                if let Some(jump_to) = self.is_at_marker_boundary(cursor, "right") {
+                    self.buffer.set_cursor(jump_to);
+                } else {
+                    self.buffer.move_right();
+                }
                 self.desired_col = None;
                 self.scroll_to_cursor();
                 None
@@ -859,6 +910,27 @@ impl InputArea {
             }
             KeyCode::Down => {
                 self.move_cursor_vertical(1);
+                None
+            }
+            KeyCode::Delete => {
+                let cursor = self.buffer.cursor();
+                // If cursor is at marker start, delete the entire marker
+                if let Some(marker_idx) = self.paste_markers.iter().position(|m| cursor == m.start) {
+                    let m = &self.paste_markers[marker_idx];
+                    let badge_len = m.end - m.start;
+                    self.buffer.replace_range(m.start, m.end, "");
+                    self.shift_marker_positions(m.start, -(badge_len as isize));
+                    self.paste_markers.remove(marker_idx);
+                    self.desired_col = None;
+                    self.update_suggestions();
+                    self.scroll_to_cursor();
+                    return None;
+                }
+                self.buffer.delete();
+                self.shift_marker_positions(cursor, -1);
+                self.desired_col = None;
+                self.update_suggestions();
+                self.scroll_to_cursor();
                 None
             }
             _ => None,
@@ -985,8 +1057,7 @@ impl InputArea {
             }
             KeyCode::Char('d') | KeyCode::Char('x') => {
                 self.buffer.delete_selection();
-                self.paste_line_count = None;
-                self.set_mode(TuiMode::Normal);
+self.set_mode(TuiMode::Normal);
                 self.scroll_to_cursor();
                 None
             }
@@ -1029,10 +1100,27 @@ impl InputArea {
             .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
             .collect();
         let lines_count = sanitized.lines().count();
+        
         if lines_count > 1 {
-            self.paste_line_count = Some(lines_count);
+            use crate::content_detector::ContentDetector;
+            let (content_type, processed) = ContentDetector::detect(&sanitized, None);
+            let (badge_text, color) = ContentDetector::badge_text(&content_type);
+            let badge_with_space = format!("{} ", badge_text);
+            
+            let start = self.buffer.cursor();
+            self.buffer.insert_str(&badge_with_space);
+            let end = self.buffer.cursor();
+            
+            self.paste_markers.push(PasteMarker {
+                start,
+                end,
+                badge_text: badge_with_space,
+                content: processed,
+                color,
+            });
+        } else {
+            self.buffer.insert_str(&sanitized);
         }
-        self.buffer.insert_str(&sanitized);
         self.update_suggestions();
         self.scroll_to_cursor();
     }
@@ -1044,11 +1132,65 @@ impl InputArea {
     }
 
     pub fn get_full_text(&mut self) -> String {
-        let final_text = self.buffer.as_str().to_string();
+        let mut result = self.buffer.as_str().to_string();
+        
+        let mut markers = std::mem::take(&mut self.paste_markers);
+        // Replace in reverse order (end to start) to keep positions stable
+        markers.sort_by_key(|m| std::cmp::Reverse(m.start));
+        
+        for marker in &markers {
+            match result.get(marker.start..marker.end) {
+                Some(badge) if badge == marker.badge_text => {
+                    result.replace_range(marker.start..marker.end, &marker.content);
+                }
+                _ => {
+                    // Badge was modified or moved, just append content
+                    result.push_str(&format!("\n{}", marker.content));
+                }
+            }
+        }
+        
         self.buffer.clear();
-        self.paste_line_count = None;
         self.scroll_offset = 0;
-        final_text
+        result
+    }
+
+    fn is_inside_marker(&self, pos: usize) -> bool {
+        self.paste_markers.iter().any(|m| pos > m.start && pos < m.end)
+    }
+
+    fn is_at_marker_boundary(&self, pos: usize, side: &str) -> Option<usize> {
+        for m in &self.paste_markers {
+            if side == "left" && pos == m.end {
+                return Some(m.start);
+            }
+            if side == "right" && pos == m.start {
+                return Some(m.end);
+            }
+        }
+        None
+    }
+
+    fn marker_at_pos(&self, pos: usize) -> Option<&PasteMarker> {
+        self.paste_markers.iter().find(|m| pos >= m.start && pos < m.end)
+    }
+
+    fn shift_marker_positions(&mut self, pos: usize, delta: isize) {
+        for m in &mut self.paste_markers {
+            if m.start >= pos {
+                if delta > 0 {
+                    m.start += delta as usize;
+                    m.end += delta as usize;
+                } else {
+                    m.start = m.start.saturating_sub((-delta) as usize);
+                    m.end = m.end.saturating_sub((-delta) as usize);
+                }
+            }
+        }
+    }
+
+    fn update_marker_positions_after_edit(&mut self) {
+        self.paste_markers.retain(|m| m.start < m.end && m.end <= self.buffer.as_str().len());
     }
 
     fn update_suggestions(&mut self) {
