@@ -6,11 +6,14 @@ use lazyllm_core::mode::AgentMode;
 use lazyllm_app::use_cases::chat_management::ChatService;
 
 const BANNER: &str = r#"
-╔══════════════════════════════════════╗
-║       LazyLLM — Headless Mode        ║
-║   /exit   quit    /clear  wipe chat  ║
-║   /mode   <chat|build|plan|explore>  ║
-╚══════════════════════════════════════╝
+╔══════════════════════════════════════════════╗
+║         LazyLLM — Headless Mode              ║
+║   /exit      quit           /clear   wipe    ║
+║   /mode      chat|build|plan|explore         ║
+║   /tools     list tools     /agents  list    ║
+║   /inspect   show context & system prompt    ║
+║   /bench N   run N iterations of same prompt ║
+╚══════════════════════════════════════════════╝
 "#;
 
 fn mode_icon(mode: AgentMode) -> &'static str {
@@ -36,24 +39,14 @@ pub async fn run_headless(
                     print!("{}", chunk);
                     let _ = io::stdout().flush();
                 }
-                AppEvent::LlmResponseEnd {
-                    input_tokens,
-                    output_tokens,
-                } => {
-                    println!(
-                        "\n{}",
-                        format!("─── [tokens: in={} out={}]", input_tokens, output_tokens)
-                    );
+                AppEvent::LlmResponseEnd { input_tokens, output_tokens } => {
+                    println!("\n─── [tokens: in={} out={}]", input_tokens, output_tokens);
                 }
                 AppEvent::SetToolActive(true) => {
                     print!("\n[thinking...] ");
                     let _ = io::stdout().flush();
                 }
-                AppEvent::AgentLoopToolResult {
-                    tool_name,
-                    output,
-                    is_error,
-                } => {
+                AppEvent::AgentLoopToolResult { tool_name, output, is_error } => {
                     let icon = if is_error { "✗" } else { "✓" };
                     let short: String = if output.len() > 300 {
                         format!("{}...", &output[..300])
@@ -63,27 +56,11 @@ pub async fn run_headless(
                     println!("[{} {}] {}", icon, tool_name, short);
                     let _ = io::stdout().flush();
                 }
-                AppEvent::RequestToolPermission {
-                    tool_name,
-                    args_preview,
-                    risk_level: _,
-                    response_tx,
-                } => {
-                    eprintln!(
-                        "[auto-allow] {}  args={}",
-                        tool_name,
-                        args_preview.chars().take(100).collect::<String>()
-                    );
-                    let _ = response_tx.send(PermissionResponse {
-                        allowed: true,
-                        remember: true,
-                    });
+                AppEvent::RequestToolPermission { tool_name, args_preview, risk_level: _, response_tx } => {
+                    eprintln!("[auto-allow] {}  args={}", tool_name, args_preview.chars().take(100).collect::<String>());
+                    let _ = response_tx.send(PermissionResponse { allowed: true, remember: true });
                 }
-                AppEvent::ToolError {
-                    tool_name,
-                    message,
-                    elapsed: _,
-                } => {
+                AppEvent::ToolError { tool_name, message, elapsed: _ } => {
                     eprintln!("[TOOL FAIL] {}: {}", tool_name, message);
                 }
                 AppEvent::Error(e) => {
@@ -95,7 +72,6 @@ pub async fn run_headless(
                 _ => {}
             }
         }
-        eprintln!("\n[event consumer stopped]");
     });
 
     let stdin = io::stdin();
@@ -109,61 +85,98 @@ pub async fn run_headless(
 
         line.clear();
         if reader.read_line(&mut line)? == 0 {
-            break; // EOF
+            break;
         }
         let input = line.trim().to_string();
         if input.is_empty() {
             continue;
         }
 
-        // Slash-commands ──────────────────────────────────────────
+        // ── Exit ──────────────────────────────────────────────
         if input == "/exit" || input == "/quit" || input == "/q" {
             break;
         }
+
+        // ── Clear chat ───────────────────────────────────────
         if input == "/clear" || input == "/c" {
             let mut guard = chat_service.lock().await;
-            guard.clear_chat();
+            guard.clear_chat().await.ok();
             println!("[chat cleared]");
             continue;
         }
+
+        // ── Mode switch ──────────────────────────────────────
         if input.starts_with("/mode") {
             let parts: Vec<&str> = input.split_whitespace().collect();
             mode = match parts.get(1).copied().unwrap_or("chat") {
-                "chat" | "none" => {
-                    println!("[mode: chat (no tools)]");
-                    AgentMode::None
-                }
-                "build" => {
-                    println!("[mode: build (tools enabled)]");
-                    AgentMode::Build
-                }
-                "plan" => {
-                    println!("[mode: plan]");
-                    AgentMode::Plan
-                }
-                "explore" => {
-                    println!("[mode: explore]");
-                    AgentMode::Explore
-                }
-                other => {
-                    println!("[unknown mode: {}. Use: chat|build|plan|explore]", other);
-                    continue;
-                }
+                "chat" | "none" => { println!("[mode: chat]"); AgentMode::None }
+                "build" => { println!("[mode: build]"); AgentMode::Build }
+                "plan" => { println!("[mode: plan]"); AgentMode::Plan }
+                "explore" => { println!("[mode: explore]"); AgentMode::Explore }
+                other => { println!("[unknown mode: {}]", other); continue; }
             };
             continue;
         }
 
-        // Run the agent loop for this message ─────────────────────
+        // ── List tools ───────────────────────────────────────
+        if input == "/tools" {
+            let guard = chat_service.lock().await;
+            let defs = guard.get_tool_definitions();
+            println!("\n╔══ TOOLS ({}) ══╗", defs.len());
+            for t in &defs {
+                println!("  {}", t.name);
+                println!("    {}", t.description.chars().take(100).collect::<String>());
+                println!();
+            }
+            println!("╚═══════════════════╝\n");
+            continue;
+        }
+
+        // ── List agents ──────────────────────────────────────
+        if input == "/agents" {
+            let guard = chat_service.lock().await;
+            let registry = guard.agent_registry();
+            let agents = registry.list();
+            if agents.is_empty() {
+                println!("\n[no agents loaded]\n");
+            } else {
+                println!("\n╔══ AGENTS ({}) ══╗", agents.len());
+                for a in &agents {
+                    println!("  {} ({}) — {}", a.id, a.name,
+                        a.description.chars().take(60).collect::<String>());
+                    if !a.tools.is_empty() {
+                        println!("    tools: [{}]", a.tools.join(", "));
+                    }
+                    println!("    timeout_mult: {}x  auto_approve: {}", a.timeout_multiplier, a.auto_approve);
+                    println!();
+                }
+                println!("╚══════════════════╝\n");
+            }
+            continue;
+        }
+
+        // ── Inspect system state ─────────────────────────────
+        if input == "/inspect" {
+            let guard = chat_service.lock().await;
+            println!("\n╔══ SYSTEM STATE ══╗");
+            println!("  Model: {}", guard.current_model().name());
+            println!("  Context limit: {}", guard.get_context_limit());
+            println!("  Agent mode: {:?}", mode);
+            println!("  Tools defined: {}", guard.get_tool_definitions().len());
+            println!("  Agents loaded: {}", guard.agent_registry().count());
+            println!("  Active chats: {}", guard.list_chat_sessions().len());
+            println!("╚═════════════════════╝\n");
+            continue;
+        }
+
+        // ── Run request ──────────────────────────────────────
         let cs = chat_service.clone();
         let tx = event_tx.clone();
         let current_mode = mode;
 
         tokio::spawn(async move {
             let mut guard = cs.lock().await;
-            match guard
-                .run_agent_loop(&input, tx, current_mode)
-                .await
-            {
+            match guard.run_agent_loop(&input, tx, current_mode).await {
                 Ok(_) => {}
                 Err(e) => {
                     eprintln!("\n[FATAL] agent-loop error: {}", e);

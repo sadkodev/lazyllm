@@ -25,7 +25,7 @@ impl AgentLoop {
 
     pub fn with_max_iterations(mut self, max: usize) -> Self {
         self.max_iterations = max;
-        Self { max_iterations: max }
+        self
     }
 
     fn truncate_tool_result(content: &str) -> String {
@@ -42,7 +42,8 @@ impl AgentLoop {
 
     fn call_fingerprint(call: &NativeToolCall) -> String {
         let args_str = serde_json::to_string(&call.arguments).unwrap_or_default();
-        let short_args = if args_str.len() > 200 { &args_str[..200] } else { &args_str };
+        let bound = args_str.ceil_char_boundary(200.min(args_str.len()));
+        let short_args = &args_str[..bound];
         format!("{}:{}", call.name, short_args)
     }
 
@@ -59,7 +60,7 @@ impl AgentLoop {
         let mut final_content = String::new();
         let mut total_input_tokens: u64 = 0;
         let mut total_output_tokens: u64 = 0;
-        let mut call_history: Vec<String> = Vec::new();
+        let mut call_history: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 
         for iteration in 0..self.max_iterations {
             let request = LlmRequest {
@@ -134,30 +135,46 @@ impl AgentLoop {
                 break;
             }
 
-            // Loop detection: if the model makes the same call too many times, inject a redirect
-            for call in &iteration_tool_calls {
+            // Loop detection: record fingerprints FIRST, then check
+            let mut loop_calls: Vec<usize> = Vec::new();
+            for (idx, call) in iteration_tool_calls.iter().enumerate() {
                 let fp = Self::call_fingerprint(call);
-                call_history.push(fp.clone());
-                let count = call_history.iter().filter(|h| *h == &fp).count();
-                if count >= MAX_IDENTICAL_CALLS {
-                    warn!("AGENT_LOOP | loop detected: {} called {} times, injecting redirect", call.name, count);
-                    messages.push(LlmMessage {
-                        role: MessageRole::User,
-                        content: format!("You called the tool '{}' {} times with the same arguments and it is not working. STOP calling that tool. Try a completely different approach or tell the user what you found so far. Do NOT repeat the same tool call.", call.name, count),
-                        tool_call_id: None,
-                        tool_name: None,
-                        tool_calls: None,
-                    });
-                    // Skip executing the tool calls this iteration — force the model to respond differently
-                    continue;
+                let count = call_history.entry(fp).and_modify(|c| *c += 1).or_insert(1);
+                if *count >= MAX_IDENTICAL_CALLS {
+                    loop_calls.push(idx);
                 }
             }
-
-            // Check if ALL calls in this iteration are loop-detected (skipped)
-            let all_loops = iteration_tool_calls.iter().all(|call| {
+            
+            // Check if ALL calls in this iteration are loop-detected
+            let all_loops = loop_calls.len() == iteration_tool_calls.len() && !iteration_tool_calls.is_empty();
+            
+            if all_loops {
+                info!("AGENT_LOOP | all calls loop-detected, forcing final response");
+                match Self::force_summary(provider, messages, event_tx).await {
+                    Ok(summary) => { final_content = summary; }
+                    Err(_) => {
+                        if final_content.trim().is_empty() {
+                            final_content = "I was unable to complete the task due to repeated tool failures. Please try a different approach or rephrase your question.".to_string();
+                        }
+                    }
+                }
+                break;
+            }
+            
+            // For individual loop calls, inject redirect messages
+            for &idx in &loop_calls {
+                let call = &iteration_tool_calls[idx];
                 let fp = Self::call_fingerprint(call);
-                call_history.iter().filter(|h| *h == &fp).count() >= MAX_IDENTICAL_CALLS
-            });
+                let count = call_history.get(&fp).copied().unwrap_or(0);
+                warn!("AGENT_LOOP | loop detected: {} called {} times, injecting redirect", call.name, count);
+                messages.push(LlmMessage {
+                    role: MessageRole::User,
+                    content: format!("You called the tool '{}' {} times with the same arguments and it is not working. STOP calling that tool. Try a completely different approach or tell the user what you found so far. Do NOT repeat the same tool call.", call.name, count),
+                    tool_call_id: None,
+                    tool_name: None,
+                    tool_calls: None,
+                });
+            }
 
             if all_loops {
                 info!("AGENT_LOOP | all calls loop-detected, forcing final response");
@@ -179,12 +196,12 @@ impl AgentLoop {
                 // ── Permission check for Medium/High/Critical risk tools ──
                 let tool_risk = tool_executor.find_tool(&call.name)
                     .map(|t| t.risk_level())
-                    .unwrap_or(RiskLevel::High); // default to High if tool not found
+                    .unwrap_or(RiskLevel::High);
 
                 let needs_permission = matches!(tool_risk, RiskLevel::Medium | RiskLevel::High | RiskLevel::Critical);
 
                 if needs_permission {
-                    // Check cached permissions first
+                    // Check cached permissions first (also respects agent auto_approve)
                     let mut skip_permission = false;
                     let mut permission_allowed = false;
                     if let Some(ref perms) = tool_permissions {

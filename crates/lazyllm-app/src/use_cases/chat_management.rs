@@ -338,8 +338,9 @@ impl ChatService {
         let mut system_content = String::new();
         let model_name = self.current_model.name().to_lowercase();
         let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
-        let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
         let context_limit = self.llm_provider.get_context_limit();
+        let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b")
+            || (context_limit > 0 && context_limit <= 16384);
         let max_history = if is_small { 6 } else { 16 };
 
         if is_gemma4 {
@@ -355,6 +356,11 @@ Never search in dist/, build/, target/, node_modules/ — those are build output
 Show every command you run using shell_command with a $ prefix. Always end with a summary of what you did.
 
 ");
+            // Small models still get ground truth — they need PWD
+            let env_state = crate::security::system_info::SystemInfo::get_full_environment();
+            system_content.push_str(&format!("\n## ENV\nPWD: {}\n{}\n",
+                self.root_path.to_string_lossy(),
+                &env_state));
         } else {
             system_content.push_str("You are lazyllm, a CLI coding assistant. Help with software engineering using the tools available.
 
@@ -383,7 +389,7 @@ Only call tool functions that are listed in your available tools. If a tool name
 When asked to check for hardcoding: use read_file to inspect component files, then compare labels, URLs, and text against the i18n/translations file. Report findings as a table with columns: Line | Hardcoded text | Should be | Translation key. Never claim no hardcoding without actually reading the files with read_file.
 ");
             self.build_constitution_block(&mut system_content);
-            if context_limit != 8192 {
+            if context_limit >= 8192 {
                 self.build_ground_truth_block(&mut system_content);
             }
             self.build_agent_role_block(&mut system_content);
@@ -398,7 +404,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             }
         }
 
-        let system_prompt_tokens = system_content.len() / 3;
+        let system_prompt_tokens = (system_content.len() as f32 / 4.0).ceil() as usize;
         let sys_len = system_content.len();
 
         messages.push(lazyllm_core::llm::LlmMessage {
@@ -409,11 +415,27 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             tool_calls: None,
         });
         let history = chat.messages();
-        let skip = if history.len() > max_history {
+        let mut skip = if history.len() > max_history {
             history.len() - max_history
         } else {
             0
         };
+        // Round skip down to avoid orphaning Tool messages from their Assistant call
+        if skip > 0 {
+            let trimmed = &history[skip..];
+            // If first message is a Tool result, skip back to include its Assistant call
+            if let Some(first) = trimmed.first() {
+                if first.role() == &MessageRole::Tool {
+                    // Walk back to find the preceding Assistant with tool_calls
+                    for j in (0..skip).rev() {
+                        if history[j].role() == &MessageRole::Assistant {
+                            skip = j;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         const TOOL_RESULT_BUDGET: usize = 10_000;
         const TOOL_RESULT_MAX_PER_MSG: usize = 2_000;
         const DEDUP_MIN_LEN: usize = 100;
@@ -426,17 +448,19 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             .map(|(i, _)| i)
             .collect();
         let mut collapsed: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        for &idx in &tool_msg_indices {
-            if collapsed.contains(&idx) { continue; }
-            let content = history_slice[idx].content();
-            if content.len() < DEDUP_MIN_LEN { continue; }
-            let fingerprint = &content[..content.ceil_char_boundary(DEDUP_MIN_LEN.min(content.len()))];
-            for &later_idx in &tool_msg_indices {
-                if later_idx <= idx { continue; }
-                if history_slice[later_idx].content().contains(fingerprint) {
-                    collapsed.insert(idx);
-                    break;
+        {
+            let mut seen_prefixes: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+            for &idx in &tool_msg_indices {
+                if collapsed.contains(&idx) { continue; }
+                let content = history_slice[idx].content();
+                if content.len() < DEDUP_MIN_LEN { continue; }
+                let prefix = &content[..content.ceil_char_boundary(DEDUP_MIN_LEN.min(content.len()))];
+                let hash = format!("{}:{}", idx, prefix);
+                if let Some(&prev_idx) = seen_prefixes.get(&format!("{}", prefix)) {
+                    // Mark the earlier one as collapsed (keep the latest)
+                    collapsed.insert(prev_idx);
                 }
+                seen_prefixes.insert(prefix.to_string(), idx);
             }
         }
 
