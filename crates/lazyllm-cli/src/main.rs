@@ -20,12 +20,16 @@ use lazyllm_core::config::SessionStorageType;
 use lazyllm_core::workspace::WorkspaceState;
 use lazyllm_tui::tui::Tui;
 
+
 #[derive(Parser)]
 #[command(name = "lazyllm")]
 #[command(about = "Terminal-based LLM interface")]
 struct Cli {
     #[arg(long)]
     debug: bool,
+
+    #[arg(long)]
+    headless: bool,
 }
 
 #[allow(dead_code)]
@@ -262,15 +266,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session_port: Option<Arc<dyn SessionPort>> = build_session_manager(&global_config)
         .map(|mgr| Arc::new(SessionManagerAdapter::new(mgr)) as Arc<dyn SessionPort>);
 
-    let tui = Tui::new(
-        chat_port,
-        session_port,
-        &global_config,
-        ipc_tx,
-        ipc_ctx.clone(),
-        tool_permissions.clone(),
-    )?;
-    tui.run().await?;
+    if cli.headless {
+        lazyllm_cli::headless::run_headless(chat_service.clone()).await?;
+    } else {
+        let tui = Tui::new(
+            chat_port,
+            session_port,
+            &global_config,
+            ipc_tx,
+            ipc_ctx.clone(),
+            tool_permissions.clone(),
+        )?;
+        tui.run().await?;
+    }
 
     Ok(())
 }
