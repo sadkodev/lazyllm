@@ -353,7 +353,7 @@ Use the provided tool calling mechanism to run commands, edit code, and write fi
 If unsure about flags, run --help first. Never invent arguments.
 Before searching: run `tree -I 'node_modules|.git|dist|target' -L 3` (or `ls -R` if tree unavailable). Never guess file locations.
 Never search in dist/, build/, target/, node_modules/ — those are build output. Source is in src/.
-Show every command you run using shell_command with a $ prefix. Always end with a summary of what you did.
+CRITICAL: Use actual tool calls for ALL shell operations. Writing pseudo-commands in text is FORBIDDEN — you MUST call shell_command for ALL shell operations. Never simulate commands — always execute them. Always end with a summary of what you did.
 
 ");
             // Small models still get ground truth — they need PWD

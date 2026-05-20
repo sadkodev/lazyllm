@@ -61,6 +61,7 @@ impl AgentLoop {
         let mut total_input_tokens: u64 = 0;
         let mut total_output_tokens: u64 = 0;
         let mut call_history: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut text_only_count: usize = 0; // iterations without real tool calls
 
         for iteration in 0..self.max_iterations {
             let request = LlmRequest {
@@ -124,15 +125,56 @@ impl AgentLoop {
 
             messages.push(LlmMessage {
                 role: MessageRole::Assistant,
-                content: iteration_content,
+                content: iteration_content.clone(),
                 tool_call_id: None,
                 tool_name: None,
                 tool_calls: if iteration_tool_calls.is_empty() { None } else { Some(iteration_tool_calls.clone()) },
             });
 
             if iteration_tool_calls.is_empty() {
-                info!("AGENT_LOOP | iteration={} | no tool_calls, done", iteration);
-                break;
+                // Guardrail: detect text-based simulation of commands
+                let simulates = iteration_content.contains("$ ")
+                    || iteration_content.contains("```bash")
+                    || iteration_content.contains("```sh")
+                    || iteration_content.contains("```shell")
+                    || (iteration_content.contains("```") && iteration_content.contains("tree"));
+                
+                if simulates {
+                    text_only_count += 1;
+                    warn!("AGENT_LOOP_SIMULATION | iter={} | count={} | model wrote pseudo-commands instead of tool calls", iteration, text_only_count);
+                    
+                    // Inject correction: force model to use real tools
+                    if text_only_count >= 2 {
+                        info!("AGENT_LOOP | text_only_count={} >= 2, forcing summary", text_only_count);
+                        let inject = "CRITICAL: You have been simulating shell commands in text (writing '$ tree', '$ ls' in markdown) instead of using the shell_command tool. This produces FAKE output and wastes tokens. From now on, you MUST use the actual shell_command tool for ALL filesystem operations. NEVER write '$' prefixed commands in text again. Summarize what you found so far and wait for the user's next instruction.".to_string();
+                        messages.push(LlmMessage {
+                            role: MessageRole::User,
+                            content: inject,
+                            tool_call_id: None, tool_name: None, tool_calls: None,
+                        });
+                        match Self::force_summary(provider, messages, event_tx).await {
+                            Ok(summary) => { final_content = summary; }
+                            Err(_) => {}
+                        }
+                        break;
+                    }
+                    
+                    // First offense: warn and let model correct itself
+                    let inject = format!("WARNING: You wrote text that looks like simulated shell commands instead of calling the shell_command tool. Do NOT write '$ command' or '```bash' blocks — use the shell_command tool for ALL filesystem operations. Your last response used {} characters of text simulation — next time, call the tool.", iteration_content.len());
+                    messages.push(LlmMessage {
+                        role: MessageRole::User,
+                        content: inject,
+                        tool_call_id: None, tool_name: None, tool_calls: None,
+                    });
+                    // Don't break — let model try again with correction
+                } else {
+                    info!("AGENT_LOOP | iteration={} | no tool_calls, done", iteration);
+                    break;
+                }
+                continue; // skip the rest of this iteration, let model retry
+            } else {
+                // Reset counter when model actually uses tools
+                text_only_count = 0;
             }
 
             // Loop detection: record fingerprints FIRST, then check
