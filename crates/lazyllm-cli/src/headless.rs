@@ -11,6 +11,7 @@ const BANNER: &str = r#"
 ║         LazyLLM — Headless Mode              ║
 ║   /exit      quit           /clear   wipe    ║
 ║   /mode      chat|build|plan|explore         ║
+║   /model     switch model   /models  list   ║
 ║   /tools     list tools     /agents  list    ║
 ║   /inspect   show context & system prompt    ║
 ║   /bench N   run N iterations of same prompt ║
@@ -104,6 +105,56 @@ pub async fn run_headless(
             let mut guard = chat_service.lock().await;
             guard.clear_chat().await.ok();
             println!("[chat cleared]");
+            continue;
+        }
+
+        // ── List models ─────────────────────────────────────
+        if input == "/models" {
+            let guard = chat_service.lock().await;
+            match guard.list_models_detailed().await {
+                Ok(models) => {
+                    println!("
+Available models:");
+                    for m in &models {
+                        let ctx = m.context_length
+                            .map_or("-".to_string(), |c| format!("{}K", c / 1024));
+                        println!("  {}  [ctx: {}]", m.name, ctx);
+                    }
+                    println!();
+                }
+                Err(e) => println!("[error: {}]
+", e),
+            }
+            continue;
+        }
+
+        // ── Switch model ──────────────────────────────────────
+        if input.starts_with("/model") {
+            let parts: Vec<&str> = input.split_whitespace().collect();
+            let model_name = parts.get(1).copied().unwrap_or("");
+            if model_name.is_empty() {
+                let guard = chat_service.lock().await;
+                println!("[current model: {}]", guard.current_model().name());
+                continue;
+            }
+            println!("[switching to {}...]", model_name);
+            let mut guard = chat_service.lock().await;
+            let provider = guard.current_model().provider().clone();
+            let mut cfg = global_config.clone();
+            cfg.default_provider = provider.to_string().to_lowercase();
+            if let Some(pc) = cfg.providers.get_mut(&cfg.default_provider) {
+                pc.default_model = model_name.to_string();
+            }
+            match lazyllm_llm::llm_api::initialize_llm_components(&cfg) {
+                Ok((new_provider, new_model)) => {
+                    guard.set_provider(new_provider);
+                    guard.set_model(new_model);
+                    println!("[ok: {}]
+", model_name);
+                }
+                Err(e) => println!("[fail: {}]
+", e),
+            }
             continue;
         }
 
