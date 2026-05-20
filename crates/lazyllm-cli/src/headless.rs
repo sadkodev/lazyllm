@@ -4,6 +4,7 @@ use std::sync::Arc;
 use lazyllm_core::events::{AppEvent, PermissionResponse};
 use lazyllm_core::mode::AgentMode;
 use lazyllm_app::use_cases::chat_management::ChatService;
+use lazyllm_core::config::GlobalConfig;
 
 const BANNER: &str = r#"
 ╔══════════════════════════════════════════════╗
@@ -27,6 +28,7 @@ fn mode_icon(mode: AgentMode) -> &'static str {
 
 pub async fn run_headless(
     chat_service: Arc<tokio::sync::Mutex<ChatService>>,
+    global_config: &GlobalConfig,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", BANNER);
 

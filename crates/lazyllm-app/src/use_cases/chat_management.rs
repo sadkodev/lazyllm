@@ -351,7 +351,7 @@ impl ChatService {
             system_content.push_str("You are lazyllm, a CLI coding assistant.
 Use the provided tool calling mechanism to run commands, edit code, and write files.
 If unsure about flags, run --help first. Never invent arguments.
-Before searching: ls/tree the directory first. Never guess file locations.
+Before searching: run `tree -I 'node_modules|.git|dist|target' -L 3` (or `ls -R` if tree unavailable). Never guess file locations.
 Never search in dist/, build/, target/, node_modules/ — those are build output. Source is in src/.
 Show every command you run using shell_command with a $ prefix. Always end with a summary of what you did.
 
@@ -371,7 +371,7 @@ Show every command you execute with a $ prefix (e.g., `$ git diff --stat`). Incl
 Use the native tool calling mechanism when you need to inspect, edit, or run code. You will receive the result, then respond.
 
 # Explore First
-Before searching or editing, ALWAYS explore the relevant directory with `ls`, `tree`, or `find` to understand the project structure. Never guess file locations or run broad searches without first scoping the codebase.
+Before searching or editing, ALWAYS explore the directory with `tree -I 'node_modules|.git|dist|target|.astro' -L 3` to show the project structure. If `tree` is not available, fall back to `ls -R`. Always exclude build/ignored directories. Never guess file locations or run broad searches without first scoping the codebase.
 
 # Ignore Directories
 NEVER search or edit in build/ignored directories listed in ENV `Ignore:` (e.g. dist/, build/, target/, node_modules/). Source code lives in src/, lib/, app/ — search there first.

@@ -267,7 +267,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|mgr| Arc::new(SessionManagerAdapter::new(mgr)) as Arc<dyn SessionPort>);
 
     if cli.headless {
-        lazyllm_cli::headless::run_headless(chat_service.clone()).await?;
+        lazyllm_cli::headless::run_headless(chat_service.clone(), &global_config).await?;
     } else {
         let tui = Tui::new(
             chat_port,
