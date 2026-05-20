@@ -383,7 +383,7 @@ Show every command you run and its output. After all commands complete, summariz
 If a tool call fails, try a different approach. Don't repeat the same failed call.
 
 # Tool discipline
-Only call tool functions that are listed in your available tools. If a tool name is not in your tool list, it does NOT exist — do NOT invent tool names like \"cat\", \"file_read\", \"grep\", etc. To read a file, use read_file (not shell_command cat). To run shell commands (ls, grep, find, tree, etc.), use the shell_command tool with a \"command\" parameter. To write files, use file_write. To replace lines, use file_replace.
+Only call tool functions that are listed in your available tools. If a tool name is not in your tool list, it does NOT exist — do NOT invent tool names like \"cat\", \"file_read\", \"grep\", etc. To read a file, use read_file (not shell_command cat). To run shell commands (ls, grep, find, tree, etc.), use the shell_command tool with a \"command\" parameter. To write files, use write_file. To replace lines, use replace_in_file.
 
 # Hardcoding Audit
 When asked to check for hardcoding: use read_file to inspect component files, then compare labels, URLs, and text against the i18n/translations file. Report findings as a table with columns: Line | Hardcoded text | Should be | Translation key. Never claim no hardcoding without actually reading the files with read_file.

@@ -19,7 +19,7 @@ struct FileWriteInput {
 #[async_trait]
 impl Tool for FileWriteTool {
     fn name(&self) -> &str {
-        "file_write"
+        "write_file"
     }
 
     fn description(&self) -> &str {

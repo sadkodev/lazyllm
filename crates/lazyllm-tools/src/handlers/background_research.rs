@@ -27,7 +27,7 @@ struct BackgroundResearchInput {
 
 #[async_trait]
 impl Tool for BackgroundResearchTool {
-    fn name(&self) -> &str { "background_research" }
+    fn name(&self) -> &str { "research" }
 
     fn description(&self) -> &str {
         "Runs a command and uses a background agent to analyze the output based on a goal."

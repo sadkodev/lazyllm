@@ -23,7 +23,7 @@ impl NvimReplaceLinesTool {
 #[async_trait]
 impl Tool for NvimReplaceLinesTool {
     fn name(&self) -> &str {
-        "nvim_replace_lines"
+        "replace_lines"
     }
 
     fn description(&self) -> &str {

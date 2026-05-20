@@ -56,8 +56,8 @@ impl PromptBlocks {
             AgentMode::Plan => {
                 buf.push_str("\n## MODE: PLAN (READ-ONLY)\n");
                 buf.push_str("You are in PLAN mode — you CAN read and explore files but CANNOT edit them.\n\n");
-                buf.push_str("Available tools (ONLY these): read_file, shell_command, background_research.\n");
-                buf.push_str("You CANNOT use: file_write, file_replace, nvim_insert, nvim_replace_lines.\n\n");
+                buf.push_str("Available tools (ONLY these): read_file, shell_command, research.\n");
+                buf.push_str("You CANNOT use: write_file, replace_in_file, insert_lines, replace_lines.\n\n");
                 buf.push_str("Rules:\n");
                 buf.push_str("- Respond with a numbered PLAN of steps to take.\n");
                 buf.push_str("- You MAY use read_file and shell_command to inspect the codebase and gather information.\n");
@@ -69,11 +69,11 @@ impl PromptBlocks {
             },
             AgentMode::Build => {
                 buf.push_str("\n## MODE: BUILD\n");
-                buf.push_str("Available tools (ONLY these): read_file, shell_command, file_write, file_replace, nvim_read_file, nvim_insert, nvim_replace_lines, nvim_exec_command, nvim_get_diagnostics. You CANNOT use: background_research. NEVER invent tool names - use ONLY shell_command for all shell operations. Use read_file to read files instead of shell_command cat. If a task requires deep exploration first, say: \"Press Tab to switch to Explore mode.\"\n");
+                buf.push_str("Available tools (ONLY these): read_file, shell_command, write_file, replace_in_file, nvim_read_file, insert_lines, replace_lines, vim_command, diagnostics. You CANNOT use: research. NEVER invent tool names - use ONLY shell_command for all shell operations. Use read_file to read files instead of shell_command cat. If a task requires deep exploration first, say: \"Press Tab to switch to Explore mode.\"\n");
             },
             AgentMode::Explore => {
                 buf.push_str("\n## MODE: EXPLORE\n");
-                buf.push_str("Available tools (ONLY these): read_file, shell_command, background_research, nvim_read_file, nvim_get_diagnostics. You CANNOT use: file_write, file_replace, nvim_insert, nvim_replace_lines, nvim_exec_command. NEVER edit or create files. NEVER invent tool names - use read_file to read files, shell_command for ls, grep, find, tree. If the user asks you to edit code, say: \"Press Tab to switch to Build mode.\"\n");
+                buf.push_str("Available tools (ONLY these): read_file, shell_command, research, nvim_read_file, diagnostics. You CANNOT use: write_file, replace_in_file, insert_lines, replace_lines, vim_command. NEVER edit or create files. NEVER invent tool names - use read_file to read files, shell_command for ls, grep, find, tree. If the user asks you to edit code, say: \"Press Tab to switch to Build mode.\"\n");
             },
         }
     }

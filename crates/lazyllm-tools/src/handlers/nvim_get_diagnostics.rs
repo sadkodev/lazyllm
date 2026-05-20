@@ -23,7 +23,7 @@ impl NvimGetDiagnosticsTool {
 #[async_trait]
 impl Tool for NvimGetDiagnosticsTool {
     fn name(&self) -> &str {
-        "nvim_get_diagnostics"
+        "diagnostics"
     }
 
     fn description(&self) -> &str {

@@ -23,7 +23,7 @@ impl NvimInsertTool {
 #[async_trait]
 impl Tool for NvimInsertTool {
     fn name(&self) -> &str {
-        "nvim_insert"
+        "insert_lines"
     }
 
     fn description(&self) -> &str {

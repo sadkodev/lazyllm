@@ -87,7 +87,7 @@ impl AgentRouter {
                         .with_max_depth(5))
                     .add_step(AgentRole::new("build", "Build")
                         .with_prompt("You are a code builder. Implement changes based on the plan and context.")
-                        .with_tools(vec!["shell_command".to_string(), "file_write".to_string(), "file_replace".to_string(), "nvim_replace_lines".to_string(), "nvim_insert".to_string()])
+                        .with_tools(vec!["shell_command".to_string(), "write_file".to_string(), "replace_in_file".to_string(), "replace_lines".to_string(), "insert_lines".to_string()])
                         .with_max_depth(8))
                     .add_step(AgentRole::new("critic", "Critic")
                         .with_prompt("You are a code critic. Validate the implementation against the original goal.")

@@ -21,7 +21,7 @@ impl NvimExecCommandTool {
 #[async_trait]
 impl Tool for NvimExecCommandTool {
     fn name(&self) -> &str {
-        "nvim_exec_command"
+        "vim_command"
     }
 
     fn description(&self) -> &str {

@@ -303,7 +303,7 @@ impl AgentLoop {
                         let available = tool_definitions.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
                         let mode_info = match allowed_tools {
                             Some(tools) if !tools.is_empty() => format!(" ({} mode: only {} allowed)", 
-                                if tools.contains(&"file_write".to_string()) { "Build" } else { "Explore" },
+                                if tools.contains(&"write_file".to_string()) { "Build" } else { "Explore" },
                                 tools.join(", ")),
                             Some(_) => " (Plan mode: read-only tools)".to_string(),
                             None => String::new(),

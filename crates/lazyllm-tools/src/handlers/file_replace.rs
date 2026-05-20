@@ -19,7 +19,7 @@ struct FileReplaceInput {
 #[async_trait]
 impl Tool for FileReplaceTool {
     fn name(&self) -> &str {
-        "file_replace"
+        "replace_in_file"
     }
 
     fn description(&self) -> &str {
