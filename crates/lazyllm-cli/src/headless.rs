@@ -52,7 +52,7 @@ pub async fn run_headless(
                 AppEvent::AgentLoopToolResult { tool_name, output, is_error } => {
                     let icon = if is_error { "✗" } else { "✓" };
                     let short: String = if output.len() > 300 {
-                        format!("{}...", &output[..300]output[..output.ceil_char_boundary(300.min(output.len()))])
+                        format!("{}...", &output[..output.ceil_char_boundary(300.min(output.len()))])
                     } else {
                         output
                     };
