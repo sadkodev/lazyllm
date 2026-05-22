@@ -62,6 +62,11 @@ pub(crate) fn handle_llm_chunk(tui: &mut Tui, chunk: String) -> io::Result<bool>
                 },
             ],
         );
+    } else if tui.is_waiting_explanation {
+        tui.explanation_buffer.push_str(&chunk);
+        let cleaned_len: usize = chunk.len();
+        tui.thinking_bar.record_chunk(chunk.len(), cleaned_len);
+        tui.status_bar.streaming_chars += cleaned_len as u32;
     } else {
         let (chunk_input, chunk_output) = tui.chat_area.append_to_ai_buffer(&chunk);
         // Accumulate streaming chars for live context estimation
@@ -80,6 +85,17 @@ pub(crate) fn handle_llm_chunk(tui: &mut Tui, chunk: String) -> io::Result<bool>
 }
 
 pub(crate) async fn handle_llm_end(tui: &mut Tui, input_tokens: u32, output_tokens: u32) -> io::Result<bool> {
+    // For explanation requests, skip session persistence — only update buffer
+    if tui.is_waiting_explanation {
+        tui.is_waiting_explanation = false;
+        tui.thinking_bar.end_request();
+        tui.status_bar.is_streaming = false;
+        tui.status_bar.streaming_chars = 0;
+        tui.header.data.status = CallStatus::Idle;
+        tui.active_cancel_token = None;
+        return Ok(false);
+    }
+
     // Stop the thinking bar IMMEDIATELY — before any async session persistence
     tui.thinking_bar.end_request();
     tui.status_bar.is_streaming = false;

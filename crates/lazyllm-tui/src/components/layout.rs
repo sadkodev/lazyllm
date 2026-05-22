@@ -70,7 +70,11 @@ use crate::components::centered_rect;
             f.area().width,
         );
 
-        let area = centered_rect(80, 60, f.area());
+        // Cap popup so it never overlaps the input area
+        let input_rows = input_area.desired_height() + 3;
+        let max_popup_h = f.area().height.saturating_sub(input_rows);
+        let pct = ((max_popup_h as f32 / f.area().height as f32) * 100.0).min(60.0) as u16;
+        let area = centered_rect(80, pct, f.area());
         f.render_widget(Clear, area);
 
         let block = Block::default()
