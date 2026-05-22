@@ -877,6 +877,14 @@ When asked to check for hardcoding: use read_file to inspect component files, th
 
         self.chats.insert(active_id, active_chat);
 
+        // Signal end-of-stream so thinking_bar stops
+        let _ = event_tx
+            .send(AppEvent::LlmResponseEnd {
+                input_tokens: total_input_tokens as u32,
+                output_tokens: total_output_tokens as u32,
+            })
+            .await;
+
         Ok(crate::agent_loop::AgentLoopResult {
             content: final_response,
             input_tokens: total_input_tokens,
