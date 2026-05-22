@@ -297,6 +297,8 @@ impl AgentLoop {
                                         tool_name: call.name.clone(),
                                         output: "Tool execution denied by user.".to_string(),
                                         is_error: true,
+                                        duration_ms: 0,
+                                        diff: None,
                                     }).await;
                                     messages.push(LlmMessage {
                                         role: MessageRole::Tool,
@@ -314,6 +316,8 @@ impl AgentLoop {
                                     tool_name: call.name.clone(),
                                     output: "Permission request cancelled.".to_string(),
                                     is_error: true,
+                                    duration_ms: 0,
+                                    diff: None,
                                 }).await;
                                 continue;
                             }
@@ -323,6 +327,8 @@ impl AgentLoop {
                             tool_name: call.name.clone(),
                             output: "Tool execution blocked by permission policy.".to_string(),
                             is_error: true,
+                            duration_ms: 0,
+                            diff: None,
                         }).await;
                         messages.push(LlmMessage {
                             role: MessageRole::Tool,
@@ -336,9 +342,11 @@ impl AgentLoop {
                 }
 
                 let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
+                let tool_start = std::time::Instant::now();
 
                 let allowed_list: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
                 let result = tool_executor.execute_single(&call.name, call.arguments.clone(), allowed_list.as_deref()).await;
+                let duration_ms = tool_start.elapsed().as_millis() as u64;
                 let (output, is_error) = match result {
                     Some(r) => (Self::truncate_tool_result(&r.output), r.is_error),
                     None => {
@@ -358,10 +366,36 @@ impl AgentLoop {
                 };
 
                 let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
+
+                // Auto-generate git diff for write/replace operations
+                let diff = if (call.name == "write_file" || call.name == "replace_in_file") && !is_error {
+                    if let Some(path_val) = call.arguments.get("path").or_else(|| call.arguments.get("file")) {
+                        if let Some(path_str) = path_val.as_str() {
+                            use std::process::Command;
+                            Command::new("git")
+                                .args(["diff", "--no-color", "--", path_str])
+                                .output()
+                                .ok()
+                                .and_then(|o| {
+                                    let diff_text = String::from_utf8_lossy(&o.stdout).to_string();
+                                    if diff_text.trim().is_empty() { None } else { Some(diff_text) }
+                                })
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
                 let _ = event_tx.send(AppEvent::AgentLoopToolResult {
                     tool_name: call.name.clone(),
                     output: output.clone(),
                     is_error,
+                    duration_ms,
+                    diff,
                 }).await;
 
 

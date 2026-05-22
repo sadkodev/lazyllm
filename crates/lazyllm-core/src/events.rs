@@ -34,7 +34,7 @@ pub enum AppEvent {
     ModelsLoaded(Vec<ModelInfo>),
     SetToolActive(bool),
     ToolError { tool_name: String, message: String, elapsed: f64 },
-    AgentLoopToolResult { tool_name: String, output: String, is_error: bool },
+    AgentLoopToolResult { tool_name: String, output: String, is_error: bool, duration_ms: u64, diff: Option<String> },
     AgentChanged(Option<String>),
     AgentModeChanged(AgentMode),
     AgentPipelineStarted { name: String, steps: Vec<String> },

@@ -297,10 +297,31 @@ AppEvent::SetToolActive(active) => {
 AppEvent::ToolError { .. } => {
     return Ok(false);
 }
-AppEvent::AgentLoopToolResult { tool_name, output, is_error } => {
-    let msg_type = if is_error { ChatMessageType::System } else { ChatMessageType::System };
+AppEvent::AgentLoopToolResult { tool_name, output, is_error, duration_ms, diff } => {
     let icon = if is_error { ICON_WARNING } else { ICON_SUCCESS };
-    tui.chat_area.push_message(msg_type, format!("{} {}: {}", icon, tool_name, output.chars().take(200).collect::<String>()));
+    let dur = if duration_ms > 0 { format!("{}ms", duration_ms) } else { String::new() };
+    let header = format!("{} {} {}", icon, tool_name, dur);
+    
+    // Show compact tool result as a System message
+    let short_output: String = output.lines().take(6).collect::<Vec<_>>().join("\n");
+    let hidden = output.lines().count().saturating_sub(6);
+    let mut msg = format!("{}\n{}", header, short_output);
+    if hidden > 0 {
+        msg.push_str(&format!("\n ... [{} lines hidden] ...", hidden));
+    }
+    
+    // Append git diff if available
+    if let Some(ref d) = diff {
+        if !d.trim().is_empty() {
+            msg.push_str("\n--- diff ---\n");
+            msg.push_str(&d.lines().take(20).collect::<Vec<_>>().join("\n"));
+            if d.lines().count() > 20 {
+                msg.push_str("\n ... [more diff lines] ...");
+            }
+        }
+    }
+    
+    tui.chat_area.push_formatted(ChatMessageType::System, msg, ContentFormat::ToolCall);
     return Ok(false);
 }
         _ => Ok(false),

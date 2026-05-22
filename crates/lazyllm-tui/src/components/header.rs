@@ -6,10 +6,10 @@ use ratatui::{
     widgets::Paragraph,
 };
 
+use crate::icons::*;
 use lazyllm_core::config::IconConfig;
 use lazyllm_core::mode::AgentMode;
 use lazyllm_core::theme::Theme;
-use crate::icons::*;
 
 fn lerp_color(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> Color {
     Color::Rgb(
@@ -22,8 +22,8 @@ fn lerp_color(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> Color {
 fn color_to_rgb(c: Color) -> (u8, u8, u8) {
     match c {
         Color::Rgb(r, g, b) => (r, g, b),
-        Color::Cyan => (0, 255, 255),
-        Color::Green => (0, 255, 0),
+        Color::Cyan => (48, 181, 193),
+        Color::Green => (48, 193, 145),
         Color::Yellow => (255, 255, 0),
         _ => (128, 128, 128),
     }
@@ -62,9 +62,10 @@ impl Header {
     pub fn render(&self, f: &mut Frame, area: Rect) {
         let accent = Theme::to_ratatui_color(self.theme.colors.foreground);
         let bg = Theme::to_ratatui_color(self.theme.colors.background);
+        let neutre = Theme::to_ratatui_color(self.theme.colors.foreground);
 
         let (mode_label, mode_color) = match self.data.agent_mode {
-            AgentMode::None => ("CHAT", Color::Rgb(139, 180, 255)),
+            AgentMode::None => ("CHAT", neutre),
             AgentMode::Plan => ("PLAN", Color::Cyan),
             AgentMode::Build => ("BUILD", Color::Green),
             AgentMode::Explore => ("EXPLORE", Color::Yellow),
@@ -104,10 +105,7 @@ impl Header {
         // 1. APP IDENTITY + MODE BADGE
         let app_title = vec![
             Line::from(vec![
-                Span::styled(
-                    format!(" {} ", BANNER_1),
-                    Style::default().fg(accent),
-                ),
+                Span::styled(format!(" {} ", BANNER_1), Style::default().fg(accent)),
                 Span::styled(
                     format!(" {} ", mode_label),
                     Style::default()
@@ -144,18 +142,27 @@ impl Header {
         } else {
             format!("{}", self.data.agents_count)
         };
-        let agent_label = if self.data.active_agent.is_some() { "agent" } else { "agents" };
+        let agent_label = if self.data.active_agent.is_some() {
+            "agent"
+        } else {
+            "agents"
+        };
         super::widget_cell::WidgetCell::new(&self.icons.agent, agent_value, agent_label)
             .render(f, widget_chunks[0]);
         super::widget_cell::WidgetCell::new(
-            &self.icons.skill, format!("{}", self.data.skills_count), "skill"
-        ).render(f, widget_chunks[1]);
+            &self.icons.skill,
+            format!("{}", self.data.skills_count),
+            "skill",
+        )
+        .render(f, widget_chunks[1]);
         super::widget_cell::WidgetCell::new(
-            &self.icons.mcp, format!("{}", self.data.mcp_count), "mcp"
-        ).render(f, widget_chunks[2]);
-        super::widget_cell::WidgetCell::new(
-            &self.icons.model, &self.data.model, "model"
-        ).render(f, widget_chunks[3]);
+            &self.icons.mcp,
+            format!("{}", self.data.mcp_count),
+            "mcp",
+        )
+        .render(f, widget_chunks[2]);
+        super::widget_cell::WidgetCell::new(&self.icons.model, &self.data.model, "model")
+            .render(f, widget_chunks[3]);
 
         if self.nvim_integration {
             // 3. NVIM CONNECTION PANEL
@@ -167,15 +174,10 @@ impl Header {
 
             let nvim_lines = vec![
                 Line::from(vec![
-                    Span::styled(
-                        format!("{} ", nvim_icon),
-                        Style::default().fg(nvim_color),
-                    ),
+                    Span::styled(format!("{} ", nvim_icon), Style::default().fg(nvim_color)),
                     Span::styled(
                         nvim_text,
-                        Style::default()
-                            .fg(nvim_color)
-                            .add_modifier(Modifier::BOLD),
+                        Style::default().fg(nvim_color).add_modifier(Modifier::BOLD),
                     ),
                 ]),
                 Line::from(vec![Span::styled(
@@ -271,7 +273,11 @@ impl Header {
         for i in 0..steps {
             let t = i as f32 / (steps.saturating_sub(1)) as f32;
             let c = lerp_color(start_rgb, end_rgb, t);
-            let char_count = if i < steps - 1 { step_width } else { width - i * step_width };
+            let char_count = if i < steps - 1 {
+                step_width
+            } else {
+                width - i * step_width
+            };
             spans.push(Span::styled(
                 "\u{2500}".repeat(char_count),
                 Style::default().fg(c),
@@ -280,7 +286,12 @@ impl Header {
         let gradient_line = Line::from(spans);
         f.render_widget(
             Paragraph::new(gradient_line),
-            Rect { x: area.x, y: gradient_y, width: area.width, height: 1 },
+            Rect {
+                x: area.x,
+                y: gradient_y,
+                width: area.width,
+                height: 1,
+            },
         );
     }
 }

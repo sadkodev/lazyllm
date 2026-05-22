@@ -49,7 +49,7 @@ pub async fn run_headless(
                     print!("\n[thinking...] ");
                     let _ = io::stdout().flush();
                 }
-                AppEvent::AgentLoopToolResult { tool_name, output, is_error } => {
+                AppEvent::AgentLoopToolResult { tool_name, output, is_error, .. } => {
                     let icon = if is_error { "✗" } else { "✓" };
                     let short: String = if output.len() > 300 {
                         format!("{}...", &output[..output.ceil_char_boundary(300.min(output.len()))])
