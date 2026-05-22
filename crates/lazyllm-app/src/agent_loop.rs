@@ -167,28 +167,19 @@ impl AgentLoop {
                     warn!("AGENT_LOOP_SIMULATION | iter={} | count={} | model wrote pseudo-commands instead of tool calls", iteration, text_only_count);
                     
                     // Inject correction: force model to use real tools
-                    if text_only_count >= 2 {
-                        info!("AGENT_LOOP | text_only_count={} >= 2, forcing summary", text_only_count);
-                        let inject = "CRITICAL: You have been simulating shell commands in text (writing '$ tree', '$ ls' in markdown) instead of using the shell_command tool. This produces FAKE output and wastes tokens. From now on, you MUST use the actual shell_command tool for ALL filesystem operations. NEVER write '$' prefixed commands in text again. Summarize what you found so far and wait for the user's next instruction.".to_string();
-                        messages.push(LlmMessage {
-                            role: MessageRole::User,
-                            content: inject,
-                            tool_call_id: None, tool_name: None, tool_calls: None,
-                        });
-                        match Self::force_summary(provider, messages, event_tx).await {
-                            Ok(summary) => { final_content = summary; }
-                            Err(_) => {}
-                        }
-                        break;
-                    }
-                    
-                    // First offense: warn and let model correct itself
-                    let inject = format!("WARNING: You wrote text that looks like simulated shell commands instead of calling the shell_command tool. Do NOT write '$ command' or '```bash' blocks — use the shell_command tool for ALL filesystem operations. Your last response used {} characters of text simulation — next time, call the tool.", iteration_content.len());
+                    // Force summary immediately — model is simulating, not using tools
+                    info!("AGENT_LOOP | text simulation detected, forcing summary");
+                    let inject = format!("STOP. You wrote {} chars of simulated shell commands instead of calling the shell_command tool. This is unacceptable — it produces fake output. Summarize what you found so far and wait for the user's next instruction.", iteration_content.len());
                     messages.push(LlmMessage {
-                        role: MessageRole::User,
+                        role: MessageRole::System,
                         content: inject,
                         tool_call_id: None, tool_name: None, tool_calls: None,
                     });
+                    match Self::force_summary(provider, messages, event_tx).await {
+                        Ok(summary) => { final_content = summary; }
+                        Err(_) => {}
+                    }
+                    break;
                     // Don't break — let model try again with correction
                 } else {
                     info!("AGENT_LOOP | iteration={} | no tool_calls, done", iteration);
@@ -256,6 +247,21 @@ impl AgentLoop {
             }
 
             info!("AGENT_LOOP | iteration={} | tool_calls={}", iteration, iteration_tool_calls.len());
+
+            // Force plan output in PLAN mode after 3 exploration iterations
+            if agent_mode == AgentMode::Plan && iteration >= 2 {
+                let has_plan_output = iteration_content.contains("Step 1") 
+                    || iteration_content.contains("step 1")
+                    || iteration_content.contains("Plan:")
+                    || iteration_content.contains("PLAN:");
+                if !has_plan_output {
+                    messages.push(LlmMessage {
+                        role: MessageRole::System,
+                        content: "PLAN MODE: You have explored enough. STOP making tool calls. Now output ONLY a numbered plan. List each step with the EXACT file to modify and what to change. Do NOT re-read files or run more commands.".to_string(),
+                        tool_call_id: None, tool_name: None, tool_calls: None,
+                    });
+                }
+            }
 
             // Split into parallel-safe reads and sequential writes
             let (reads, others): (Vec<_>, Vec<_>) = iteration_tool_calls.iter()
@@ -384,7 +390,12 @@ impl AgentLoop {
                 // Check read cache to avoid re-reading files
                 let is_read = call.name == "read_file" || call.name == "nvim_read_file";
                 let file_key = if is_read {
-                    call.arguments.get("file").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                    let raw = call.arguments.get("file").and_then(|v| v.as_str()).unwrap_or("");
+                    use std::path::PathBuf;
+                    PathBuf::from(raw).canonicalize()
+                        .unwrap_or_else(|_| PathBuf::from(raw))
+                        .to_string_lossy()
+                        .to_string()
                 } else {
                     String::new()
                 };
