@@ -98,6 +98,8 @@ struct OllamaOptions {
     top_p: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     top_k: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,6 +307,7 @@ impl LlmProvider for OllamaProvider {
             num_predict: Some(request.max_tokens),
             top_p: if is_gemma4 { Some(0.95) } else { None },
             top_k: if is_gemma4 { Some(64) } else { None },
+            thinking: if request.thinking { Some(true) } else { None },
         };
 
         let ollama_tools = request.tools.as_ref().map(|defs| {

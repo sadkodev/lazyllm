@@ -70,6 +70,7 @@ impl AgentLoop {
                 temperature: 0.7,
                 tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions.to_vec()) },
                 tool_choice: None,
+            thinking: true,
             };
 
             info!("AGENT_LOOP | iteration={} | msgs={} | tools={}", iteration, messages.len(), tool_definitions.len());
@@ -459,6 +460,7 @@ impl AgentLoop {
             temperature: 0.5,
             tools: None,
             tool_choice: None,
+        thinking: true,
         };
 
         let stream = provider.generate_response_stream(&request).await?;

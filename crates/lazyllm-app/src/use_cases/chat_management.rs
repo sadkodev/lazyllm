@@ -651,6 +651,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             temperature: active_chat.model().temperature(),
             tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions) },
             tool_choice: None,
+        thinking: true,
         };
 
         self.chats.insert(active_id, active_chat);
@@ -824,6 +825,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             temperature: 0.7,
             tools: None,
             tool_choice: None,
+        thinking: true,
         };
 
         let stream = self.llm_provider
@@ -1010,6 +1012,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             temperature: 0.3,
             tools: None,
             tool_choice: None,
+        thinking: true,
         };
 
         let mut stream = self.llm_provider.generate_response_stream(&request).await
@@ -1066,6 +1069,7 @@ Rules:
             temperature: 0.2,
             tools: None,
             tool_choice: None,
+        thinking: true,
         };
 
         let mut stream = self.llm_provider.generate_response_stream(&request).await
@@ -1140,6 +1144,7 @@ Rules:
                     temperature: 0.3,
                     tools: None,
                     tool_choice: None,
+                thinking: true,
                 };
                 let mut sub_stream = self.llm_provider.generate_response_stream(&sub_request).await
                     .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;

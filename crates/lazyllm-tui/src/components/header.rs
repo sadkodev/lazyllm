@@ -62,10 +62,9 @@ impl Header {
     pub fn render(&self, f: &mut Frame, area: Rect) {
         let accent = Theme::to_ratatui_color(self.theme.colors.foreground);
         let bg = Theme::to_ratatui_color(self.theme.colors.background);
-        let neutre = Theme::to_ratatui_color(self.theme.colors.foreground);
 
         let (mode_label, mode_color) = match self.data.agent_mode {
-            AgentMode::None => ("CHAT", neutre),
+            AgentMode::None => ("CHAT", accent),
             AgentMode::Plan => ("PLAN", Color::Cyan),
             AgentMode::Build => ("BUILD", Color::Green),
             AgentMode::Explore => ("EXPLORE", Color::Yellow),

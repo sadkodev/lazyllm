@@ -294,7 +294,12 @@ AppEvent::SetToolActive(active) => {
     }
     return Ok(false);
 }
-AppEvent::ToolError { .. } => {
+AppEvent::ToolError { tool_name, message, elapsed } => {
+    tui.chat_area.push_formatted(
+        ChatMessageType::System,
+        format!("{} {} [{}s] {}", ICON_WARNING, tool_name, elapsed, message),
+        ContentFormat::ToolCall,
+    );
     return Ok(false);
 }
 AppEvent::AgentLoopToolResult { tool_name, output, is_error, duration_ms, diff } => {

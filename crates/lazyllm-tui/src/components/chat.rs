@@ -544,14 +544,18 @@ impl ChatArea {
 
     pub fn push_formatted(&mut self, msg_type: ChatMessageType, msg: String, format: ContentFormat) {
         let clean_msg = msg.trim().to_string();
-        let wrapped = match format {
-            ContentFormat::Terminal => format!("```tool_result\n{}\n```", clean_msg),
-            ContentFormat::Diff => format!("```diff\n{}\n```", clean_msg),
-            ContentFormat::Shell => format!("```shell\n{}\n```", clean_msg),
-            ContentFormat::ToolCall => format!("```tool_call\n{}\n```", clean_msg),
-            ContentFormat::Markdown => clean_msg,
+        let (wrapped, out_fmt) = match format {
+            ContentFormat::Terminal => (format!("```tool_result\n{}\n```", clean_msg), ContentFormat::Markdown),
+            ContentFormat::Diff => (format!("```diff\n{}\n```", clean_msg), ContentFormat::Markdown),
+            ContentFormat::Shell => (format!("```shell\n{}\n```", clean_msg), ContentFormat::Markdown),
+            ContentFormat::ToolCall => {
+                // Wrap as fenced code block for boxed Gemini CLI-style rendering
+                // The markdown renderer detects "tool_call" label → Yellow border
+                (format!("```tool_call\n{}\n```", clean_msg), ContentFormat::Markdown)
+            }
+            ContentFormat::Markdown => (clean_msg, ContentFormat::Markdown),
         };
-        self.messages.push(ChatEntry { msg_type, content: wrapped, format: ContentFormat::Markdown });
+        self.messages.push(ChatEntry { msg_type, content: wrapped, format: out_fmt });
         if self.messages.len() > MAX_MESSAGES {
             self.messages.drain(0..self.messages.len() - MAX_MESSAGES);
         }

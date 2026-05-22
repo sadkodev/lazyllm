@@ -59,6 +59,7 @@ Rules:
             temperature: 0.3,
             tools: None,
             tool_choice: None,
+        thinking: true,
         };
 
         let mut stream = provider.lock().await.generate_response_stream(&request).await

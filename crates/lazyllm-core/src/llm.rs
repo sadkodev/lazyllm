@@ -30,6 +30,7 @@ pub struct LlmRequest {
     pub temperature: f32,
     pub tools: Option<Vec<ToolDefinition>>,
     pub tool_choice: Option<String>,
+    pub thinking: bool,
 }
 
 impl Default for LlmRequest {
@@ -40,6 +41,7 @@ impl Default for LlmRequest {
             temperature: 0.7,
             tools: None,
             tool_choice: None,
+            thinking: true,
         }
     }
 }
