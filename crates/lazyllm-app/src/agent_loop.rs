@@ -8,6 +8,7 @@ use lazyllm_core::llm::{LlmError, LlmMessage, LlmRequest, NativeToolCall, ToolDe
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::security::RiskLevel;
 use lazyllm_core::events::{AppEvent, PermissionResponse};
+use lazyllm_core::mode::AgentMode;
 use lazyllm_core::permissions::ToolPermissions;
 
 const MAX_TOOL_ITERATIONS: usize = 10;
@@ -56,7 +57,9 @@ impl AgentLoop {
         allowed_tools: &Option<Vec<String>>,
         event_tx: &mpsc::Sender<AppEvent>,
         tool_permissions: Option<std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>>,
+        agent_mode: AgentMode,
     ) -> Result<AgentLoopResult, LlmError> {
+
         let mut final_content = String::new();
         let mut total_input_tokens: u64 = 0;
         let mut total_output_tokens: u64 = 0;
@@ -68,6 +71,21 @@ impl AgentLoop {
         let mut read_cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
         for iteration in 0..self.max_iterations {
+            // Re-inject mode reminder every 3 iterations
+            if iteration > 0 && iteration % 3 == 0 {
+                let reminder = match agent_mode {
+                    AgentMode::Build => "MODE REMINDER: You are in BUILD mode. You CAN edit files. Execute your plan now. Do not ask to switch modes.",
+                    AgentMode::Plan => "MODE REMINDER: You are in PLAN mode. Read files, gather context, produce a numbered plan. Do NOT edit files.",
+                    AgentMode::Explore => "MODE REMINDER: You are in EXPLORE mode. Search broadly, read files systematically, report findings.",
+                    AgentMode::None => "MODE REMINDER: You are in CHAT mode. Answer directly without tools.",
+                };
+                messages.push(LlmMessage {
+                    role: MessageRole::System,
+                    content: reminder.to_string(),
+                    tool_call_id: None, tool_name: None, tool_calls: None,
+                });
+            }
+
             let request = LlmRequest {
                 messages: messages.clone(),
                 max_tokens: 4096,
@@ -239,7 +257,21 @@ impl AgentLoop {
 
             info!("AGENT_LOOP | iteration={} | tool_calls={}", iteration, iteration_tool_calls.len());
 
-            for call in &iteration_tool_calls {
+            // Split into parallel-safe reads and sequential writes
+            let (reads, others): (Vec<_>, Vec<_>) = iteration_tool_calls.iter()
+                .partition(|c| c.name == "read_file" || c.name == "nvim_read_file");
+            let ordered = if !reads.is_empty() && !others.is_empty() {
+                // Execute reads first (parallel), then others (sequential)
+                let mut all: Vec<&NativeToolCall> = Vec::new();
+                all.extend(&reads);
+                all.extend(&others);
+                all
+            } else {
+                iteration_tool_calls.iter().collect()
+            };
+            let mut call_order = 0usize;
+
+            for call in &ordered {
                 // ── Permission check for Medium/High/Critical risk tools ──
                 let tool_risk = tool_executor.find_tool(&call.name)
                     .map(|t| t.risk_level())
@@ -436,18 +468,25 @@ impl AgentLoop {
 
 
                 // Push FULL content to agent context (not truncated)
-                let agent_content = if is_read && !file_key.is_empty() && !is_error {
-                    // Cache the full read for future reuse
-                    read_cache.insert(file_key, full_output.clone());
+                // Dual-View pattern: ALL tool results give full output to agent, truncated to UI
+                let agent_content = if !is_error {
+                    // All non-error results: give full output to agent for reasoning
+                    if is_read && !file_key.is_empty() {
+                        read_cache.insert(file_key, full_output.clone());
+                    }
                     full_output
                 } else {
                     output
                 };
                 
+                // Generate unique tool_call_id for proper call-result correlation
+                let call_id = format!("call_{}", call_history.len());
+                call_order += 1;
+                
                 messages.push(LlmMessage {
                     role: MessageRole::Tool,
                     content: agent_content,
-                    tool_call_id: None,
+                    tool_call_id: Some(call_id),
                     tool_name: Some(call.name.clone()),
                     tool_calls: None,
                 });

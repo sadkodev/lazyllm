@@ -756,6 +756,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
                 &allowed_tool_names,
                 &event_tx,
                 Some(self.tool_permissions.clone()),
+                agent_mode,
             )
             .await
             .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
