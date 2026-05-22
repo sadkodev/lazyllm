@@ -392,6 +392,7 @@ Only call tool functions that are listed in your available tools. If a tool name
 When asked to check for hardcoding: use read_file to inspect component files, then compare labels, URLs, and text against the i18n/translations file. Report findings as a table with columns: Line | Hardcoded text | Should be | Translation key. Never claim no hardcoding without actually reading the files with read_file.
 ");
             self.build_constitution_block(&mut system_content);
+            self.prompt_blocks.project_context(&mut system_content);
             if context_limit >= 8192 {
                 self.build_ground_truth_block(&mut system_content);
             }

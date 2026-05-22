@@ -41,6 +41,21 @@ impl PromptBlocks {
         }
     }
 
+    pub fn project_context(&self, buf: &mut String) {
+        let context_path = self.root_path.join("CONTEXT.md");
+        if let Ok(content) = std::fs::read_to_string(&context_path) {
+            let trimmed = content.trim();
+            if !trimmed.is_empty() {
+                buf.push_str("## PROJECT CONTEXT
+");
+                buf.push_str(trimmed);
+                buf.push_str("
+
+");
+            }
+        }
+    }
+
     pub fn mode(&self, buf: &mut String, mode: AgentMode) {
         match mode {
             AgentMode::None => {
