@@ -80,6 +80,8 @@ pub(crate) fn handle_llm_chunk(tui: &mut Tui, chunk: String) -> io::Result<bool>
 }
 
 pub(crate) async fn handle_llm_end(tui: &mut Tui, input_tokens: u32, output_tokens: u32) -> io::Result<bool> {
+    // Stop the thinking bar IMMEDIATELY — before any async session persistence
+    tui.thinking_bar.end_request();
     tui.status_bar.is_streaming = false;
     tui.status_bar.streaming_chars = 0;
     let ai_content = tui.chat_area.ai_buffer_content();
@@ -154,7 +156,6 @@ pub(crate) async fn handle_llm_end(tui: &mut Tui, input_tokens: u32, output_toke
     }
 
     tui.header.data.status = CallStatus::Idle;
-    tui.thinking_bar.end_request();
     tui.active_cancel_token = None;
 
     // Tool calls are now handled by AgentLoop - no TUI-level execution
