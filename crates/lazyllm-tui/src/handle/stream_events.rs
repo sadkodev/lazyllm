@@ -21,7 +21,6 @@ pub(crate) fn handle_stop_signal(tui: &mut Tui) -> io::Result<bool> {
             "Request cancelled by user".to_string(),
         );
     }
-    return Ok(false);
     Ok(false)
 }
 
@@ -188,11 +187,13 @@ pub(crate) fn handle_tick(tui: &mut Tui) -> io::Result<bool> {
 pub(crate) fn handle_error(tui: &mut Tui, e: String) -> io::Result<bool> {
     tui.status_bar.hint = format!("Error: {}", e);
     tui.header.data.status = CallStatus::Error(e.clone());
-    tui.thinking_bar.model_state = ModelState::StreamError { message: e, elapsed: tui.thinking_bar.request_start.map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0) };
-    tui.thinking_bar.end_request();
+    // Set error state and stop animation — do NOT call end_request()
+    // (end_request would overwrite the error state back to Idle)
+    let elapsed = tui.thinking_bar.request_start.map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0);
+    tui.thinking_bar.is_active = false;
+    tui.thinking_bar.model_state = ModelState::StreamError { message: e, elapsed };
     tui.thinking_bar.end_tool();
     tui.active_cancel_token = None;
-    return Ok(false);
     Ok(false)
 }
 

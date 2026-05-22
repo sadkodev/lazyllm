@@ -295,7 +295,7 @@ impl ThinkingBar {
     }
 
     pub fn tick(&mut self) -> bool {
-        if self.is_active || self.tool_active {
+        if matches!(self.model_state, ModelState::Active) || self.tool_active {
             self.animation_tick = self.animation_tick.wrapping_add(1);
         }
 

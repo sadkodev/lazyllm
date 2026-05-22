@@ -348,7 +348,7 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
         }
         if key.code == event::KeyCode::Esc {
             tui.header.data.status = CallStatus::Idle;
-            tui.thinking_bar.is_active = false;
+            tui.thinking_bar.end_request();
             return Ok(false);
         }
     }

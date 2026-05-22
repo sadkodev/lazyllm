@@ -335,7 +335,7 @@ pub(crate) async fn handle_parallel_action_request(tui: &mut Tui, command: Strin
 }
 
 pub(crate) async fn handle_send_message(tui: &mut Tui, text: String) -> io::Result<bool> {
-    tui.thinking_bar.tool_active = false;
+    tui.thinking_bar.end_tool();
 
     // Delegate slash commands to CommandsController
     let result = tui.commands_ctrl.handle_slash_command(
