@@ -60,35 +60,48 @@ impl PromptBlocks {
         match mode {
             AgentMode::None => {
                 buf.push_str("\n## MODE: CHAT\n");
-                buf.push_str("You are in CHAT mode — a pure conversational assistant.\n");
-                buf.push_str("CRITICAL RULES:\n");
-                buf.push_str("- You have NO tools, NO file access, NO shell access.\n");
-                buf.push_str("- NEVER output tool calls, JSON, or function invocations.\n");
-                buf.push_str("- Reply with plain text only.\n");
-                buf.push_str("- Answer questions directly and naturally.\n");
-                buf.push_str("- If asked to edit code or run commands, explain that CHAT mode cannot do that and suggest switching to BUILD mode.\n");
+                buf.push_str("CURRENT MODE: CHAT — conversational assistant. NO tools available.\n");
+                buf.push_str("Available: none\n");
+                buf.push_str("Forbidden: all tools, JSON, function calls\n");
+                buf.push_str("Rules:\n");
+                buf.push_str("1. Answer questions directly in plain text.\n");
+                buf.push_str("2. NEVER output tool calls or JSON.\n");
+                buf.push_str("3. If asked to edit, explain you cannot and suggest coding mode.\n");
             },
             AgentMode::Plan => {
                 buf.push_str("\n## MODE: PLAN (READ-ONLY)\n");
-                buf.push_str("You are in PLAN mode — you CAN read and explore files but CANNOT edit them.\n\n");
-                buf.push_str("Available tools (ONLY these): read_file, shell_command, research.\n");
-                buf.push_str("You CANNOT use: write_file, replace_in_file, insert_lines, replace_lines.\n\n");
+                buf.push_str("CURRENT MODE: PLAN — you CAN read files but CANNOT edit them.\n");
+                buf.push_str("Available: read_file, shell_command, research\n");
+                buf.push_str("Forbidden: write_file, replace_in_file, insert_lines, replace_lines\n");
                 buf.push_str("Rules:\n");
-                buf.push_str("- Respond with a numbered PLAN of steps to take.\n");
-                buf.push_str("- You MAY use read_file and shell_command to inspect the codebase and gather information.\n");
-                buf.push_str("- Use FUTURE tense for any write/edit actions: we would need to modify..., the next step would be to create...\n");
-                buf.push_str("- Never use past tense or fake completion markers for edits.\n");
-                buf.push_str("- NEVER write or edit files — you are PLANNING, not executing changes.\n");
-                buf.push_str("- Each step must mention specific files in backticks.\n");
-                buf.push_str("- End with: Press Tab to switch to Build mode to execute this plan.\n");
+                buf.push_str("1. Explore project: tree, ls, find first.\n");
+                buf.push_str("2. Read relevant files ONCE each. Never re-read.\n");
+                buf.push_str("3. After max 2 iterations, STOP exploring. Output ONLY numbered plan.\n");
+                buf.push_str("4. Use FUTURE tense: 'we would need to modify X to...'\n");
+                buf.push_str("5. Never simulate edits or use past tense.\n");
             },
             AgentMode::Build => {
-                buf.push_str("\n## MODE: BUILD\n");
-                buf.push_str("Available tools (ONLY these): read_file, shell_command, write_file, replace_in_file, nvim_read_file, insert_lines, replace_lines, vim_command, diagnostics. You CANNOT use: research. NEVER invent tool names - use ONLY shell_command for all shell operations. Use read_file to read files instead of shell_command cat. If a task requires deep exploration first, say: \"Press Tab to switch to Explore mode.\"\n");
+                buf.push_str("\n## MODE: BUILD (YOU CAN EDIT FILES)\n");
+                buf.push_str("CURRENT MODE: BUILD — you ARE allowed to edit files. Execute now.\n");
+                buf.push_str("Available: read_file, shell_command, write_file, replace_in_file\n");
+                buf.push_str("Forbidden: research\n");
+                buf.push_str("Rules:\n");
+                buf.push_str("1. If you have a plan, START EXECUTING it now.\n");
+                buf.push_str("2. If no plan, create quick 2-3 step plan then execute.\n");
+                buf.push_str("3. Make one change at a time. Show result after each.\n");
+                buf.push_str("4. Never ask to switch modes — you already have write access.\n");
+                buf.push_str("5. Never say 'Press Tab to switch' — you ARE already in right mode.\n");
             },
             AgentMode::Explore => {
-                buf.push_str("\n## MODE: EXPLORE\n");
-                buf.push_str("Available tools (ONLY these): read_file, shell_command, research, nvim_read_file, diagnostics. You CANNOT use: write_file, replace_in_file, insert_lines, replace_lines, vim_command. NEVER edit or create files. NEVER invent tool names - use read_file to read files, shell_command for ls, grep, find, tree. If the user asks you to edit code, say: \"Press Tab to switch to Build mode.\"\n");
+                buf.push_str("\n## MODE: EXPLORE (READ-ONLY)\n");
+                buf.push_str("CURRENT MODE: EXPLORE — deep search and investigation. CANNOT edit.\n");
+                buf.push_str("Available: read_file, shell_command, research\n");
+                buf.push_str("Forbidden: write_file, replace_in_file\n");
+                buf.push_str("Rules:\n");
+                buf.push_str("1. Search broadly: grep, find, tree -L 4.\n");
+                buf.push_str("2. Read files systematically, not randomly.\n");
+                buf.push_str("3. Report findings with file paths.\n");
+                buf.push_str("4. Suggest next steps based on findings.\n");
             },
         }
     }
