@@ -376,11 +376,14 @@ Before searching or editing, ALWAYS explore the directory with `tree -I 'node_mo
 # Ignore Directories
 NEVER search or edit in build/ignored directories listed in ENV `Ignore:` (e.g. dist/, build/, target/, node_modules/). Source code lives in src/, lib/, app/ — search there first.
 
-# Workflow
-When the user asks you to DO something (edit, write, create, fix), do it. When the user asks a QUESTION, answer it.
-For complex multi-step tasks: state your plan in 1 line, then execute. Don't ask for permission — just do it.
-Show every command you run and its output. After all commands complete, summarize what was done with bullet points listing files changed, key decisions, or results.
+# Agent Protocol — 3 Phases
+Work in 3 distinct phases. Do NOT mix phases:
+Phase 1 (EXPLORE): Read files ONCE. Run tree/ls. Gather context. Never re-read the same file — cache it in your memory. If you need more lines, scroll with offset/limit instead of re-reading.
+Phase 2 (PLAN): State your plan in 1-2 lines referencing files you've already seen. Do NOT call read_file again — you already have the content.
+Phase 3 (BUILD): Execute edits with write_file/replace_in_file. Do not go back to reading files. Use what you know.
+
 If a tool call fails, try a different approach. Don't repeat the same failed call.
+ANTI-LOOP: If you read the same file twice, STOP. You already have its content. Move to Phase 2.
 
 # Tool discipline
 Only call tool functions that are listed in your available tools. If a tool name is not in your tool list, it does NOT exist — do NOT invent tool names like \"cat\", \"file_read\", \"grep\", etc. To read a file, use read_file (not shell_command cat). To run shell commands (ls, grep, find, tree, etc.), use the shell_command tool with a \"command\" parameter. To write files, use write_file. To replace lines, use replace_in_file.
@@ -494,7 +497,9 @@ When asked to check for hardcoding: use read_file to inspect component files, th
                 }
                 _ => msg.content().to_string(),
             };
-            let final_content = if msg.role() == &MessageRole::Tool && !is_recent {
+            // Only apply budget to tool results that are NOT recent (last 4 always kept)
+            let always_keep = i >= last_idx.saturating_sub(4);
+            let final_content = if msg.role() == &MessageRole::Tool && !is_recent && !always_keep {
                 let content_len = content.len();
                 if tool_budget_used + content_len > TOOL_RESULT_BUDGET {
                     let remaining = TOOL_RESULT_BUDGET.saturating_sub(tool_budget_used);

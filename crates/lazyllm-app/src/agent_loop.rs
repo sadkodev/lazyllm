@@ -62,6 +62,10 @@ impl AgentLoop {
         let mut total_output_tokens: u64 = 0;
         let mut call_history: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let mut text_only_count: usize = 0; // iterations without real tool calls
+        
+        // File read cache: path -> (content, iteration_seen)
+        // Prevents the model from re-reading the same file when it already has the full content
+        let mut read_cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
         for iteration in 0..self.max_iterations {
             let request = LlmRequest {
@@ -345,9 +349,40 @@ impl AgentLoop {
                 let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
                 let tool_start = std::time::Instant::now();
 
+                // Check read cache to avoid re-reading files
+                let is_read = call.name == "read_file" || call.name == "nvim_read_file";
+                let file_key = if is_read {
+                    call.arguments.get("file").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                } else {
+                    String::new()
+                };
+                
+                if is_read && !file_key.is_empty() && read_cache.contains_key(&file_key) {
+                    // Cache hit: return full content without re-executing
+                    let cached = read_cache[&file_key].clone();
+                    let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                        tool_name: call.name.clone(),
+                        output: Self::truncate_tool_result(&cached),
+                        is_error: false,
+                        duration_ms: 0,
+                        diff: None,
+                    }).await;
+                    messages.push(LlmMessage {
+                        role: MessageRole::Tool,
+                        content: cached,
+                        tool_call_id: None,
+                        tool_name: Some(call.name.clone()),
+                        tool_calls: None,
+                    });
+                    continue;
+                }
+                
                 let allowed_list: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
                 let result = tool_executor.execute_single(&call.name, call.arguments.clone(), allowed_list.as_deref()).await;
                 let duration_ms = tool_start.elapsed().as_millis() as u64;
+                
+                // Dual-View Pattern: full output for agent, truncated for UI
+                let full_output = result.as_ref().map(|r| r.output.clone()).unwrap_or_default();
                 let (output, is_error) = match result {
                     Some(r) => (Self::truncate_tool_result(&r.output), r.is_error),
                     None => {
@@ -400,9 +435,18 @@ impl AgentLoop {
                 }).await;
 
 
+                // Push FULL content to agent context (not truncated)
+                let agent_content = if is_read && !file_key.is_empty() && !is_error {
+                    // Cache the full read for future reuse
+                    read_cache.insert(file_key, full_output.clone());
+                    full_output
+                } else {
+                    output
+                };
+                
                 messages.push(LlmMessage {
                     role: MessageRole::Tool,
-                    content: output,
+                    content: agent_content,
                     tool_call_id: None,
                     tool_name: Some(call.name.clone()),
                     tool_calls: None,
