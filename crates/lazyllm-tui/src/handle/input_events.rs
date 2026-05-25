@@ -232,6 +232,13 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
                 tui.chat_area.half_page_down();
                 return Ok(false);
             }
+            event::KeyCode::Char('a') => {
+                if tui.agent_action_buffer.is_empty() {
+                    return Ok(false);
+                }
+                tui.current_view = View::AgentActionPopup;
+                return Ok(false);
+            }
             _ => {}
         }
     }
@@ -381,17 +388,7 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
         return Ok(false);
     }
 
-    // Alt+a: toggle agent action popup
-    if tui.current_view == View::Normal
-        && key.modifiers == event::KeyModifiers::ALT
-        && key.code == event::KeyCode::Char('a')
-    {
-        if tui.agent_action_buffer.is_empty() {
-            return Ok(false);
-        }
-        tui.current_view = View::AgentActionPopup;
-        return Ok(false);
-    }
+
 
     if tui.thinking_bar.is_active {
         if let Some(app_event) = tui.input_area.on_key(key) {

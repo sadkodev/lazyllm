@@ -12,7 +12,7 @@ use lazyllm_core::mode::AgentMode;
 use lazyllm_core::permissions::ToolPermissions;
 
 const MAX_TOOL_ITERATIONS: usize = 10;
-const TOOL_RESULT_MAX_CHARS: usize = 2000;
+const TOOL_RESULT_MAX_CHARS: usize = 50000;
 const MAX_IDENTICAL_CALLS: usize = 3;
 
 pub struct AgentLoop {

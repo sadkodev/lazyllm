@@ -13,7 +13,7 @@ pub struct ToolResult {
 impl ToolResult {
     pub fn success(output: impl Into<String>) -> Self {
         let mut out = output.into();
-        let max_len = 2000;
+        let max_len = 100_000;
         if out.len() > max_len {
             let mut new_len = max_len;
             while new_len > 0 && !out.is_char_boundary(new_len) {

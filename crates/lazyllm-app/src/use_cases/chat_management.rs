@@ -480,7 +480,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
                         raw.to_string()
                     } else if raw.len() > TOOL_RESULT_MAX_PER_MSG {
                         let truncated = format!(
-                            "{}\n[...truncated {} chars, use shell_command cat to inspect]",
+                            "{}\n[...truncated {} chars, use read_file to inspect]",
                             &raw[..raw.ceil_char_boundary(TOOL_RESULT_MAX_PER_MSG)],
                             raw.len().saturating_sub(TOOL_RESULT_MAX_PER_MSG)
                         );

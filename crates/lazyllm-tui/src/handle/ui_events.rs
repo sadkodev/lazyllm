@@ -321,8 +321,15 @@ AppEvent::AgentLoopToolResult { tool_name, output, is_error, duration_ms, diff }
         }
     }
     
-    // Accumulate in buffer — user opens popup manually with Alt+a
+    // Accumulate in buffer — user opens popup manually with 'a'
+    let is_first = tui.agent_action_buffer.is_empty();
     tui.agent_action_buffer.push_str(&entry);
+    if is_first {
+        tui.chat_area.push_message(
+            ChatMessageType::System,
+            "\u{1f527} Agent is working — press 'a' to view actions".to_string(),
+        );
+    }
     return Ok(false);
 }
         _ => Ok(false),
