@@ -17,11 +17,17 @@ const MAX_IDENTICAL_CALLS: usize = 3;
 
 pub struct AgentLoop {
     max_iterations: usize,
+    max_tokens_per_iteration: u32,
 }
 
 impl AgentLoop {
     pub fn new() -> Self {
-        Self { max_iterations: MAX_TOOL_ITERATIONS }
+        Self { max_iterations: MAX_TOOL_ITERATIONS, max_tokens_per_iteration: 8192 }
+    }
+
+    pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
+        self.max_tokens_per_iteration = max_tokens;
+        self
     }
 
     pub fn with_max_iterations(mut self, max: usize) -> Self {
@@ -88,7 +94,7 @@ impl AgentLoop {
 
             let request = LlmRequest {
                 messages: messages.clone(),
-                max_tokens: 4096,
+                max_tokens: self.max_tokens_per_iteration,
                 temperature: 0.7,
                 tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions.to_vec()) },
                 tool_choice: None,
@@ -180,12 +186,11 @@ impl AgentLoop {
                         Err(_) => {}
                     }
                     break;
-                    // Don't break — let model try again with correction
                 } else {
                     info!("AGENT_LOOP | iteration={} | no tool_calls, done", iteration);
                     break;
                 }
-                continue; // skip the rest of this iteration, let model retry
+
             } else {
                 // Reset counter when model actually uses tools
                 text_only_count = 0;
@@ -260,6 +265,13 @@ impl AgentLoop {
                         content: "PLAN MODE: You have explored enough. STOP making tool calls. Now output ONLY a numbered plan. List each step with the EXACT file to modify and what to change. Do NOT re-read files or run more commands.".to_string(),
                         tool_call_id: None, tool_name: None, tool_calls: None,
                     });
+                    // Force summary now — break the loop, don't let the model keep exploring
+                    info!("AGENT_LOOP | plan mode force-stop at iteration={}", iteration);
+                    match Self::force_summary(provider, messages, event_tx).await {
+                        Ok(summary) => { final_content = summary; }
+                        Err(_) => {}
+                    }
+                    break;
                 }
             }
 
@@ -390,7 +402,11 @@ impl AgentLoop {
                 // Check read cache to avoid re-reading files
                 let is_read = call.name == "read_file" || call.name == "nvim_read_file";
                 let file_key = if is_read {
-                    let raw = call.arguments.get("file").and_then(|v| v.as_str()).unwrap_or("");
+                    let raw = call.arguments.get("file")
+                        .or_else(|| call.arguments.get("path"))
+                        .or_else(|| call.arguments.get("filepath"))
+                        .or_else(|| call.arguments.get("filename"))
+                        .and_then(|v| v.as_str()).unwrap_or("");
                     use std::path::PathBuf;
                     PathBuf::from(raw).canonicalize()
                         .unwrap_or_else(|_| PathBuf::from(raw))
@@ -550,7 +566,7 @@ impl AgentLoop {
 
         let request = LlmRequest {
             messages: summary_messages,
-            max_tokens: 2048,
+            max_tokens: 4096,
             temperature: 0.5,
             tools: None,
             tool_choice: None,

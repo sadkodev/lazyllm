@@ -10,6 +10,21 @@ pub fn strip_thinking_blocks(text: &str) -> (String, usize) {
     (cleaned, removed)
 }
 
+/// Convert channel-style thinking blocks to fenced code blocks with the
+/// "thinking" label, so the markdown renderer can apply dimmed styling.
+/// Handles `<|channel|>thought...<channel|>` tags from Gemma4 reasoning.
+pub fn extract_channel_thinking(text: &str) -> String {
+    let re = Regex::new(r"<\|channel\|>([\s\S]*?)<channel\|>").unwrap();
+    re.replace_all(text, |caps: &regex::Captures| {
+        let content = caps.get(1).unwrap().as_str().trim();
+        if content.is_empty() {
+            String::new()
+        } else {
+            format!("```thinking\n{}\n```", content)
+        }
+    }).to_string()
+}
+
 /// Extract XML-style `<thinking>content</thinking>` blocks and convert them
 /// to fenced code blocks with the "thinking" label, so the markdown renderer
 /// can apply dimmed styling. Non-thinking text passes through unchanged.
@@ -25,12 +40,12 @@ pub fn extract_xml_thinking(text: &str) -> String {
     }).to_string()
 }
 
-/// Combined preprocessing: first extract XML thinking tags into fenced blocks,
-/// then strip channel-style thinking blocks entirely.
+/// Combined preprocessing: extract XML and channel-style thinking tags into
+/// fenced code blocks so the user can see what the model reasoned about.
 pub fn preprocess_llm_output(text: &str) -> String {
     let with_thinking = extract_xml_thinking(text);
-    let (cleaned, _removed) = strip_thinking_blocks(&with_thinking);
-    cleaned
+    let with_channels = extract_channel_thinking(&with_thinking);
+    with_channels
 }
 
 #[cfg(test)]
@@ -90,12 +105,45 @@ mod tests {
     }
 
     #[test]
+    fn test_extract_channel_thinking_basic() {
+        let input = "Hello <|channel|>let me reason about this<channel|> world";
+        let result = extract_channel_thinking(input);
+        assert!(result.contains("```thinking\nlet me reason about this\n```"));
+        assert!(!result.contains("<|channel|>"));
+        assert!(!result.contains("<channel|>"));
+    }
+
+    #[test]
+    fn test_extract_channel_thinking_empty() {
+        let input = "Hello <|channel|><channel|> world";
+        let result = extract_channel_thinking(input);
+        assert_eq!(result, "Hello  world");
+    }
+
+    #[test]
+    fn test_extract_channel_thinking_none() {
+        let input = "Hello world";
+        let result = extract_channel_thinking(input);
+        assert_eq!(result, "Hello world");
+    }
+
+    #[test]
+    fn test_extract_channel_thinking_multiple() {
+        let input = "start <|channel|>think1<channel|> middle <|channel|>think2<channel|> end";
+        let result = extract_channel_thinking(input);
+        assert!(result.contains("```thinking\nthink1\n```"));
+        assert!(result.contains("```thinking\nthink2\n```"));
+    }
+
+    #[test]
     fn test_preprocess_combined() {
-        let input = "Hello <|channel|>hidden<channel|> <thinking>visible thought</thinking> world";
+        let input = "Hello <|channel|>hidden reasoning<channel|> <thinking>xml thought</thinking> world";
         let result = preprocess_llm_output(input);
         assert!(!result.contains("<|channel|>"));
         assert!(!result.contains("<channel|>"));
         assert!(!result.contains("<thinking>"));
-        assert!(result.contains("```thinking\nvisible thought\n```"));
+        assert!(!result.contains("</thinking>"));
+        assert!(result.contains("```thinking\nhidden reasoning\n```"));
+        assert!(result.contains("```thinking\nxml thought\n```"));
     }
 }

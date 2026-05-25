@@ -746,7 +746,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             model_name, messages.len(), max_tokens, tool_definitions.len(), agent_mode, allowed_tool_names
         );
 
-        let agent_loop = AgentLoop::new();
+        let agent_loop = AgentLoop::new().with_max_tokens(max_tokens);
         let result = agent_loop
             .run(
                 self.llm_provider.as_ref(),
