@@ -79,7 +79,6 @@ pub struct Tui {
     pub(crate) pending_permission_tx: Option<tokio::sync::oneshot::Sender<PermissionResponse>>,
     pub(crate) permission_bar: Option<PermissionBar>,
     pub(crate) agent_action_buffer: String,
-    pub(crate) agent_action_scroll: u16,
     pub(crate) pending_messages: std::collections::VecDeque<String>,
 }
 
@@ -240,7 +239,6 @@ impl Tui {
             ),
             pending_tool_input: None,
             agent_action_buffer: String::new(),
-            agent_action_scroll: 0,
             pending_messages: std::collections::VecDeque::new(),
             agent_status,
             tool_permissions,
@@ -568,7 +566,6 @@ impl Tui {
                         status_bar,
                         thinking_bar,
                         &self.agent_action_buffer,
-                        self.agent_action_scroll,
                     );
                 }
                 View::QuitConfirm => {

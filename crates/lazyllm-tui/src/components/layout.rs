@@ -120,8 +120,10 @@ use crate::components::centered_rect;
         status_bar: &StatusBar,
         thinking_bar: &mut ThinkingBar,
         content: &str,
-        scroll: u16,
     ) {
+        use ratatui::widgets::{ListItem, List, ListDirection};
+        use std::borrow::Cow;
+
         Self::render_main_ui(
             f, input_area, chat_area, header, status_bar, thinking_bar,
             f.area().width,
@@ -134,37 +136,52 @@ use crate::components::centered_rect;
         f.render_widget(Clear, area);
 
         let block = Block::default()
-            .title(" AGENT ACTION ")
+            .title(format!(" Agent Actions ({}) [Esc: close] ", content.lines().count()))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::DarkGray))
             .style(Style::default().bg(Color::Black));
 
         let inner = block.inner(area);
-        let _inner_height = inner.height as usize;
+        let inner_width = inner.width as usize;
+        let visible_lines = inner.height as usize;
 
-        let paragraph = Paragraph::new(content)
+        // Pre-wrap long lines so nothing overflows
+        let wrapped: Vec<Cow<str>> = content
+            .lines()
+            .flat_map(|line| {
+                if line.len() <= inner_width {
+                    vec![Cow::Borrowed(line)]
+                } else {
+                    let mut parts = Vec::new();
+                    let mut remaining = line;
+                    while !remaining.is_empty() {
+                        let boundary = remaining
+                            .char_indices()
+                            .take(inner_width + 1)
+                            .last()
+                            .map(|(i, _)| i)
+                            .unwrap_or(remaining.len());
+                        let boundary = boundary.min(remaining.len());
+                        parts.push(Cow::Owned(remaining[..boundary].to_string()));
+                        remaining = &remaining[boundary..];
+                    }
+                    parts
+                }
+            })
+            .collect();
+
+        // Tail mode: show only last N lines that fit
+        let show_start = wrapped.len().saturating_sub(visible_lines);
+        let visible: Vec<_> = wrapped[show_start..]
+            .iter()
+            .map(|line| ListItem::new(line.as_ref().to_string()).style(Style::default().fg(Color::Gray)))
+            .collect();
+
+        let list = List::new(visible)
             .block(block)
-            .style(Style::default().fg(Color::Gray))
-            .wrap(ratatui::widgets::Wrap { trim: false })
-            .scroll((scroll, 0));
+            .direction(ListDirection::BottomToTop);
 
-        f.render_widget(paragraph, area);
-
-        // Footer hint below the popup
-        let hint_text = format!(
-            " Esc: Close | j/k: Scroll | Lines: {} ",
-            content.lines().count()
-        );
-        let hint = Paragraph::new(hint_text)
-            .alignment(ratatui::layout::Alignment::Center)
-            .style(Style::default().fg(Color::DarkGray));
-        let hint_area = Rect {
-            x: area.x,
-            y: area.y + area.height,
-            width: area.width,
-            height: 1,
-        };
-        f.render_widget(hint, hint_area);
+        f.render_widget(list, area);
     }
 
     pub fn render_confirmation_popup(

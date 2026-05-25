@@ -374,29 +374,23 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
     }
 
     if tui.current_view == View::AgentActionPopup {
-        match key.code {
-            event::KeyCode::Esc | event::KeyCode::Enter => {
-                tui.current_view = View::Normal;
-                return Ok(false);
-            }
-            event::KeyCode::Up | event::KeyCode::Char('k') => {
-                tui.agent_action_scroll = tui.agent_action_scroll.saturating_sub(1);
-                return Ok(false);
-            }
-            event::KeyCode::Down | event::KeyCode::Char('j') => {
-                tui.agent_action_scroll = tui.agent_action_scroll.saturating_add(1);
-                return Ok(false);
-            }
-            event::KeyCode::PageUp => {
-                tui.agent_action_scroll = tui.agent_action_scroll.saturating_sub(10);
-                return Ok(false);
-            }
-            event::KeyCode::PageDown => {
-                tui.agent_action_scroll = tui.agent_action_scroll.saturating_add(10);
-                return Ok(false);
-            }
-            _ => { return Ok(false); }
+        if key.code == event::KeyCode::Esc {
+            tui.current_view = View::Normal;
+            return Ok(false);
         }
+        return Ok(false);
+    }
+
+    // Alt+a: toggle agent action popup
+    if tui.current_view == View::Normal
+        && key.modifiers == event::KeyModifiers::ALT
+        && key.code == event::KeyCode::Char('a')
+    {
+        if tui.agent_action_buffer.is_empty() {
+            return Ok(false);
+        }
+        tui.current_view = View::AgentActionPopup;
+        return Ok(false);
     }
 
     if tui.thinking_bar.is_active {

@@ -321,15 +321,8 @@ AppEvent::AgentLoopToolResult { tool_name, output, is_error, duration_ms, diff }
         }
     }
     
-    // Accumulate in popup — never push to chat history
-    if tui.current_view != View::AgentActionPopup {
-        tui.agent_action_buffer.clear();
-        tui.current_view = View::AgentActionPopup;
-    }
+    // Accumulate in buffer — user opens popup manually with Alt+a
     tui.agent_action_buffer.push_str(&entry);
-    // Auto-scroll to bottom — show latest tool result
-    let line_count = tui.agent_action_buffer.lines().count();
-    tui.agent_action_scroll = line_count.saturating_sub(10) as u16;
     return Ok(false);
 }
         _ => Ok(false),
