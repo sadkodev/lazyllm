@@ -571,6 +571,35 @@ impl Tui {
                         self.agent_action_scroll,
                     );
                 }
+                View::QuitConfirm => {
+                    LayoutManager::render_main_ui(
+                        f, input_area, chat_area, header, status_bar, thinking_bar,
+                        chat_width,
+                    );
+                    let area = crate::components::centered_rect(50, 30, f.area());
+                    f.render_widget(ratatui::widgets::Clear, area);
+                    let block = ratatui::widgets::Block::default()
+                        .title(" Quit LazyLLM? ")
+                        .borders(ratatui::widgets::Borders::ALL)
+                        .border_style(ratatui::style::Style::default().fg(ratatui::style::Color::Red));
+                    let inner = block.inner(area);
+                    f.render_widget(&block, area);
+                    let chunks = ratatui::layout::Layout::default()
+                        .direction(ratatui::layout::Direction::Vertical)
+                        .constraints([
+                            ratatui::layout::Constraint::Min(1),
+                            ratatui::layout::Constraint::Length(1),
+                        ])
+                        .split(inner);
+                    let question = ratatui::widgets::Paragraph::new("Are you sure you want to quit?")
+                        .alignment(ratatui::layout::Alignment::Center)
+                        .style(ratatui::style::Style::default().fg(ratatui::style::Color::White));
+                    f.render_widget(question, chunks[0]);
+                    let hint = ratatui::widgets::Paragraph::new(" [y] Yes, quit | [n/Esc] Cancel ")
+                        .alignment(ratatui::layout::Alignment::Center)
+                        .style(ratatui::style::Style::default().fg(ratatui::style::Color::Yellow));
+                    f.render_widget(hint, chunks[1]);
+                }
             }
         })?;
         Ok(())

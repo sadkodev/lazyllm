@@ -59,7 +59,8 @@ AppEvent::DeleteSession => {
     return Ok(false);
 }
 AppEvent::Quit => {
-    return Ok(true);
+    tui.current_view = View::QuitConfirm;
+    return Ok(false);
 }
 AppEvent::ShowHelp => {
     tui.current_view = View::Help;
