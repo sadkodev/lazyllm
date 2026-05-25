@@ -3,7 +3,7 @@ pub enum TuiMode { #[default] Normal, Insert, Visual, Command, Watch }
 pub use lazyllm_core::mode::AgentMode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum View { Normal, Help, Settings, WithPopup(String), Secondary(String, String), SessionList, Watch, Shell(String), ConfirmAction(String), PermissionPrompt, ShortcutEditor }
+pub enum View { Normal, Help, Settings, WithPopup(String), Secondary(String, String), SessionList, Watch, Shell(String), ConfirmAction(String), PermissionPrompt, ShortcutEditor, AgentActionPopup }
 
 pub mod action_menu;
 pub mod agent_status;

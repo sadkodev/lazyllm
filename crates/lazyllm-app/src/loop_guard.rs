@@ -14,6 +14,7 @@ struct ToolExecutionRecord {
     pub tool_name: String,
     pub input_hash: u64,
     pub output_embedding: Option<Vec<f32>>,
+    #[allow(dead_code)]
     pub output_preview: String,
 }
 

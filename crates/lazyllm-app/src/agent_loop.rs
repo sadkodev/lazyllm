@@ -287,7 +287,6 @@ impl AgentLoop {
             } else {
                 iteration_tool_calls.iter().collect()
             };
-            let mut call_order = 0usize;
 
             for call in &ordered {
                 // ── Permission check for Medium/High/Critical risk tools ──
@@ -508,7 +507,6 @@ impl AgentLoop {
                 
                 // Generate unique tool_call_id for proper call-result correlation
                 let call_id = format!("call_{}", call_history.len());
-                call_order += 1;
                 
                 messages.push(LlmMessage {
                     role: MessageRole::Tool,

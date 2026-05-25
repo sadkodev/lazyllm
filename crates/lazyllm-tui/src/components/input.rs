@@ -1131,6 +1131,10 @@ self.set_mode(TuiMode::Normal);
         }
     }
 
+    pub fn clear_text(&mut self) {
+        self.buffer.clear();
+    }
+
     pub fn get_full_text(&mut self) -> String {
         let mut result = self.buffer.as_str().to_string();
         

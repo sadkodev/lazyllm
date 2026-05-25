@@ -47,6 +47,7 @@ pub struct ChatService {
     active_chat_id: Option<String>,
     chats: HashMap<String, Chat>,
     root_path: PathBuf,
+    #[allow(dead_code)]
     master_prompt: Option<String>,
     prompt_blocks: PromptBlocks,
     agent_registry: AgentRegistry,
@@ -459,7 +460,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
                 let content = history_slice[idx].content();
                 if content.len() < DEDUP_MIN_LEN { continue; }
                 let prefix = &content[..content.ceil_char_boundary(DEDUP_MIN_LEN.min(content.len()))];
-                let hash = format!("{}:{}", idx, prefix);
+                let _hash = format!("{}:{}", idx, prefix);
                 if let Some(&prev_idx) = seen_prefixes.get(&format!("{}", prefix)) {
                     // Mark the earlier one as collapsed (keep the latest)
                     collapsed.insert(prev_idx);

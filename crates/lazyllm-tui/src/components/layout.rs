@@ -111,6 +111,62 @@ use crate::components::centered_rect;
         );
     }
 
+
+    pub fn render_agent_action_popup(
+        f: &mut Frame,
+        input_area: &mut InputArea,
+        chat_area: &mut ChatArea,
+        header: &Header,
+        status_bar: &StatusBar,
+        thinking_bar: &mut ThinkingBar,
+        content: &str,
+        scroll: u16,
+    ) {
+        Self::render_main_ui(
+            f, input_area, chat_area, header, status_bar, thinking_bar,
+            f.area().width,
+        );
+
+        let input_rows = input_area.desired_height() + 3;
+        let max_popup_h = f.area().height.saturating_sub(input_rows);
+        let pct = ((max_popup_h as f32 / f.area().height as f32) * 100.0).min(60.0) as u16;
+        let area = centered_rect(80, pct, f.area());
+        f.render_widget(Clear, area);
+
+        let block = Block::default()
+            .title(" AGENT ACTION ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::DarkGray))
+            .style(Style::default().bg(Color::Black));
+
+        let inner = block.inner(area);
+        let _inner_height = inner.height as usize;
+
+        let paragraph = Paragraph::new(content)
+            .block(block)
+            .style(Style::default().fg(Color::Gray))
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .scroll((scroll, 0));
+
+        f.render_widget(paragraph, area);
+
+        // Footer hint below the popup
+        let hint_text = format!(
+            " Esc: Close | j/k: Scroll | Lines: {} ",
+            content.lines().count()
+        );
+        let hint = Paragraph::new(hint_text)
+            .alignment(ratatui::layout::Alignment::Center)
+            .style(Style::default().fg(Color::DarkGray));
+        let hint_area = Rect {
+            x: area.x,
+            y: area.y + area.height,
+            width: area.width,
+            height: 1,
+        };
+        f.render_widget(hint, hint_area);
+    }
+
     pub fn render_confirmation_popup(
         f: &mut Frame,
         pending_input: Option<&String>,

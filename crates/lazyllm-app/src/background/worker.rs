@@ -12,6 +12,7 @@ pub struct BackgroundWorker {
     rx: mpsc::Receiver<BgTask>,
     provider: Arc<Mutex<Box<dyn LlmProvider + Send + Sync>>>,
     embedder: OllamaEmbedder,
+    #[allow(dead_code)]
     retriever: RagRetriever,
     summarizer: CheckpointSummarizer,
     vector_store: Option<Arc<Mutex<dyn VectorStore>>>,

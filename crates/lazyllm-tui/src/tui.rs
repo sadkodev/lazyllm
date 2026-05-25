@@ -78,6 +78,9 @@ pub struct Tui {
         Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>,
     pub(crate) pending_permission_tx: Option<tokio::sync::oneshot::Sender<PermissionResponse>>,
     pub(crate) permission_bar: Option<PermissionBar>,
+    pub(crate) agent_action_buffer: String,
+    pub(crate) agent_action_scroll: u16,
+    pub(crate) pending_messages: std::collections::VecDeque<String>,
 }
 
 #[allow(dead_code)]
@@ -236,6 +239,9 @@ impl Tui {
                     .join("lazyllm.toml"),
             ),
             pending_tool_input: None,
+            agent_action_buffer: String::new(),
+            agent_action_scroll: 0,
+            pending_messages: std::collections::VecDeque::new(),
             agent_status,
             tool_permissions,
             pending_permission_tx: None,
@@ -551,6 +557,18 @@ impl Tui {
                         &self.status_bar.theme,
                         &self.status_bar.icons,
                         &bindings,
+                    );
+                }
+                View::AgentActionPopup => {
+                    LayoutManager::render_agent_action_popup(
+                        f,
+                        input_area,
+                        chat_area,
+                        header,
+                        status_bar,
+                        thinking_bar,
+                        &self.agent_action_buffer,
+                        self.agent_action_scroll,
                     );
                 }
             }

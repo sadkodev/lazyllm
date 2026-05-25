@@ -307,26 +307,28 @@ AppEvent::AgentLoopToolResult { tool_name, output, is_error, duration_ms, diff }
     let dur = if duration_ms > 0 { format!("{}ms", duration_ms) } else { String::new() };
     let header = format!("{} {} {}", icon, tool_name, dur);
     
-    // Show compact tool result as a System message
-    let short_output: String = output.lines().take(6).collect::<Vec<_>>().join("\n");
-    let hidden = output.lines().count().saturating_sub(6);
-    let mut msg = format!("{}\n{}", header, short_output);
-    if hidden > 0 {
-        msg.push_str(&format!("\n ... [{} lines hidden] ...", hidden));
-    }
+    let mut entry = format!("\n---  {}  ({}) ---\n{}\n", header, dur, output);
     
-    // Append git diff if available
     if let Some(ref d) = diff {
         if !d.trim().is_empty() {
-            msg.push_str("\n--- diff ---\n");
-            msg.push_str(&d.lines().take(20).collect::<Vec<_>>().join("\n"));
-            if d.lines().count() > 20 {
-                msg.push_str("\n ... [more diff lines] ...");
+            entry.push_str("\n--- diff ---\n");
+            entry.push_str(&d.lines().take(30).collect::<Vec<_>>().join("\n"));
+            if d.lines().count() > 30 {
+                entry.push_str("\n ... [more diff lines] ...");
             }
+            entry.push_str("\n");
         }
     }
     
-    tui.chat_area.push_formatted(ChatMessageType::System, msg, ContentFormat::ToolCall);
+    // Accumulate in popup — never push to chat history
+    if tui.current_view != View::AgentActionPopup {
+        tui.agent_action_buffer.clear();
+        tui.current_view = View::AgentActionPopup;
+    }
+    tui.agent_action_buffer.push_str(&entry);
+    // Auto-scroll to bottom — show latest tool result
+    let line_count = tui.agent_action_buffer.lines().count();
+    tui.agent_action_scroll = line_count.saturating_sub(10) as u16;
     return Ok(false);
 }
         _ => Ok(false),

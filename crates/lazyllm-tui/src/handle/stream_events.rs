@@ -5,6 +5,7 @@ use tracing::{debug, info};
 use lazyllm_core::model::ModelProvider;
 use lazyllm_app::security::system_info::SystemInfo;
 use crate::components::chat::ChatMessageType;
+use crate::event::AppEvent;
 use crate::components::thinking_bar::ModelState;
 use crate::components::header::CallStatus;
 use crate::icons::{ICON_INFO, ICON_SUCCESS, ICON_WARNING};
@@ -173,6 +174,13 @@ pub(crate) async fn handle_llm_end(tui: &mut Tui, input_tokens: u32, output_toke
 
     tui.header.data.status = CallStatus::Idle;
     tui.active_cancel_token = None;
+
+    // Drain pending messages queued while agent loop was running
+    if !tui.pending_messages.is_empty() {
+        if let Some(msg) = tui.pending_messages.pop_front() {
+            let _ = tui.event_sender.send(AppEvent::SendMessage(msg)).await;
+        }
+    }
 
     // Tool calls are now handled by AgentLoop - no TUI-level execution
     Ok(false)

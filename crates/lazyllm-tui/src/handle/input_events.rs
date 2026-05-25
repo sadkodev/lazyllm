@@ -360,6 +360,49 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
         }
     }
 
+    if tui.current_view == View::AgentActionPopup {
+        match key.code {
+            event::KeyCode::Esc | event::KeyCode::Enter => {
+                tui.current_view = View::Normal;
+                return Ok(true);
+            }
+            event::KeyCode::Up | event::KeyCode::Char('k') => {
+                tui.agent_action_scroll = tui.agent_action_scroll.saturating_sub(1);
+                return Ok(true);
+            }
+            event::KeyCode::Down | event::KeyCode::Char('j') => {
+                tui.agent_action_scroll = tui.agent_action_scroll.saturating_add(1);
+                return Ok(true);
+            }
+            event::KeyCode::PageUp => {
+                tui.agent_action_scroll = tui.agent_action_scroll.saturating_sub(10);
+                return Ok(true);
+            }
+            event::KeyCode::PageDown => {
+                tui.agent_action_scroll = tui.agent_action_scroll.saturating_add(10);
+                return Ok(true);
+            }
+            _ => { return Ok(true); }
+        }
+    }
+
+    if tui.thinking_bar.is_active {
+        if let Some(app_event) = tui.input_area.on_key(key) {
+            if matches!(app_event, AppEvent::SendMessage(_)) {
+                let text = tui.input_area.get_full_text().trim().to_string();
+                if !text.is_empty() {
+                    tui.pending_messages.push_back(text);
+                    tui.input_area.clear_text();
+                    tui.chat_area.push_message(
+                        ChatMessageType::System,
+                        "{} Mensaje encolado — se enviara cuando termine el agente".to_string(),
+                    );
+                }
+                return Ok(true);
+            }
+        }
+    }
+
     if tui.current_view != View::PermissionPrompt {
         if let Some(app_event) = tui.input_area.on_key(key) {
             return handle::ui_events::handle_ui_event(tui, app_event).await;
