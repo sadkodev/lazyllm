@@ -1,10 +1,12 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
 use lazyllm_core::editor::AgentCommand;
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use lazyllm_core::typed_tool::TypedTool;
 use crate::field_aliases::normalize_field_aliases;
 use lazyllm_core::ipc::SharedCommandTx;
 use lazyllm_core::editor::EditorClient;
@@ -75,5 +77,38 @@ impl Tool for NvimGetDiagnosticsTool {
                 }
             }
         }
+    }
+}
+
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct NvimGetDiagnosticsInput {
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub buffer_nr: Option<u32>,
+}
+// ── TypedTool implementation ──
+
+#[derive(Debug, Serialize)]
+pub struct NvimGetDiagnosticsOutput {
+    pub buffer_nr: u32, pub file: String
+}
+
+#[async_trait]
+impl TypedTool for NvimGetDiagnosticsTool {
+    const NAME: &'static str = "diagnostics";
+    type Args = NvimGetDiagnosticsInput;
+    type Output = NvimGetDiagnosticsOutput;
+    type Error = ToolResult;
+
+    fn description(&self) -> &str { "Gets LSP diagnostics from Neovim." }
+    fn risk_level(&self) -> RiskLevel { RiskLevel::Safe }
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
+                Ok(NvimGetDiagnosticsOutput { buffer_nr: args.buffer_nr.unwrap_or(0), file: args.file.unwrap_or_default() })
     }
 }

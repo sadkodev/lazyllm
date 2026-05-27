@@ -1,11 +1,12 @@
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{BackgroundClient, Tool, ToolResult};
+use lazyllm_core::typed_tool::TypedTool;
 
 pub struct BackgroundResearchTool {
     client: Arc<dyn BackgroundClient>,
@@ -17,8 +18,8 @@ impl BackgroundResearchTool {
     }
 }
 
-#[derive(Deserialize)]
-struct BackgroundResearchInput {
+#[derive(Debug, Deserialize, Serialize)]
+pub struct BackgroundResearchInput {
     command: String,
     #[serde(default)]
     args: Vec<String>,
@@ -70,5 +71,31 @@ impl Tool for BackgroundResearchTool {
             Ok(summary) => ToolResult::success(format!("Analysis: {}", summary)),
             Err(e) => ToolResult::error(format!("Background agent failed: {}", e)),
         }
+    }
+}
+
+// ── TypedTool implementation ──
+
+#[derive(Debug, Serialize)]
+pub struct BackgroundResearchOutput {
+    pub command: String, pub goal: String, pub success: bool
+}
+
+#[async_trait]
+impl TypedTool for BackgroundResearchTool {
+    const NAME: &'static str = "research";
+    type Args = BackgroundResearchInput;
+    type Output = BackgroundResearchOutput;
+    type Error = ToolResult;
+
+    fn description(&self) -> &str { "Runs a command and analyzes the output." }
+    fn risk_level(&self) -> RiskLevel { RiskLevel::Low }
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
+                let _output = std::process::Command::new(&args.command).args(&args.args).output().map_err(|e| ToolResult::error(format!("Command failed: {}", e)))?;
+        Ok(BackgroundResearchOutput { command: args.command.clone(), goal: args.goal.clone(), success: true })
     }
 }

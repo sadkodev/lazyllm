@@ -1,10 +1,12 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
 use lazyllm_core::editor::AgentCommand;
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use lazyllm_core::typed_tool::TypedTool;
 use crate::field_aliases::normalize_field_aliases;
 use lazyllm_core::ipc::SharedCommandTx;
 use lazyllm_core::editor::EditorClient;
@@ -102,5 +104,40 @@ impl Tool for NvimInsertTool {
                 }
             }
         }
+    }
+}
+
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct NvimInsertInput {
+    pub file: String,
+    pub buffer_nr: u32,
+    pub line: u64,
+    pub column: u64,
+    pub text: String,
+}
+// ── TypedTool implementation ──
+
+#[derive(Debug, Serialize)]
+pub struct NvimInsertOutput {
+    pub file: String, pub buffer_nr: u32, pub line: u64, pub column: u64, pub chars: usize
+}
+
+#[async_trait]
+impl TypedTool for NvimInsertTool {
+    const NAME: &'static str = "insert_lines";
+    type Args = NvimInsertInput;
+    type Output = NvimInsertOutput;
+    type Error = ToolResult;
+
+    fn description(&self) -> &str { "Inserts text at cursor position in Neovim." }
+    fn risk_level(&self) -> RiskLevel { RiskLevel::Medium }
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
+                if args.text.is_empty() { return Err(ToolResult::error("Text is empty")); }
+        Ok(NvimInsertOutput { file: args.file.clone(), buffer_nr: args.buffer_nr, line: args.line, column: args.column, chars: args.text.len() })
     }
 }

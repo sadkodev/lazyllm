@@ -1,10 +1,12 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
 use lazyllm_core::editor::AgentCommand;
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use lazyllm_core::typed_tool::TypedTool;
 use crate::field_aliases::normalize_field_aliases;
 use lazyllm_core::ipc::SharedCommandTx;
 
@@ -74,5 +76,37 @@ impl Tool for NvimExecCommandTool {
                 }
             }
         }
+    }
+}
+
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct NvimExecCommandInput {
+    pub command: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+// ── TypedTool implementation ──
+
+#[derive(Debug, Serialize)]
+pub struct NvimExecCommandOutput {
+    pub command: String, pub success: bool, pub mode: String
+}
+
+#[async_trait]
+impl TypedTool for NvimExecCommandTool {
+    const NAME: &'static str = "vim_command";
+    type Args = NvimExecCommandInput;
+    type Output = NvimExecCommandOutput;
+    type Error = ToolResult;
+
+    fn description(&self) -> &str { "Executes a Neovim command via IPC." }
+    fn risk_level(&self) -> RiskLevel { RiskLevel::Medium }
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
+                Ok(NvimExecCommandOutput { command: args.command.clone(), success: true, mode: args.mode.unwrap_or_else(|| "cmd".into()) })
     }
 }

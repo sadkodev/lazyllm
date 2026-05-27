@@ -1,16 +1,17 @@
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio::fs;
 
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use lazyllm_core::typed_tool::TypedTool;
 
 pub struct FileReplaceTool;
 
-#[derive(Deserialize)]
-struct FileReplaceInput {
+#[derive(Deserialize, Serialize)]
+pub struct FileReplaceInput {
     path: String,
     old_string: String,
     new_string: String,
@@ -74,5 +75,36 @@ impl Tool for FileReplaceTool {
             Ok(_) => ToolResult::success(format!("Successfully replaced text in {}. 1 occurrence updated.", input.path)),
             Err(e) => ToolResult::error(format!("ERROR: Could not write '{}'. Reason: {}. HINT: Check if the file exists and is writable.", input.path, e)),
         }
+    }
+}
+
+// ── TypedTool implementation ──
+
+#[derive(Debug, Serialize)]
+pub struct FileReplaceOutput {
+    pub path: String, pub success: bool, pub message: String
+}
+
+#[async_trait]
+impl TypedTool for FileReplaceTool {
+    const NAME: &'static str = "replace_in_file";
+    type Args = FileReplaceInput;
+    type Output = FileReplaceOutput;
+    type Error = ToolResult;
+
+    fn description(&self) -> &str { "Surgically replaces a specific string in a file." }
+    fn risk_level(&self) -> RiskLevel { RiskLevel::Medium }
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
+                let content = std::fs::read_to_string(&args.path).map_err(|e| ToolResult::error(format!("Read error: {}", e)))?;
+        if !content.contains(&args.old_string) {
+            return Err(ToolResult::error("old_string not found in file"));
+        }
+        let new_content = content.replace(&args.old_string, &args.new_string);
+        tokio::fs::write(&args.path, new_content).await.map_err(|e| ToolResult::error(format!("Write error: {}", e)))?;
+        Ok(FileReplaceOutput { path: args.path.clone(), success: true, message: "Replaced text".into() })
     }
 }

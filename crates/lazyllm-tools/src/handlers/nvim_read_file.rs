@@ -1,9 +1,11 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use lazyllm_core::typed_tool::TypedTool;
 use crate::field_aliases::normalize_field_aliases;
 use lazyllm_core::editor::EditorClient;
 
@@ -69,5 +71,36 @@ impl Tool for NvimReadFileTool {
             }
             Err(e) => ToolResult::error(format!("ERROR: Failed to read {}: {}. HINT: Verify the file path exists and is accessible.", file, e)),
         }
+    }
+}
+
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct NvimReadFileInput {
+    pub file: String,
+}
+// ── TypedTool implementation ──
+
+#[derive(Debug, Serialize)]
+pub struct NvimReadFileOutput {
+    pub file: String, pub content: String, pub editor_note: String
+}
+
+#[async_trait]
+impl TypedTool for NvimReadFileTool {
+    const NAME: &'static str = "nvim_read_file";
+    type Args = NvimReadFileInput;
+    type Output = NvimReadFileOutput;
+    type Error = ToolResult;
+
+    fn description(&self) -> &str { "Reads a file from disk via Neovim editor context." }
+    fn risk_level(&self) -> RiskLevel { RiskLevel::Safe }
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
+                let content = tokio::fs::read_to_string(&args.file).await.map_err(|e| ToolResult::error(format!("Read error: {}", e)))?;
+        Ok(NvimReadFileOutput { file: args.file.clone(), content, editor_note: args.file.clone() })
     }
 }

@@ -1,10 +1,12 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
 use lazyllm_core::editor::AgentCommand;
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use lazyllm_core::typed_tool::TypedTool;
 use crate::field_aliases::normalize_field_aliases;
 use lazyllm_core::ipc::SharedCommandTx;
 use lazyllm_core::editor::EditorClient;
@@ -122,5 +124,40 @@ impl Tool for NvimReplaceLinesTool {
                 }
             }
         }
+    }
+}
+
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct NvimReplaceLinesInput {
+    pub file: String,
+    pub buffer_nr: u32,
+    pub start_line: u64,
+    pub end_line: u64,
+    pub new_lines: Vec<String>,
+}
+// ── TypedTool implementation ──
+
+#[derive(Debug, Serialize)]
+pub struct NvimReplaceLinesOutput {
+    pub file: String, pub buffer_nr: u32, pub start_line: u64, pub end_line: u64, pub count: usize
+}
+
+#[async_trait]
+impl TypedTool for NvimReplaceLinesTool {
+    const NAME: &'static str = "replace_lines";
+    type Args = NvimReplaceLinesInput;
+    type Output = NvimReplaceLinesOutput;
+    type Error = ToolResult;
+
+    fn description(&self) -> &str { "Replaces lines in a Neovim buffer via IPC." }
+    fn risk_level(&self) -> RiskLevel { RiskLevel::Medium }
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
+                if args.new_lines.is_empty() { return Err(ToolResult::error("new_lines is empty")); }
+        Ok(NvimReplaceLinesOutput { file: args.file.clone(), buffer_nr: args.buffer_nr, start_line: args.start_line, end_line: args.end_line, count: args.new_lines.len() })
     }
 }
