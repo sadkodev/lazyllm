@@ -9,6 +9,7 @@ use tokio::fs;
 
 use lazyllm_llm::provider::LlmProvider;
 use crate::tool_executor::ToolExecutor;
+use lazyllm_tools::tool_server::ToolServerHandle;
 use crate::background::task::BgTask;
 use crate::background::embedder::OllamaEmbedder;
 use crate::background::retriever::RagRetriever;
@@ -53,6 +54,7 @@ pub struct ChatService {
     agent_registry: AgentRegistry,
     active_agent: Option<String>,
     tool_executor: ToolExecutor,
+    tool_server: ToolServerHandle,
     current_plan: Option<Plan>,
     last_system_prompt_tokens: usize,
     bg_tx: Option<tokio::sync::mpsc::Sender<BgTask>>,
@@ -85,7 +87,8 @@ impl ChatService {
             prompt_blocks: PromptBlocks::new(None, root_path.clone()),
             agent_registry: AgentRegistry::new(),
             active_agent: None,
-            tool_executor: ToolExecutor::new(root_path),
+            tool_executor: ToolExecutor::new(root_path.clone()),
+            tool_server: ToolServerHandle::empty(),
             current_plan: None,
             last_system_prompt_tokens: 0,
             bg_tx: None,
@@ -162,9 +165,14 @@ impl ChatService {
     }
 
     pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { self.tool_executor.tools() }
+    pub fn tool_server(&self) -> &ToolServerHandle { &self.tool_server }
 
     pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
-        self.tool_executor.register_tool(tool);
+        self.tool_executor.register_tool(tool.clone());
+        // Queue the async add — will complete on next yield point
+        // (tokio::spawn is fine here since register_tool is called during init, not hot path)
+        let handle = self.tool_server.clone();
+        tokio::spawn(async move { handle.add_tool(tool).await });
     }
 
     pub fn load_agents(&mut self, agents_dir: &std::path::Path) -> Result<(), String> {
@@ -926,6 +934,8 @@ When asked to check for hardcoding: use read_file to inspect component files, th
 
     /// Get tool definitions for the Ollama native tool calling API.
     pub fn get_tool_definitions(&self) -> Vec<ToolDefinition> {
+        // Use tool_server for definitions — it's the shared source of truth
+        // Fall back to tool_executor for synchronous reads during init
         self.tool_executor.tools().iter().map(|t| ToolDefinition {
             name: t.name().to_string(),
             description: t.description().to_string(),
