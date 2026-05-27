@@ -4,6 +4,7 @@ use tracing::{info, warn};
 
 use lazyllm_llm::provider::LlmProvider;
 use crate::tool_executor::ToolExecutor;
+use lazyllm_tools::tool_executor::ToolRequest;
 use lazyllm_core::llm::{LlmError, LlmMessage, LlmRequest, NativeToolCall, ToolDefinition};
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::security::RiskLevel;
@@ -93,49 +94,40 @@ impl AgentLoop {
 
             let mut iteration_content = String::new();
             let mut iteration_tool_calls = Vec::new();
-            let mut stream_error = false;
 
-            let mut stream = Box::pin(stream);
+            let stream = Box::pin(stream);
+            tokio::pin!(stream);
+            let mut partial_error = None;
             while let Some(chunk_result) = stream.next().await {
                 match chunk_result {
                     Ok(chunk) => {
-                        let chunk_content = chunk.content;
-                        let chunk_tool_calls = chunk.tool_calls;
-                        let chunk_input = chunk.input_tokens;
-                        let chunk_output = chunk.output_tokens;
-
-                        if !chunk_content.is_empty() {
-                            iteration_content.push_str(&chunk_content);
-                            let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk_content)).await;
+                        if !chunk.content.is_empty() {
+                            iteration_content.push_str(&chunk.content);
+                            let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content.clone())).await;
                         }
-                        if !chunk_tool_calls.is_empty() {
-                            iteration_tool_calls.extend(chunk_tool_calls);
+                        if !chunk.tool_calls.is_empty() {
+                            iteration_tool_calls.extend(chunk.tool_calls);
                         }
-                        if let Some(inp) = chunk_input {
+                        if let Some(inp) = chunk.input_tokens {
                             total_input_tokens += inp;
                         }
-                        if let Some(out) = chunk_output {
+                        if let Some(out) = chunk.output_tokens {
                             total_output_tokens += out;
                         }
                     }
                     Err(e) => {
                         warn!("AGENT_LOOP_STREAM_ERR | iteration={} | error={}", iteration, e);
-                        stream_error = true;
+                        partial_error = Some(e);
                         break;
                     }
                 }
             }
 
-            if stream_error {
-                if iteration_tool_calls.is_empty() {
-                    if iteration_content.is_empty() {
-                        return Err(LlmError::Provider("Stream error with no content received".to_string()));
-                    }
-                    final_content = iteration_content;
-                    break;
+            // Stream error with nothing recovered — fatal
+            if let Some(_err) = partial_error {
+                if iteration_content.is_empty() && iteration_tool_calls.is_empty() {
+                    return Err(LlmError::Transient("Stream error with no content or tool calls received".into()));
                 }
-                info!("AGENT_LOOP | stream error but {} tool calls recovered — executing them", iteration_tool_calls.len());
-                // Fall through to tool execution below
             }
 
             if !iteration_content.is_empty() {
@@ -265,21 +257,116 @@ impl AgentLoop {
                 }
             }
 
-            // Split into parallel-safe reads and sequential writes
-            let (reads, others): (Vec<_>, Vec<_>) = iteration_tool_calls.iter()
+            // Partition: reads (parallel-safe), writes (sequential with permission)
+            let (reads, writes): (Vec<_>, Vec<_>) = iteration_tool_calls.iter()
                 .partition(|c| c.name == "read_file" || c.name == "nvim_read_file");
-            let ordered = if !reads.is_empty() && !others.is_empty() {
-                // Execute reads first (parallel), then others (sequential)
-                let mut all: Vec<&NativeToolCall> = Vec::new();
-                all.extend(&reads);
-                all.extend(&others);
-                all
-            } else {
-                iteration_tool_calls.iter().collect()
-            };
 
-            for call in &ordered {
-                // ── Permission check for Medium/High/Critical risk tools ──
+            // ── Phase 1: Execute ALL reads in parallel ──
+            if !reads.is_empty() {
+                let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
+                let tool_start = std::time::Instant::now();
+
+                // Separate reads into cache-hits (instant) and cache-misses (execute)
+                let mut cached_results: Vec<(String, String, bool)> = Vec::new();
+                let mut to_execute: Vec<ToolRequest> = Vec::new();
+
+                for call in &reads {
+                    let file_key = call.arguments.get("file")
+                        .or_else(|| call.arguments.get("path"))
+                        .or_else(|| call.arguments.get("filepath"))
+                        .or_else(|| call.arguments.get("filename"))
+                        .and_then(|v| v.as_str()).unwrap_or("");
+                    let file_key = std::path::PathBuf::from(file_key)
+                        .canonicalize()
+                        .unwrap_or_else(|_| std::path::PathBuf::from(file_key))
+                        .to_string_lossy()
+                        .to_string();
+
+                    if !file_key.is_empty() && read_cache.contains_key(&file_key) {
+                        cached_results.push((call.name.clone(), read_cache[&file_key].clone(), false));
+                    } else {
+                        to_execute.push(ToolRequest {
+                            tool_name: call.name.clone(),
+                            input: call.arguments.clone(),
+                        });
+                    }
+                }
+
+                // Execute cache-misses in parallel
+                if !to_execute.is_empty() {
+                    let exec_count = to_execute.len();
+                    let allowed_slice: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
+                    let parallel_results = tool_executor.execute_parallel(
+                        to_execute,
+                        allowed_slice.as_deref(),
+                    ).await;
+
+                    for (name, result) in parallel_results {
+                        let is_error = result.is_error;
+                        let full = result.output.clone();
+                        let truncated = Self::truncate_tool_result(&full);
+                        // Cache successful reads
+                        if !is_error {
+                            let raw = reads.iter().find(|c| c.name == name)
+                                .and_then(|c| c.arguments.get("file")
+                                    .or_else(|| c.arguments.get("path"))
+                                    .or_else(|| c.arguments.get("filepath"))
+                                    .or_else(|| c.arguments.get("filename"))
+                                ).and_then(|v| v.as_str()).unwrap_or("");
+                            let key = std::path::PathBuf::from(raw)
+                                .canonicalize()
+                                .unwrap_or_else(|_| std::path::PathBuf::from(raw))
+                                .to_string_lossy()
+                                .to_string();
+                            if !key.is_empty() {
+                                read_cache.insert(key, full.clone());
+                            }
+                        }
+                        let dur = if is_error { 0 } else { tool_start.elapsed().as_millis() as u64 / exec_count.max(1) as u64 };
+                        let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                            tool_name: name.clone(),
+                            output: truncated,
+                            is_error,
+                            duration_ms: dur,
+                            diff: None,
+                        }).await;
+                        let call_id = format!("call_{}", call_history.len());
+                        work.push(LlmMessage {
+                            role: MessageRole::Tool,
+                            content: if !is_error { full } else { result.output },
+                            tool_call_id: Some(call_id),
+                            tool_name: Some(name.clone()),
+                            tool_calls: None,
+                        });
+                    }
+                }
+
+                // Emit cached results
+                let dur = tool_start.elapsed().as_millis() as u64 / reads.len().max(1) as u64;
+                for (name, content, _error) in cached_results {
+                    let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                        tool_name: name.clone(),
+                        output: Self::truncate_tool_result(&content),
+                        is_error: false,
+                        duration_ms: dur,
+                        diff: None,
+                    }).await;
+                    let call_id = format!("call_{}", call_history.len());
+                    work.push(LlmMessage {
+                        role: MessageRole::Tool,
+                        content: content.clone(),
+                        tool_call_id: Some(call_id),
+                        tool_name: Some(name),
+                        tool_calls: None,
+                    });
+                }
+
+                let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
+            }
+
+            // ── Phase 2: Execute writes sequentially ──
+            for call in &writes {
+                // Permission check for write operations
                 let tool_risk = tool_executor.find_tool(&call.name)
                     .map(|t| t.risk_level())
                     .unwrap_or(RiskLevel::High);
@@ -287,7 +374,6 @@ impl AgentLoop {
                 let needs_permission = matches!(tool_risk, RiskLevel::Medium | RiskLevel::High | RiskLevel::Critical);
 
                 if needs_permission {
-                    // Check cached permissions first (also respects agent auto_approve)
                     let mut skip_permission = false;
                     let mut permission_allowed = false;
                     if let Some(ref perms) = tool_permissions {
@@ -308,7 +394,6 @@ impl AgentLoop {
                     }
 
                     if !skip_permission {
-                        // Ask user via TUI
                         let args_preview = serde_json::to_string(&call.arguments).unwrap_or_default();
                         let short_preview = if args_preview.len() > 120 {
                             format!("{}...", &args_preview[..args_preview.ceil_char_boundary(117)])
@@ -325,7 +410,6 @@ impl AgentLoop {
 
                         match rx.await {
                             Ok(response) => {
-                                // Update cached permissions if "always" or "never"
                                 if response.remember {
                                     if let Some(ref perms) = tool_permissions {
                                         let mut guard = perms.lock().await;
@@ -346,7 +430,7 @@ impl AgentLoop {
                                     }).await;
                                     work.push(LlmMessage {
                                         role: MessageRole::Tool,
-                                        content: "Tool execution was denied by user. Do NOT retry the same tool call — adjust your approach or ask the user for guidance.".to_string(),
+                                        content: "Tool execution was denied by user.".to_string(),
                                         tool_call_id: None,
                                         tool_name: Some(call.name.clone()),
                                         tool_calls: None,
@@ -355,7 +439,6 @@ impl AgentLoop {
                                 }
                             }
                             Err(_) => {
-                                // Channel dropped (TUI closed or similar), deny by default
                                 let _ = event_tx.send(AppEvent::AgentLoopToolResult {
                                     tool_name: call.name.clone(),
                                     output: "Permission request cancelled.".to_string(),
@@ -376,7 +459,7 @@ impl AgentLoop {
                         }).await;
                         work.push(LlmMessage {
                             role: MessageRole::Tool,
-                            content: "Tool execution was blocked by your permission policy. Do NOT retry the same tool call.".to_string(),
+                            content: "Tool execution was blocked by permission policy.".to_string(),
                             tool_call_id: None,
                             tool_name: Some(call.name.clone()),
                             tool_calls: None,
@@ -387,92 +470,34 @@ impl AgentLoop {
 
                 let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
                 let tool_start = std::time::Instant::now();
-
-                // Check read cache to avoid re-reading files
-                let is_read = call.name == "read_file" || call.name == "nvim_read_file";
-                let file_key = if is_read {
-                    let raw = call.arguments.get("file")
-                        .or_else(|| call.arguments.get("path"))
-                        .or_else(|| call.arguments.get("filepath"))
-                        .or_else(|| call.arguments.get("filename"))
-                        .and_then(|v| v.as_str()).unwrap_or("");
-                    use std::path::PathBuf;
-                    PathBuf::from(raw).canonicalize()
-                        .unwrap_or_else(|_| PathBuf::from(raw))
-                        .to_string_lossy()
-                        .to_string()
-                } else {
-                    String::new()
-                };
-                
-                if is_read && !file_key.is_empty() && read_cache.contains_key(&file_key) {
-                    // Cache hit: return full content without re-executing
-                    let cached = read_cache[&file_key].clone();
-                    let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                        tool_name: call.name.clone(),
-                        output: Self::truncate_tool_result(&cached),
-                        is_error: false,
-                        duration_ms: 0,
-                        diff: None,
-                    }).await;
-                    work.push(LlmMessage {
-                        role: MessageRole::Tool,
-                        content: cached,
-                        tool_call_id: None,
-                        tool_name: Some(call.name.clone()),
-                        tool_calls: None,
-                    });
-                    continue;
-                }
-                
                 let allowed_list: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
                 let result = tool_executor.execute_single(&call.name, call.arguments.clone(), allowed_list.as_deref()).await;
                 let duration_ms = tool_start.elapsed().as_millis() as u64;
-                
-                // Dual-View Pattern: full output for agent, truncated for UI
+                let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
+
                 let full_output = result.as_ref().map(|r| r.output.clone()).unwrap_or_default();
                 let (output, is_error) = match result {
                     Some(r) => (Self::truncate_tool_result(&r.output), r.is_error),
                     None => {
                         let available = tool_definitions.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
-                        let mode_info = match allowed_tools {
-                            Some(tools) if !tools.is_empty() => format!(" ({} mode: only {} allowed)", 
-                                if tools.contains(&"write_file".to_string()) { "Build" } else { "Explore" },
-                                tools.join(", ")),
-                            Some(_) => " (Plan mode: read-only tools)".to_string(),
-                            None => String::new(),
-                        };
-                        let msg = format!("Tool '{}' is not available. Available tools: {}{}. Use shell_command for file operations.",
-                            call.name, available, mode_info
-                        );
+                        let msg = format!("Tool '{}' is not available. Available tools: {}", call.name, available);
                         (msg, true)
                     }
                 };
 
-                let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
-
-                // Auto-generate git diff for write/replace operations
+                // Git diff for write/replace
                 let diff = if (call.name == "write_file" || call.name == "replace_in_file") && !is_error {
                     if let Some(path_val) = call.arguments.get("path").or_else(|| call.arguments.get("file")) {
                         if let Some(path_str) = path_val.as_str() {
                             use std::process::Command;
-                            Command::new("git")
-                                .args(["diff", "--no-color", "--", path_str])
-                                .output()
-                                .ok()
-                                .and_then(|o| {
-                                    let diff_text = String::from_utf8_lossy(&o.stdout).to_string();
-                                    if diff_text.trim().is_empty() { None } else { Some(diff_text) }
+                            Command::new("git").args(["diff", "--no-color", "--", path_str]).output()
+                                .ok().and_then(|o| {
+                                    let dt = String::from_utf8_lossy(&o.stdout).to_string();
+                                    if dt.trim().is_empty() { None } else { Some(dt) }
                                 })
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
+                        } else { None }
+                    } else { None }
+                } else { None };
 
                 let _ = event_tx.send(AppEvent::AgentLoopToolResult {
                     tool_name: call.name.clone(),
@@ -482,22 +507,8 @@ impl AgentLoop {
                     diff,
                 }).await;
 
-
-                // Push FULL content to agent context (not truncated)
-                // Dual-View pattern: ALL tool results give full output to agent, truncated to UI
-                let agent_content = if !is_error {
-                    // All non-error results: give full output to agent for reasoning
-                    if is_read && !file_key.is_empty() {
-                        read_cache.insert(file_key, full_output.clone());
-                    }
-                    full_output
-                } else {
-                    output
-                };
-                
-                // Generate unique tool_call_id for proper call-result correlation
+                let agent_content = if !is_error { full_output } else { output };
                 let call_id = format!("call_{}", call_history.len());
-                
                 work.push(LlmMessage {
                     role: MessageRole::Tool,
                     content: agent_content,

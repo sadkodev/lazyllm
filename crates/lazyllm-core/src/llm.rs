@@ -104,4 +104,25 @@ pub enum LlmError {
 
     #[error("Invalid request: {0}")]
     InvalidRequest(String),
+
+    #[error("Transient error (retryable): {0}")]
+    Transient(String),
+
+    #[error("Rate limited (429): {0}")]
+    RateLimited(String),
+
+    #[error("Request timeout")]
+    Timeout,
+
+    #[error("Context exhausted: used {0}/{1} tokens")]
+    ContextExhausted(u64, u64),
+}
+
+impl LlmError {
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, Self::Transient(_) | Self::RateLimited(_) | Self::Timeout)
+    }
+    pub fn is_fatal(&self) -> bool {
+        !self.is_retryable()
+    }
 }
