@@ -1,17 +1,18 @@
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio::fs;
 
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use lazyllm_core::typed_tool::TypedTool;
 use lazyllm_core::sandbox::Sandbox;
 
 pub struct FileWriteTool;
 
-#[derive(Deserialize)]
-struct FileWriteInput {
+#[derive(Deserialize, Serialize)]
+pub struct FileWriteInput {
     path: String,
     content: String,
 }
@@ -79,5 +80,44 @@ impl Tool for FileWriteTool {
                 input.path, e
             )),
         }
+    }
+}
+
+
+// ── TypedTool implementation ──
+
+#[derive(Debug, Serialize)]
+pub struct FileWriteOutput {
+    pub path: String,
+    pub success: bool,
+    pub message: String,
+}
+
+#[async_trait]
+impl TypedTool for FileWriteTool {
+    const NAME: &'static str = "write_file";
+    type Args = FileWriteInput;
+    type Output = FileWriteOutput;
+    type Error = ToolResult;
+
+    fn description(&self) -> &str { "Writes content to a file within the project." }
+    fn risk_level(&self) -> RiskLevel { RiskLevel::Medium }
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"] })
+    }
+
+    async fn execute(&self, args: Self::Args, root_path: &Path) -> Result<Self::Output, Self::Error> {
+        let safe_path = Sandbox::resolve_safe_path(root_path, &args.path)
+            .map_err(|e| ToolResult::error(format!("Sandbox error: {}", e)))?;
+
+        if let Some(parent) = safe_path.parent() {
+            fs::create_dir_all(parent).await
+                .map_err(|e| ToolResult::error(format!("Cannot create dirs: {}", e)))?;
+        }
+
+        fs::write(&safe_path, &args.content).await
+            .map_err(|e| ToolResult::error(format!("Write failed: {}", e)))?;
+
+        Ok(FileWriteOutput { path: args.path, success: true, message: "File written successfully".into() })
     }
 }

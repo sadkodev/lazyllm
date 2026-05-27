@@ -19,7 +19,7 @@ pub trait TypedTool: Send + Sync {
 
     type Args: for<'a> Deserialize<'a> + Send + Sync;
     type Output: Serialize + Send;
-    type Error: std::error::Error + Send + Sync + 'static;
+    type Error: std::fmt::Debug + std::fmt::Display + Send + Sync + 'static;
 
     fn description(&self) -> &str;
     fn risk_level(&self) -> RiskLevel;

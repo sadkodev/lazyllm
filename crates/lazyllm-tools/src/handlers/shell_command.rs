@@ -1,17 +1,18 @@
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio::process::Command;
 
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
+use lazyllm_core::typed_tool::TypedTool;
 use crate::field_aliases::normalize_field_aliases;
 
 pub struct ShellCommandTool;
 
-#[derive(Deserialize)]
-struct ShellCommandInput {
+#[derive(Deserialize, Serialize)]
+pub struct ShellCommandInput {
     command: String,
     #[serde(default)]
     args: Vec<String>,
@@ -121,5 +122,57 @@ impl Tool for ShellCommandTool {
                 ))
             }
         }
+    }
+}
+
+
+// ── TypedTool implementation ──
+
+#[derive(Debug, Serialize)]
+pub struct ShellCommandOutput {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+}
+
+#[async_trait]
+impl TypedTool for ShellCommandTool {
+    const NAME: &'static str = "shell_command";
+    type Args = ShellCommandInput;
+    type Output = ShellCommandOutput;
+    type Error = ToolResult; // Reuse ToolResult for TypedTool error
+
+    fn description(&self) -> &str { "Executes a shell command in the project root. Returns stdout, stderr, and exit code." }
+    fn risk_level(&self) -> RiskLevel { RiskLevel::High }
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": { "command": { "type": "string" } }, "required": ["command"] })
+    }
+
+    async fn execute(&self, args: Self::Args, root_path: &Path) -> Result<Self::Output, Self::Error> {
+        use tokio::process::Command;
+        let parts: Vec<&str> = args.command.split_whitespace().collect();
+        let (cmd, rest_args) = if parts.is_empty() {
+            return Err(ToolResult::error("ERROR: Empty command".to_string()));
+        } else {
+            (parts[0], &parts[1..])
+        };
+
+        let mut full_args: Vec<&str> = rest_args.to_vec();
+        full_args.extend(args.args.iter().map(|s| s.as_str()));
+
+        let output = Command::new(cmd)
+            .args(&full_args)
+            .current_dir(root_path)
+            .output()
+            .await
+            .map_err(|e| ToolResult::error(format!("ERROR: Command '{}' not found or failed: {}", cmd, e)))?;
+
+        Ok(ShellCommandOutput {
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+            exit_code: output.status.code().unwrap_or(-1),
+        })
     }
 }
