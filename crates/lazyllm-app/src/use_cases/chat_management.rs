@@ -20,7 +20,7 @@ use lazyllm_core::chat::Chat;
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::model::Model;
 use lazyllm_core::plan::Plan;
-use lazyllm_core::llm::ToolDefinition;
+use lazyllm_core::llm::{LlmMessage, ToolDefinition};
 use lazyllm_core::sandbox::Sandbox;
 use lazyllm_core::events::AppEvent;
 use lazyllm_core::permissions::ToolPermissions;
@@ -748,11 +748,14 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         );
 
         let agent_loop = AgentLoop::new().with_max_tokens(max_tokens);
+        let mut work: Vec<LlmMessage> = Vec::new();
+        let chat_history = messages.clone();
         let result = agent_loop
             .run(
                 self.llm_provider.as_ref(),
                 &self.tool_executor,
-                &mut messages,
+                &chat_history,
+                &mut work,
                 &tool_definitions,
                 &allowed_tool_names,
                 &event_tx,
@@ -770,20 +773,31 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             cleaned
         };
 
-        // Guard: never persist an empty assistant message
-        if !final_content.trim().is_empty() {
-            active_chat.add_message(MessageRole::Assistant, &final_content)
+        // Persist ALL turn messages (assistant + tool results) to chat history
+        // so the agent remembers what tools were called and what was read/executed
+        let cleaned_messages: Vec<(MessageRole, String)> = result.messages
+            .iter()
+            .filter(|m| !m.content.trim().is_empty())
+            .map(|m| {
+                let (clean_content, _) = lazyllm_core::text_utils::strip_thinking_blocks(&m.content);
+                (m.role.clone(), if clean_content.is_empty() { m.content.clone() } else { clean_content })
+            })
+            .collect();
+
+        for (role, content) in &cleaned_messages {
+            active_chat.add_message(role.clone(), content)
                 .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
-        } else {
-            info!("AGENT_LOOP_FINALIZE | skipping empty assistant message");
         }
 
-        self.index_message(&active_id, MessageRole::Assistant, &final_content, &active_chat);
+        if !final_content.trim().is_empty() {
+            self.index_message(&active_id, MessageRole::Assistant, &final_content, &active_chat);
+        }
 
         self.chats.insert(active_id, active_chat);
 
         Ok(crate::agent_loop::AgentLoopResult {
             content: final_content,
+            messages: result.messages,
             input_tokens: result.input_tokens,
             output_tokens: result.output_tokens,
         })
@@ -897,6 +911,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
 
         Ok(crate::agent_loop::AgentLoopResult {
             content: final_response,
+            messages: vec![],
             input_tokens: total_input_tokens,
             output_tokens: total_output_tokens,
         })

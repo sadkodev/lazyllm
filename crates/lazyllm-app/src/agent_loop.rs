@@ -58,7 +58,8 @@ impl AgentLoop {
         &self,
         provider: &dyn LlmProvider,
         tool_executor: &ToolExecutor,
-        messages: &mut Vec<LlmMessage>,
+        chat_history: &[LlmMessage],
+        work: &mut Vec<LlmMessage>,
         tool_definitions: &[ToolDefinition],
         allowed_tools: &Option<Vec<String>>,
         event_tx: &mpsc::Sender<AppEvent>,
@@ -77,23 +78,8 @@ impl AgentLoop {
         let mut read_cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
         for iteration in 0..self.max_iterations {
-            // Re-inject mode reminder every 3 iterations
-            if iteration > 0 && iteration % 3 == 0 {
-                let reminder = match agent_mode {
-                    AgentMode::Build => "MODE REMINDER: You are in BUILD mode. You CAN edit files. Execute your plan now. Do not ask to switch modes.",
-                    AgentMode::Plan => "MODE REMINDER: You are in PLAN mode. Read files, gather context, produce a numbered plan. Do NOT edit files.",
-                    AgentMode::Explore => "MODE REMINDER: You are in EXPLORE mode. Search broadly, read files systematically, report findings.",
-                    AgentMode::None => "MODE REMINDER: You are in CHAT mode. Answer directly without tools.",
-                };
-                messages.push(LlmMessage {
-                    role: MessageRole::System,
-                    content: reminder.to_string(),
-                    tool_call_id: None, tool_name: None, tool_calls: None,
-                });
-            }
-
             let request = LlmRequest {
-                messages: messages.clone(),
+                messages: chat_history.iter().chain(work.iter()).cloned().collect(),
                 max_tokens: self.max_tokens_per_iteration,
                 temperature: 0.7,
                 tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions.to_vec()) },
@@ -101,7 +87,7 @@ impl AgentLoop {
             thinking: true,
             };
 
-            info!("AGENT_LOOP | iteration={} | msgs={} | tools={}", iteration, messages.len(), tool_definitions.len());
+            info!("AGENT_LOOP | iteration={} | msgs={} | tools={}", iteration, chat_history.len() + work.len(), tool_definitions.len());
 
             let stream = provider.generate_response_stream(&request).await?;
 
@@ -141,18 +127,22 @@ impl AgentLoop {
             }
 
             if stream_error {
-                if iteration_content.is_empty() {
-                    return Err(LlmError::Provider("Stream error with no content received".to_string()));
+                if iteration_tool_calls.is_empty() {
+                    if iteration_content.is_empty() {
+                        return Err(LlmError::Provider("Stream error with no content received".to_string()));
+                    }
+                    final_content = iteration_content;
+                    break;
                 }
-                final_content = iteration_content;
-                break;
+                info!("AGENT_LOOP | stream error but {} tool calls recovered — executing them", iteration_tool_calls.len());
+                // Fall through to tool execution below
             }
 
             if !iteration_content.is_empty() {
                 final_content = iteration_content.clone();
             }
 
-            messages.push(LlmMessage {
+            work.push(LlmMessage {
                 role: MessageRole::Assistant,
                 content: iteration_content.clone(),
                 tool_call_id: None,
@@ -176,12 +166,12 @@ impl AgentLoop {
                     // Force summary immediately — model is simulating, not using tools
                     info!("AGENT_LOOP | text simulation detected, forcing summary");
                     let inject = format!("STOP. You wrote {} chars of simulated shell commands instead of calling the shell_command tool. This is unacceptable — it produces fake output. Summarize what you found so far and wait for the user's next instruction.", iteration_content.len());
-                    messages.push(LlmMessage {
+                    work.push(LlmMessage {
                         role: MessageRole::System,
                         content: inject,
                         tool_call_id: None, tool_name: None, tool_calls: None,
                     });
-                    match Self::force_summary(provider, messages, event_tx).await {
+                    match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
                         Ok(summary) => { final_content = summary; }
                         Err(_) => {}
                     }
@@ -211,7 +201,7 @@ impl AgentLoop {
             
             if all_loops {
                 info!("AGENT_LOOP | all calls loop-detected, forcing final response");
-                match Self::force_summary(provider, messages, event_tx).await {
+                match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
                     Ok(summary) => { final_content = summary; }
                     Err(_) => {
                         if final_content.trim().is_empty() {
@@ -228,7 +218,7 @@ impl AgentLoop {
                 let fp = Self::call_fingerprint(call);
                 let count = call_history.get(&fp).copied().unwrap_or(0);
                 warn!("AGENT_LOOP | loop detected: {} called {} times, injecting redirect", call.name, count);
-                messages.push(LlmMessage {
+                work.push(LlmMessage {
                     role: MessageRole::User,
                     content: format!("You called the tool '{}' {} times with the same arguments and it is not working. STOP calling that tool. Try a completely different approach or tell the user what you found so far. Do NOT repeat the same tool call.", call.name, count),
                     tool_call_id: None,
@@ -240,7 +230,7 @@ impl AgentLoop {
             if all_loops {
                 info!("AGENT_LOOP | all calls loop-detected, forcing final response");
                 // Make one final LLM call without tools to get a summary
-                match Self::force_summary(provider, messages, event_tx).await {
+                match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
                     Ok(summary) => { final_content = summary; }
                     Err(_) => {
                         if final_content.trim().is_empty() {
@@ -260,14 +250,14 @@ impl AgentLoop {
                     || iteration_content.contains("Plan:")
                     || iteration_content.contains("PLAN:");
                 if !has_plan_output {
-                    messages.push(LlmMessage {
+                    work.push(LlmMessage {
                         role: MessageRole::System,
                         content: "PLAN MODE: You have explored enough. STOP making tool calls. Now output ONLY a numbered plan. List each step with the EXACT file to modify and what to change. Do NOT re-read files or run more commands.".to_string(),
                         tool_call_id: None, tool_name: None, tool_calls: None,
                     });
                     // Force summary now — break the loop, don't let the model keep exploring
                     info!("AGENT_LOOP | plan mode force-stop at iteration={}", iteration);
-                    match Self::force_summary(provider, messages, event_tx).await {
+                    match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
                         Ok(summary) => { final_content = summary; }
                         Err(_) => {}
                     }
@@ -354,7 +344,7 @@ impl AgentLoop {
                                         duration_ms: 0,
                                         diff: None,
                                     }).await;
-                                    messages.push(LlmMessage {
+                                    work.push(LlmMessage {
                                         role: MessageRole::Tool,
                                         content: "Tool execution was denied by user. Do NOT retry the same tool call — adjust your approach or ask the user for guidance.".to_string(),
                                         tool_call_id: None,
@@ -384,7 +374,7 @@ impl AgentLoop {
                             duration_ms: 0,
                             diff: None,
                         }).await;
-                        messages.push(LlmMessage {
+                        work.push(LlmMessage {
                             role: MessageRole::Tool,
                             content: "Tool execution was blocked by your permission policy. Do NOT retry the same tool call.".to_string(),
                             tool_call_id: None,
@@ -425,7 +415,7 @@ impl AgentLoop {
                         duration_ms: 0,
                         diff: None,
                     }).await;
-                    messages.push(LlmMessage {
+                    work.push(LlmMessage {
                         role: MessageRole::Tool,
                         content: cached,
                         tool_call_id: None,
@@ -508,7 +498,7 @@ impl AgentLoop {
                 // Generate unique tool_call_id for proper call-result correlation
                 let call_id = format!("call_{}", call_history.len());
                 
-                messages.push(LlmMessage {
+                work.push(LlmMessage {
                     role: MessageRole::Tool,
                     content: agent_content,
                     tool_call_id: Some(call_id),
@@ -521,7 +511,7 @@ impl AgentLoop {
             // force one final LLM call without tools to get a summary.
             if iteration == self.max_iterations - 1 {
                 info!("AGENT_LOOP | max_iterations reached, forcing final summary");
-                match Self::force_summary(provider, messages, event_tx).await {
+                match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
                     Ok(summary) => {
                         final_content = summary;
                     }
@@ -543,6 +533,7 @@ impl AgentLoop {
 
         Ok(AgentLoopResult {
             content: final_content,
+            messages: std::mem::take(work),
             input_tokens: total_input_tokens,
             output_tokens: total_output_tokens,
         })
@@ -606,6 +597,7 @@ impl Default for AgentLoop {
 
 pub struct AgentLoopResult {
     pub content: String,
+    pub messages: Vec<LlmMessage>,
     pub input_tokens: u64,
     pub output_tokens: u64,
 }
