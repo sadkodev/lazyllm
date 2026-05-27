@@ -55,7 +55,7 @@ pub trait ToolDyn: Send + Sync {
     fn description(&self) -> &str;
     fn risk_level(&self) -> RiskLevel;
     fn input_schema(&self) -> Value;
-    async fn call(&self, args_json: &str) -> Result<String, ToolDynError>;
+    async fn call(&self, args_json: &str, root_path: &Path) -> Result<String, ToolDynError>;
 }
 
 /// Blanket implementation: every TypedTool is automatically a ToolDyn.
@@ -82,7 +82,7 @@ impl<T: TypedTool> ToolDyn for T {
         T::input_schema(self)
     }
 
-    async fn call(&self, args_json: &str) -> Result<String, ToolDynError> {
+    async fn call(&self, args_json: &str, root_path: &Path) -> Result<String, ToolDynError> {
         let args: T::Args = match serde_json::from_str(args_json) {
             Ok(args) => args,
             Err(err) if args_json.trim() == "null" => {
@@ -91,7 +91,7 @@ impl<T: TypedTool> ToolDyn for T {
             Err(err) => return Err(ToolDynError::Json(err)),
         };
 
-        let output = <T as TypedTool>::execute(self, args, Path::new("."))
+        let output = <T as TypedTool>::execute(self, args, root_path)
             .await
             .map_err(|e| ToolDynError::Execution(e.to_string()))?;
 
