@@ -11,6 +11,7 @@ use lazyllm_core::security::RiskLevel;
 use lazyllm_core::events::{AppEvent, PermissionResponse};
 use lazyllm_core::mode::AgentMode;
 use lazyllm_core::permissions::ToolPermissions;
+use crate::agent_hook::{AgentHook, HookAction, ChunkHookAction, ToolHookAction, ResultHookAction};
 
 const MAX_TOOL_ITERATIONS: usize = 10;
 const TOOL_RESULT_MAX_CHARS: usize = 50000;
@@ -19,11 +20,17 @@ const MAX_IDENTICAL_CALLS: usize = 3;
 pub struct AgentLoop {
     max_iterations: usize,
     max_tokens_per_iteration: u32,
+    hook: Option<Box<dyn AgentHook>>,
 }
 
 impl AgentLoop {
     pub fn new() -> Self {
-        Self { max_iterations: MAX_TOOL_ITERATIONS, max_tokens_per_iteration: 8192 }
+        Self { max_iterations: MAX_TOOL_ITERATIONS, max_tokens_per_iteration: 8192, hook: None }
+    }
+
+    pub fn with_hook(mut self, hook: Box<dyn AgentHook>) -> Self {
+        self.hook = Some(hook);
+        self
     }
 
     pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
@@ -79,6 +86,13 @@ impl AgentLoop {
         let mut read_cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
         for iteration in 0..self.max_iterations {
+            if let Some(ref hook) = self.hook {
+                if let HookAction::Terminate { reason } = hook.on_start_iteration(iteration, &final_content, &[]) {
+                    warn!("AGENT_LOOP | hook terminated at iteration={}: {}", iteration, reason);
+                    break;
+                }
+            }
+
             let request = LlmRequest {
                 messages: chat_history.iter().chain(work.iter()).cloned().collect(),
                 max_tokens: self.max_tokens_per_iteration,
@@ -102,8 +116,22 @@ impl AgentLoop {
                 match chunk_result {
                     Ok(chunk) => {
                         if !chunk.content.is_empty() {
-                            iteration_content.push_str(&chunk.content);
-                            let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content.clone())).await;
+                            if let Some(ref hook) = self.hook {
+                                match hook.on_text_chunk(&chunk.content, &iteration_content) {
+                                    ChunkHookAction::Suppress => {},
+                                    ChunkHookAction::Replace(t) => {
+                                        iteration_content.push_str(&t);
+                                        let _ = event_tx.send(AppEvent::LlmResponseChunk(t)).await;
+                                    },
+                                    ChunkHookAction::Continue => {
+                                        iteration_content.push_str(&chunk.content);
+                                        let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content.clone())).await;
+                                    },
+                                }
+                            } else {
+                                iteration_content.push_str(&chunk.content);
+                                let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content.clone())).await;
+                            }
                         }
                         if !chunk.tool_calls.is_empty() {
                             iteration_tool_calls.extend(chunk.tool_calls);
@@ -468,6 +496,24 @@ impl AgentLoop {
                     }
                 }
 
+                if let Some(ref hook) = self.hook {
+                    match hook.on_tool_call(&call.name, &call.arguments, tool_risk) {
+                        ToolHookAction::Skip { reason } => {
+                            warn!("AGENT_LOOP | hook skipped {}: {}", call.name, reason);
+                            continue;
+                        }
+                        ToolHookAction::Deny { reason } => {
+                            work.push(LlmMessage {
+                                role: MessageRole::Tool,
+                                content: format!("Tool '{}' denied by hook: {}", call.name, reason),
+                                tool_call_id: None, tool_name: Some(call.name.clone()), tool_calls: None,
+                            });
+                            continue;
+                        }
+                        ToolHookAction::Continue => {}
+                    }
+                }
+
                 let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
                 let tool_start = std::time::Instant::now();
                 let allowed_list: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
@@ -508,14 +554,40 @@ impl AgentLoop {
                 }).await;
 
                 let agent_content = if !is_error { full_output } else { output };
-                let call_id = format!("call_{}", call_history.len());
-                work.push(LlmMessage {
-                    role: MessageRole::Tool,
-                    content: agent_content,
-                    tool_call_id: Some(call_id),
-                    tool_name: Some(call.name.clone()),
-                    tool_calls: None,
-                });
+                if let Some(ref hook) = self.hook {
+                    match hook.on_tool_result(&call.name, &agent_content, is_error, duration_ms) {
+                        ResultHookAction::Suppress => {},
+                        ResultHookAction::Modify(m) => {
+                            let call_id = format!("call_{}", call_history.len());
+                            work.push(LlmMessage {
+                                role: MessageRole::Tool,
+                                content: m,
+                                tool_call_id: Some(call_id),
+                                tool_name: Some(call.name.clone()),
+                                tool_calls: None,
+                            });
+                        },
+                        ResultHookAction::Continue => {
+                            let call_id = format!("call_{}", call_history.len());
+                            work.push(LlmMessage {
+                                role: MessageRole::Tool,
+                                content: agent_content,
+                                tool_call_id: Some(call_id),
+                                tool_name: Some(call.name.clone()),
+                                tool_calls: None,
+                            });
+                        },
+                    }
+                } else {
+                    let call_id = format!("call_{}", call_history.len());
+                    work.push(LlmMessage {
+                        role: MessageRole::Tool,
+                        content: agent_content,
+                        tool_call_id: Some(call_id),
+                        tool_name: Some(call.name.clone()),
+                        tool_calls: None,
+                    });
+                }
             }
 
             // If this was the last iteration and we still have tool calls,
@@ -542,12 +614,26 @@ impl AgentLoop {
             output_tokens: total_output_tokens as u32,
         }).await;
 
-        Ok(AgentLoopResult {
-            content: final_content,
-            messages: std::mem::take(work),
-            input_tokens: total_input_tokens,
-            output_tokens: total_output_tokens,
-        })
+        if let Some(ref hook) = self.hook {
+            let result = AgentLoopResult {
+                content: final_content,
+                messages: std::mem::take(work),
+                input_tokens: total_input_tokens,
+                output_tokens: total_output_tokens,
+            };
+            if let HookAction::Terminate { .. } = hook.on_loop_complete(&result) {
+                Ok(result)
+            } else {
+                Ok(result)
+            }
+        } else {
+            Ok(AgentLoopResult {
+                content: final_content,
+                messages: std::mem::take(work),
+                input_tokens: total_input_tokens,
+                output_tokens: total_output_tokens,
+            })
+        }
     }
 
     async fn force_summary(
