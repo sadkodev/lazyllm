@@ -20,10 +20,10 @@ impl BackgroundResearchTool {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct BackgroundResearchInput {
-    command: String,
+    pub command: String,
     #[serde(default)]
-    args: Vec<String>,
-    goal: String,
+    pub args: Vec<String>,
+    pub goal: String,
 }
 
 #[async_trait]
@@ -62,14 +62,9 @@ impl Tool for BackgroundResearchTool {
             Err(e) => return ToolResult::error(format!("Command failed: {}", e)),
         };
 
-        if output.is_empty() {
-            return ToolResult::success("The command returned no output.");
-        }
-
-        let instruction = format!("Goal: {}. Extract only relevant info from this output.", input.goal);
-        match self.client.analyze_text(&output, &instruction).await {
-            Ok(summary) => ToolResult::success(format!("Analysis: {}", summary)),
-            Err(e) => ToolResult::error(format!("Background agent failed: {}", e)),
+        match self.client.analyze_text(&output, &input.goal).await {
+            Ok(analysis) => ToolResult::success(format!("Research result:\n{}", analysis)),
+            Err(e) => ToolResult::error(format!("Analysis failed: {}", e)),
         }
     }
 }
@@ -95,7 +90,8 @@ impl TypedTool for BackgroundResearchTool {
     }
 
     async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
-                let _output = std::process::Command::new(&args.command).args(&args.args).output().map_err(|e| ToolResult::error(format!("Command failed: {}", e)))?;
+        let _output = std::process::Command::new(&args.command).args(&args.args).output()
+            .map_err(|e| ToolResult::error(format!("Command failed: {}", e)))?;
         Ok(BackgroundResearchOutput { command: args.command.clone(), goal: args.goal.clone(), success: true })
     }
 }

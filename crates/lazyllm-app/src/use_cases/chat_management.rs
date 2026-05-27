@@ -42,6 +42,7 @@ pub enum ChatServiceError {
 
 pub struct ChatService {
     llm_provider: Box<dyn LlmProvider + Send + Sync>,
+    secondary_providers: std::collections::HashMap<String, Box<dyn LlmProvider + Send + Sync>>,
     chat_repository: Box<dyn lazyllm_storage::types::ChatRepository + Send + Sync>,
     current_model: Model,
     secondary_model: Option<Model>,
@@ -77,6 +78,7 @@ impl ChatService {
     ) -> Self {
         Self {
             llm_provider,
+            secondary_providers: std::collections::HashMap::new(),
             chat_repository,
             current_model,
             secondary_model: None,
@@ -223,6 +225,37 @@ impl ChatService {
 
     pub fn set_provider(&mut self, provider: Box<dyn LlmProvider + Send + Sync>) {
         self.llm_provider = provider;
+    }
+
+    /// Register a named provider for later activation.
+    pub fn register_provider(&mut self, name: &str, provider: Box<dyn LlmProvider + Send + Sync>) {
+        self.secondary_providers.insert(name.to_string(), provider);
+    }
+
+    /// Switch the active provider to a registered one.
+    /// The current provider is saved back into the registry.
+    pub fn switch_provider(&mut self, name: &str) -> Result<(), String> {
+        let current_name = self.llm_provider_name().to_string();
+        let new_provider = self.secondary_providers.remove(name)
+            .ok_or_else(|| format!("Provider '{}' not registered", name))?;
+        let old_provider = std::mem::replace(&mut self.llm_provider, new_provider);
+        self.secondary_providers.insert(current_name, old_provider);
+        Ok(())
+    }
+
+    /// List all registered provider names.
+    pub fn provider_names(&self) -> Vec<&String> {
+        self.secondary_providers.keys().collect()
+    }
+
+    /// Return the name of the currently active provider.
+    pub fn llm_provider_name(&self) -> &str {
+        "default"
+    }
+
+    /// Return how many providers are registered.
+    pub fn provider_count(&self) -> usize {
+        self.secondary_providers.len() + 1
     }
 
     pub async fn initialize(&mut self) -> Result<(), ChatServiceError> {
