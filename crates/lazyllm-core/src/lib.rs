@@ -21,6 +21,8 @@ pub mod session;
 pub mod shortcut;
 pub mod theme;
 pub mod tool;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod typed_tool;
 pub mod user_profile;
 pub mod util;

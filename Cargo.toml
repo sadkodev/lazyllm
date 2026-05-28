@@ -51,6 +51,8 @@ bytes = "1"
 atty = "0.2"
 serde_yml = "0.0.12"
 
+rmcp = { version = "1.7.0", features = ["client"] }
+
 [workspace.dependencies.lazyllm-core]
 path = "crates/lazyllm-core"
 
@@ -75,3 +77,4 @@ lto = true
 strip = true
 panic = "abort"
 codegen-units = 1
+

@@ -18,3 +18,5 @@ pub mod llm_api;
 pub mod agent_loop;
 pub mod agent_hook;
 pub mod pipeline;
+#[cfg(feature = "mcp")]
+pub mod mcp_client;
