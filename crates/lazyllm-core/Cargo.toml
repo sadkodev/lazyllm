@@ -23,7 +23,5 @@ serde_yml.workspace = true
 dirs.workspace = true
 rusqlite.workspace = true
 rand.workspace = true
-rmcp = { workspace = true, optional = true }
+rmcp.workspace = true
 
-[features]
-mcp = ["dep:rmcp"]

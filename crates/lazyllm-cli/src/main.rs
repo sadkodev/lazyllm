@@ -21,9 +21,7 @@ use lazyllm_core::config::SessionStorageType;
 use lazyllm_core::workspace::WorkspaceState;
 use lazyllm_tui::tui::Tui;
 
-#[cfg(feature = "mcp")]
 use lazyllm_app::mcp_client::McpClientManager;
-#[cfg(feature = "mcp")]
 use lazyllm_app::config::mcp_config::McpConfig;
 
 

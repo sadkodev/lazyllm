@@ -27,5 +27,3 @@ lazyllm-storage.workspace = true
 lazyllm-tools.workspace = true
 toml.workspace = true
 
-[features]
-mcp = ["lazyllm-app/mcp"]

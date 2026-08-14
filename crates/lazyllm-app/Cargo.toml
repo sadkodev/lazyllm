@@ -33,7 +33,5 @@ tokio-util.workspace = true
 once_cell.workspace = true
 rmp-serde.workspace = true
 toml.workspace = true
-rmcp = { workspace = true, optional = true, features = ["transport-streamable-http-client", "transport-streamable-http-client-reqwest", "transport-io"] }
+rmcp = { workspace = true, features = ["transport-streamable-http-client", "transport-streamable-http-client-reqwest", "transport-io"] }
 
-[features]
-mcp = ["dep:rmcp", "lazyllm-core/mcp"]
