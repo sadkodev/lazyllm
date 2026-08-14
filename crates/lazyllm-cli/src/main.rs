@@ -247,29 +247,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
 
-    // ── MCP: Connect to configured Model Context Protocol servers ─────
-    #[cfg(feature = "mcp")]
-    {
-        let config_path = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("lazyllm/lazyllm.toml");
-        if let Ok(content) = std::fs::read_to_string(&config_path) {
-            // Extract [mcp] section from the full config
-            if let Ok(table) = toml::from_str::<toml::value::Table>(&content) {
-                if let Some(mcp_val) = table.get("mcp") {
-                    let mcp_str = toml::to_string(mcp_val).unwrap_or_default();
-                    if let Ok(config) = toml::from_str::<McpConfig>(&mcp_str) {
-                        if !config.servers.is_empty() {
-                            info!("MCP | connecting to {} servers", config.servers.len());
-                            let tool_server = chat_service_instance.tool_server().clone();
-                            let manager = McpClientManager::new(tool_server);
-                            manager.connect_all(&config.servers).await;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // ── MCP: TEMPORARILY DISABLED for debugging ─────
+    // let mut _mcp_manager: Option<McpClientManager> = None;
+    // { ... MCP connect_all ... }
 
     let chat_service = Arc::new(tokio::sync::Mutex::new(chat_service_instance));
 
@@ -305,6 +285,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ipc_tx,
             ipc_ctx.clone(),
             tool_permissions.clone(),
+            None, // mcp_names: TEMPORARILY DISABLED
+            Some(chat_service.lock().await.agent_count_handle()),
         )?;
         tui.run().await?;
     }
