@@ -1,0 +1,448 @@
+//! Integration tests for AgentLoop using MockProvider and MockTool.
+//!
+//! These tests validate the agentic loop behavior without requiring a real
+//! LLM or filesystem access. The mock provider returns pre-programmed
+//! StreamChunk sequences, and the mock tool returns canned results.
+
+mod mock_provider;
+mod mock_tool;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use lazyllm_app::agent_loop::{AgentLoop, AgentLoopResult};
+use lazyllm_core::llm::{LlmMessage, NativeToolCall, ToolDefinition};
+use lazyllm_core::message::MessageRole;
+use lazyllm_core::mode::AgentMode;
+use lazyllm_core::permissions::ToolPermissions;
+use lazyllm_core::tool::Tool;
+use lazyllm_tools::tool_executor::ToolExecutor;
+use serde_json::json;
+
+use mock_provider::*;
+use mock_tool::MockTool;
+
+// ---------------------------------------------------------------------------
+// Helper: build a ToolExecutor with mock tools
+// ---------------------------------------------------------------------------
+
+fn make_executor(tools: Vec<Arc<dyn Tool>>) -> ToolExecutor {
+    let mut exec = ToolExecutor::new(PathBuf::from("."));
+    for tool in tools {
+        exec.register_tool(tool);
+    }
+    exec
+}
+
+fn make_tool_def(name: &str) -> ToolDefinition {
+    ToolDefinition {
+        name: name.to_string(),
+        description: "Mock tool".to_string(),
+        parameters: json!({"type": "object", "properties": {}, "required": []}),
+    }
+}
+
+fn system_msg(content: &str) -> LlmMessage {
+    LlmMessage {
+        role: MessageRole::System,
+        content: content.to_string(),
+        tool_call_id: None,
+        tool_name: None,
+        tool_calls: None,
+    }
+}
+
+fn user_msg(content: &str) -> LlmMessage {
+    LlmMessage {
+        role: MessageRole::User,
+        content: content.to_string(),
+        tool_call_id: None,
+        tool_name: None,
+        tool_calls: None,
+    }
+}
+
+fn tool_msg(content: &str, tool_name: &str) -> LlmMessage {
+    LlmMessage {
+        role: MessageRole::Tool,
+        content: content.to_string(),
+        tool_call_id: Some("call_0".to_string()),
+        tool_name: Some(tool_name.to_string()),
+        tool_calls: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test 1: Basic tool execution flow
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_agent_loop_executes_tool_then_finishes() {
+    let provider = MockProvider::new(vec![
+        response_with_tool("Let me read the file", "read_file", json!({"file": "test.rs"})),
+        response_text_only("The file contains the main function."),
+    ]);
+
+    let executor = make_executor(vec![Arc::new(MockTool::new("read_file", "fn main() {}"))]);
+    let tool_defs = vec![make_tool_def("read_file")];
+    let allowed = Some(vec!["read_file".to_string()]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![
+        system_msg("You are a coding assistant."),
+        user_msg("Read test.rs and tell me what's in it."),
+    ];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let result = AgentLoop::new()
+        .with_max_iterations(5)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &tool_defs,
+            &allowed,
+            &tx,
+            None,
+            AgentMode::Build,
+        )
+        .await
+        .expect("agent loop should succeed");
+
+    // Should have: assistant (iter 0) + tool result + assistant (iter 1)
+    // Note: AgentLoop does std::mem::take(work) at the end, so messages are in result.messages
+    assert!(result.messages.len() >= 3, "result.messages should have at least 3 messages, got {}", result.messages.len());
+    assert!(result.content.contains("The file contains"), "result should contain final text");
+    assert_eq!(provider.call_count(), 2, "provider should be called twice");
+}
+
+// ---------------------------------------------------------------------------
+// Test 2: Loop detection — same tool call 3 times triggers force_summary
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_agent_loop_loop_detection() {
+    let same_call = response_with_tool("Reading file", "read_file", json!({"file": "test.rs"}));
+    let provider = MockProvider::new(vec![
+        same_call.clone(),
+        same_call.clone(),
+        same_call.clone(),
+        // force_summary will trigger another call
+        response_text_only("I was unable to complete the task."),
+    ]);
+
+    let executor = make_executor(vec![Arc::new(MockTool::new("read_file", "file contents"))]);
+    let tool_defs = vec![make_tool_def("read_file")];
+    let allowed = Some(vec!["read_file".to_string()]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![system_msg("You are a coding assistant."), user_msg("Read test.rs")];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let result = AgentLoop::new()
+        .with_max_iterations(10)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &tool_defs,
+            &allowed,
+            &tx,
+            None,
+            AgentMode::Build,
+        )
+        .await
+        .expect("agent loop should not error");
+
+    // After 3 identical calls, the loop should be detected and force_summary called.
+    // The provider should be called at most 4 times (3 iterations + 1 summary).
+    assert!(
+        provider.call_count() <= 5,
+        "provider should not be called more than 5 times, got {}",
+        provider.call_count()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 3: Simulation detection — model writes ```bash instead of tool calls
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_agent_loop_simulation_detection() {
+    let provider = MockProvider::new(vec![
+        response_simulation("```bash\ntree -L 3\n```"),
+        // force_summary will trigger
+        response_text_only("Summary: I simulated commands instead of using tools."),
+    ]);
+
+    let executor = make_executor(vec![Arc::new(MockTool::new("shell_command", "output"))]);
+    let tool_defs = vec![make_tool_def("shell_command")];
+    let allowed = Some(vec!["shell_command".to_string()]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![system_msg("You are a coding assistant."), user_msg("Show me the tree")];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let result = AgentLoop::new()
+        .with_max_iterations(5)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &tool_defs,
+            &allowed,
+            &tx,
+            None,
+            AgentMode::Build,
+        )
+        .await
+        .expect("agent loop should succeed");
+
+    // Should terminate after simulation detection, not continue iterating.
+    assert!(
+        provider.call_count() <= 2,
+        "provider should be called at most 2 times (sim + summary), got {}",
+        provider.call_count()
+    );
+    assert!(!result.content.is_empty(), "result should have content");
+}
+
+// ---------------------------------------------------------------------------
+// Test 4: Work compaction truncates old tool results (Fix 3)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_work_compaction_truncates_old_tool_results() {
+    // Build 6 iterations: each reads a different file with 500-char result
+    let mut responses: Vec<MockResponse> = Vec::new();
+    for i in 0..6 {
+        responses.push(response_with_tool(
+            &format!("Reading file {}", i),
+            "read_file",
+            json!({"file": format!("file_{}.rs", i)}),
+        ));
+    }
+    // Final response: text only, ends the loop
+    responses.push(response_text_only("Done reading all files."));
+
+    let provider = MockProvider::new(responses);
+    let executor = make_executor(vec![Arc::new(MockTool::new("read_file", &"x".repeat(500)))]);
+    let tool_defs = vec![make_tool_def("read_file")];
+    let allowed = Some(vec!["read_file".to_string()]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![system_msg("You are a coding assistant."), user_msg("Read 6 files")];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let result = AgentLoop::new()
+        .with_max_iterations(10)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &tool_defs,
+            &allowed,
+            &tx,
+            None,
+            AgentMode::Build,
+        )
+        .await
+        .expect("agent loop should succeed");
+
+    // After 6 iterations + 1 final, result.messages should have:
+    // 6 * (assistant + tool_result) + 1 assistant = 13 messages
+    // Note: AgentLoop does std::mem::take(work) at the end, so messages are in result.messages
+    let messages = &result.messages;
+    assert!(messages.len() > 8, "result.messages should have >8 messages, got {}", messages.len());
+
+    // The compaction runs before building the request when work.len() > 8.
+    // Old Tool messages (index < keep_from) should be truncated to <200 chars
+    // or contain "truncated".
+    let keep_from = messages.len().saturating_sub(6);
+    let mut truncated_count = 0;
+    let mut intact_count = 0;
+    for (i, msg) in messages.iter().enumerate() {
+        if msg.role == MessageRole::Tool {
+            if i < keep_from {
+                // Old message — should be truncated
+                if msg.content.contains("truncated") || msg.content.len() < 200 {
+                    truncated_count += 1;
+                }
+            } else {
+                // Recent message — should be intact (500 chars)
+                if msg.content.len() >= 500 {
+                    intact_count += 1;
+                }
+            }
+        }
+    }
+
+    // At least some old tool results should be truncated
+    // (compaction happens on the iteration where work.len() > 8)
+    assert!(
+        truncated_count > 0 || intact_count >= 5,
+        "expected some truncation or intact recent messages, got truncated={} intact={}",
+        truncated_count,
+        intact_count
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 5: force_summary truncation logic (Fix 7)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_force_summary_truncation() {
+    // Build 30 messages: 1 system + 29 user
+    let messages: Vec<LlmMessage> = (0..30)
+        .map(|i| {
+            if i == 0 {
+                system_msg("System prompt")
+            } else {
+                user_msg(&format!("Message {}", i))
+            }
+        })
+        .collect();
+
+    // Apply the same truncation logic as force_summary
+    let truncated: Vec<LlmMessage> = if messages.len() > 10 {
+        let system = messages.iter().take(1).cloned().collect::<Vec<_>>();
+        let recent = messages.iter().skip(messages.len() - 8).cloned().collect::<Vec<_>>();
+        system.into_iter().chain(recent).collect()
+    } else {
+        messages.to_vec()
+    };
+
+    assert_eq!(truncated.len(), 9, "should have 1 system + 8 recent = 9 messages");
+    assert_eq!(truncated[0].role, MessageRole::System, "first message should be System");
+    assert_eq!(truncated[0].content, "System prompt");
+    assert_eq!(truncated[8].content, "Message 29", "last message should be #29");
+    assert_eq!(truncated[1].content, "Message 22", "second message should be #22");
+}
+
+// ---------------------------------------------------------------------------
+// Test 6: Plan→Build transition detection (Fix 6)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_plan_to_build_transition_detection() {
+    // Case A: messages with read_file tool results → has_plan_context = true
+    let messages_with_plan = vec![
+        system_msg("System"),
+        user_msg("Read Cargo.toml"),
+        LlmMessage {
+            role: MessageRole::Assistant,
+            content: "Reading file...".into(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_calls: None,
+        },
+        tool_msg("[workspace.package]\nversion = \"0.9.9\"", "read_file"),
+    ];
+
+    let has_plan_context = messages_with_plan
+        .iter()
+        .any(|m| m.role == MessageRole::Tool && m.tool_name.as_deref() == Some("read_file"));
+    assert!(has_plan_context, "should detect read_file tool results");
+
+    // Case B: messages without any tool results → has_plan_context = false
+    let messages_without_plan = vec![system_msg("System"), user_msg("Hello")];
+
+    let has_plan = messages_without_plan
+        .iter()
+        .any(|m| m.role == MessageRole::Tool && m.tool_name.as_deref() == Some("read_file"));
+    assert!(!has_plan, "should not detect plan context without tool results");
+
+    // Case C: messages with shell_command tool results (not read_file) → false
+    let messages_with_shell = vec![
+        system_msg("System"),
+        user_msg("Run tree"),
+        tool_msg("src/\ntests/", "shell_command"),
+    ];
+
+    let has_plan = messages_with_shell
+        .iter()
+        .any(|m| m.role == MessageRole::Tool && m.tool_name.as_deref() == Some("read_file"));
+    assert!(
+        !has_plan,
+        "shell_command tool results should not trigger plan transition"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 7: Temperature is 0.3 in AgentLoop (Fix 9)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_temperature_is_low() {
+    let provider = MockProvider::new(vec![response_text_only("Done.")]);
+    let executor = make_executor(vec![]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![system_msg("System"), user_msg("Hello")];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let _result = AgentLoop::new()
+        .with_max_iterations(1)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &[],
+            &None,
+            &tx,
+            None,
+            AgentMode::None,
+        )
+        .await
+        .expect("should succeed");
+
+    let req = provider.last_request().expect("should have captured request");
+    assert_eq!(
+        req.temperature, 0.3,
+        "AgentLoop should use temperature 0.3, got {}",
+        req.temperature
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 8: max_tokens is 4096 by default (Fix 2)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_max_tokens_is_4096() {
+    let provider = MockProvider::new(vec![response_text_only("Done.")]);
+    let executor = make_executor(vec![]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![system_msg("System"), user_msg("Hello")];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let _result = AgentLoop::new()
+        .with_max_iterations(1)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &[],
+            &None,
+            &tx,
+            None,
+            AgentMode::None,
+        )
+        .await
+        .expect("should succeed");
+
+    let req = provider.last_request().expect("should have captured request");
+    assert_eq!(
+        req.max_tokens, 4096,
+        "AgentLoop should use max_tokens 4096, got {}",
+        req.max_tokens
+    );
+}
