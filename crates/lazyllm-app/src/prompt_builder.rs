@@ -5,15 +5,30 @@ use lazyllm_core::mode::AgentMode;
 pub struct PromptBlocks {
     master_prompt: Option<String>,
     root_path: PathBuf,
+    skills_listing: Option<String>,
 }
 
 impl PromptBlocks {
     pub fn new(master_prompt: Option<String>, root_path: PathBuf) -> Self {
-        Self { master_prompt, root_path }
+        Self { master_prompt, root_path, skills_listing: None }
     }
 
     pub fn set_master_prompt(&mut self, prompt: String) {
         self.master_prompt = Some(prompt);
+    }
+
+    pub fn set_skills_listing(&mut self, listing: String) {
+        self.skills_listing = Some(listing);
+    }
+
+    pub fn skills(&self, buf: &mut String) {
+        if let Some(ref listing) = self.skills_listing {
+            if !listing.is_empty() {
+                buf.push_str("\n");
+                buf.push_str(listing);
+                buf.push_str("\n");
+            }
+        }
     }
 
     pub fn constitution(&self, buf: &mut String) {

@@ -211,6 +211,11 @@ pub(crate) fn handle_tick(tui: &mut Tui) -> io::Result<bool> {
             tui.header.data.agents_count = *count;
         }
     }
+    if let Some(ref skill_handle) = tui.skill_handle {
+        if let Ok(count) = skill_handle.try_read() {
+            tui.header.data.skills_count = *count;
+        }
+    }
     if tui.header.data.status == CallStatus::Active {
         tui.header.data.spinner_frame = (tui.header.data.spinner_frame + 1) % 10;
         tui.chat_area

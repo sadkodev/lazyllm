@@ -13,6 +13,7 @@ const BANNER: &str = r#"
 ║   /mode      chat|build|plan|explore         ║
 ║   /model     switch model   /models  list   ║
 ║   /tools     list tools     /agents  list    ║
+║   /skills    list skills    /inspect  state   ║
 ║   /inspect   show context & system prompt    ║
 ║   /bench N   run N iterations of same prompt ║
 ╚══════════════════════════════════════════════╝
@@ -208,6 +209,27 @@ Available models:");
             continue;
         }
 
+        // ── List skills ──────────────────────────────────────
+        if input == "/skills" || input == "/skill list" {
+            let guard = chat_service.lock().await;
+            let skills = guard.list_skills();
+            if skills.is_empty() {
+                println!("\n[no skills loaded]\n");
+            } else {
+                println!("\n╔══ SKILLS ({}) ══╗", skills.len());
+                for s in &skills {
+                    println!("  {} — {}", s.name,
+                        s.description.chars().take(60).collect::<String>());
+                    if !s.tags.is_empty() {
+                        println!("    tags: [{}]", s.tags.join(", "));
+                    }
+                    println!();
+                }
+                println!("╚══════════════════╝\n");
+            }
+            continue;
+        }
+
         // ── Inspect system state ─────────────────────────────
         if input == "/inspect" {
             let guard = chat_service.lock().await;
@@ -217,6 +239,7 @@ Available models:");
             println!("  Agent mode: {:?}", mode);
             println!("  Tools defined: {}", guard.get_tool_definitions().len());
             println!("  Agents loaded: {}", guard.agent_registry().count());
+            println!("  Skills loaded: {}", guard.skill_registry().count());
             println!("  Active chats: {}", guard.list_chat_sessions().len());
             println!("╚═════════════════════╝\n");
             continue;

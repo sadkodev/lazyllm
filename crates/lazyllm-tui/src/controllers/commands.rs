@@ -102,6 +102,24 @@ impl CommandsController {
             return None;
         }
 
+        // /skill list command
+        if text == "/skill list" || text == "/skills" {
+            self.port.fetch_skills(sender.clone()).await;
+            return None;
+        }
+
+        // /skill <name> command — show skill info
+        if let Some(skill_name) = text.strip_prefix("/skill ") {
+            let skill_name = skill_name.trim().to_string();
+            if !skill_name.is_empty() {
+                let _ = sender.send(AppEvent::SendMessage(format!(
+                    "Load skill '{}' and apply it to the current task. Use the skill tool with skill=\"{}\".",
+                    skill_name, skill_name
+                ))).await;
+                return None;
+            }
+        }
+
         // /profile command
         if text == "/profile" {
             chat_area_messages.push((

@@ -23,5 +23,9 @@ serde_yml.workspace = true
 dirs.workspace = true
 rusqlite.workspace = true
 rand.workspace = true
+sha2 = "0.10"
 rmcp.workspace = true
 
+
+[dev-dependencies]
+tempfile = "3"

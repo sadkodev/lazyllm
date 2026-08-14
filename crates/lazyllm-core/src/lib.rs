@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod skill;
 pub mod agent_tool;
 pub mod chat;
 pub mod config;
@@ -36,6 +37,7 @@ pub use model::{Model, ModelProvider};
 pub use permissions::{PermissionVerdict, ToolPermissions};
 pub use tool::{Tool, ToolResult};
 pub use agent_tool::AgentAsTool;
+pub use skill::{Skill, SkillRegistry, SkillInfo, SkillError};
 pub use typed_tool::{TypedTool, ToolDyn, ToolDynError};
 pub mod guardian;
 pub mod sandbox;

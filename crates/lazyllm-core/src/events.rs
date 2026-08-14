@@ -52,6 +52,7 @@ pub enum AppEvent {
     Error(String),
     Tick,
     OpenMcpList(Vec<McpServerItem>),
+    SkillsLoaded(Vec<crate::skill::SkillInfo>),
     Quit,
     ShowHelp,
     ClearChat,

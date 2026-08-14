@@ -17,6 +17,7 @@ use crate::agent_router::{AgentRouter, PipelineType};
 use crate::pipeline_executor::PipelineExecutor;
 use crate::agent_loop::AgentLoop;
 use lazyllm_core::agent::{Agent, AgentRegistry};
+use lazyllm_core::skill::{Skill, SkillRegistry, SkillInfo};
 use lazyllm_core::chat::Chat;
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::model::Model;
@@ -59,6 +60,8 @@ pub struct ChatService {
     mcp_tool_names: std::sync::Arc<tokio::sync::RwLock<Vec<String>>>,
     mcp_configs: std::sync::Arc<tokio::sync::RwLock<Vec<crate::config::mcp_config::McpServerConfig>>>,
     agent_count_cache: std::sync::Arc<tokio::sync::RwLock<usize>>,
+    skill_registry: SkillRegistry,
+    skill_count_cache: std::sync::Arc<tokio::sync::RwLock<usize>>,
     current_plan: Option<Plan>,
     last_system_prompt_tokens: usize,
     bg_tx: Option<tokio::sync::mpsc::Sender<BgTask>>,
@@ -97,6 +100,8 @@ impl ChatService {
             mcp_tool_names: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
             mcp_configs: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
             agent_count_cache: std::sync::Arc::new(tokio::sync::RwLock::new(1)),
+            skill_registry: SkillRegistry::new(),
+            skill_count_cache: std::sync::Arc::new(tokio::sync::RwLock::new(0)),
             current_plan: None,
             last_system_prompt_tokens: 0,
             bg_tx: None,
@@ -273,6 +278,40 @@ impl ChatService {
     pub fn refresh_agent_count(&self) {
         let count = self.agent_registry.list().len();
         if let Ok(mut guard) = self.agent_count_cache.try_write() {
+            *guard = count;
+        }
+    }
+
+    pub fn load_skills(&mut self, project_root: &std::path::Path) -> Result<(), String> {
+        self.skill_registry = SkillRegistry::load_all(project_root).map_err(|e| e.to_string())?;
+        self.prompt_blocks.set_skills_listing(self.skill_registry.render_listing());
+        self.refresh_skill_count();
+        Ok(())
+    }
+
+    pub fn skill_registry(&self) -> &SkillRegistry {
+        &self.skill_registry
+    }
+
+    pub fn skill_registry_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<SkillRegistry>> {
+        std::sync::Arc::new(tokio::sync::RwLock::new(self.skill_registry.clone()))
+    }
+
+    pub fn list_skills(&self) -> Vec<&Skill> {
+        self.skill_registry.list()
+    }
+
+    pub fn skill_infos(&self) -> Vec<SkillInfo> {
+        self.skill_registry.skill_infos()
+    }
+
+    pub fn skill_count_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<usize>> {
+        self.skill_count_cache.clone()
+    }
+
+    pub fn refresh_skill_count(&self) {
+        let count = self.skill_registry.count();
+        if let Ok(mut guard) = self.skill_count_cache.try_write() {
             *guard = count;
         }
     }
@@ -509,6 +548,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
                 self.build_ground_truth_block(&mut system_content);
             }
             self.build_agent_role_block(&mut system_content);
+            self.build_skills_block(&mut system_content);
             self.build_mode_block(&mut system_content, agent_mode);
         }
 
@@ -690,6 +730,8 @@ When asked to check for hardcoding: use read_file to inspect component files, th
 
     fn build_agent_role_block(&self, buf: &mut String) { self.prompt_blocks.agent_role(buf, self.active_agent()); }
 
+
+    fn build_skills_block(&self, buf: &mut String) { self.prompt_blocks.skills(buf); }
 
     fn build_mode_block(&self, buf: &mut String, mode: AgentMode) { self.prompt_blocks.mode(buf, mode); }
 

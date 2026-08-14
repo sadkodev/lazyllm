@@ -77,6 +77,7 @@ pub struct Tui {
     pub(crate) shared_tx: Option<SharedCommandTx>,
     pub(crate) mcp_names: Option<std::sync::Arc<tokio::sync::RwLock<Vec<String>>>>,
     pub(crate) agent_handle: Option<std::sync::Arc<tokio::sync::RwLock<usize>>>,
+    pub(crate) skill_handle: Option<std::sync::Arc<tokio::sync::RwLock<usize>>>,
     pub(crate) agent_status: AgentStatus,
     pub(crate) tool_permissions:
         Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>,
@@ -115,6 +116,7 @@ impl Tui {
         tool_permissions: Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>,
         mcp_names: Option<std::sync::Arc<tokio::sync::RwLock<Vec<String>>>>,
         agent_handle: Option<std::sync::Arc<tokio::sync::RwLock<usize>>>,
+        skill_handle: Option<std::sync::Arc<tokio::sync::RwLock<usize>>>,
     ) -> io::Result<Self> {
         let (event_sender, event_receiver) = mpsc::channel(100);
         let root_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -190,7 +192,7 @@ impl Tui {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     model: initial_model,
                     agents_count: 1,
-                    skills_count: 1,
+                    skills_count: 0,
                     mcp_count: 0,
                     status: CallStatus::Idle,
                     spinner_frame: 0,
@@ -240,6 +242,7 @@ impl Tui {
             shared_tx: Some(shared_tx.clone()),
             mcp_names,
             agent_handle,
+            skill_handle,
             config_repo: FileConfigRepository::new(
                 dirs::config_dir()
                     .unwrap_or_else(|| PathBuf::from("."))

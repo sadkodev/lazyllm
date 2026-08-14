@@ -64,6 +64,10 @@ pub trait ChatPort: Send + Sync {
     /// Get names of MCP-managed tools
     async fn mcp_tool_names(&self) -> Vec<String>;
     /// Trigger MCP reconnection
+    /// Fetch skill list (spawns async)
+    async fn fetch_skills(&self, sender: mpsc::Sender<AppEvent>);
+    /// Get count of loaded skills
+    async fn skill_count(&self) -> usize;
     async fn reconnect_mcp(&self);
 }
 

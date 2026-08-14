@@ -214,6 +214,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("Loaded {} agents from {:?}", count, agents_dir);
     }
 
+    // Load skill registry from project root
+    let project_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    if let Err(e) = chat_service_instance.load_skills(&project_root) {
+        tracing::warn!("Failed to load skills from {:?}: {}", project_root, e);
+    } else {
+        let count = chat_service_instance.skill_registry().count();
+        tracing::info!("Loaded {} skills from {:?}", count, project_root);
+    }
+
     // Shared IPC channel: tools write AgentCommands here, nvim reads them
     let ipc_tx: SharedCommandTx = create_shared_tx();
     let ipc_ctx = AgentContext::new();
@@ -246,6 +255,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         ));
     }
+
+    // Register SkillTool
+    let skill_handle = chat_service_instance.skill_registry_handle();
+    chat_service_instance.register_tool(Arc::new(
+        lazyllm_tools::handlers::skill::SkillTool::new(skill_handle),
+    ));
 
     // ── MCP: TEMPORARILY DISABLED for debugging ─────
     // let mut _mcp_manager: Option<McpClientManager> = None;
@@ -287,6 +302,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tool_permissions.clone(),
             None, // mcp_names: TEMPORARILY DISABLED
             Some(chat_service.lock().await.agent_count_handle()),
+            Some(chat_service.lock().await.skill_count_handle()),
         )?;
         tui.run().await?;
     }

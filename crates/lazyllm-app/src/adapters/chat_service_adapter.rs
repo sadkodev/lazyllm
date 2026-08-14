@@ -18,9 +18,24 @@ pub struct ChatServiceAdapter {
     config: GlobalConfig,
 }
 
+
 impl ChatServiceAdapter {
     pub fn new(svc: Arc<Mutex<ChatService>>, config: &GlobalConfig) -> Self {
         Self { svc, config: config.clone() }
+    }
+
+    async fn fetch_skills(&self, sender: mpsc::Sender<AppEvent>) {
+        let svc = Arc::clone(&self.svc);
+        tokio::spawn(async move {
+            let guard = svc.lock().await;
+            let skills = guard.skill_infos();
+            let _ = sender.send(AppEvent::SkillsLoaded(skills)).await;
+        });
+    }
+
+    async fn skill_count(&self) -> usize {
+        let guard = self.svc.lock().await;
+        guard.list_skills().len()
     }
 }
 
@@ -204,5 +219,19 @@ impl ChatPort for ChatServiceAdapter {
             let names = guard.reconnect_mcp().await;
             tracing::info!("MCP | reconnected: {} tools", names.len());
         });
+    }
+
+    async fn fetch_skills(&self, sender: mpsc::Sender<AppEvent>) {
+        let svc = Arc::clone(&self.svc);
+        tokio::spawn(async move {
+            let guard = svc.lock().await;
+            let skills = guard.skill_infos();
+            let _ = sender.send(AppEvent::SkillsLoaded(skills)).await;
+        });
+    }
+
+    async fn skill_count(&self) -> usize {
+        let guard = self.svc.lock().await;
+        guard.list_skills().len()
     }
 }

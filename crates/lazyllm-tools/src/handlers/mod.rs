@@ -8,3 +8,4 @@ pub mod nvim_read_file;
 pub mod nvim_replace_lines;
 pub mod read_file;
 pub mod shell_command;
+pub mod skill;
