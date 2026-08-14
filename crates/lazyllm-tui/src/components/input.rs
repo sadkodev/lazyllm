@@ -740,6 +740,9 @@ impl InputArea {
                             "watch" => {
                                 return Some(AppEvent::StartWatchMode);
                             }
+                            "mcp" => {
+                                return Some(AppEvent::OpenMcpList(vec![]));
+                            }
                             "explain" | "review" => {
                                 if cmd.requires_context {
                                     let command = if cmd.name == "explain" { "/explain" } else { "/review" };

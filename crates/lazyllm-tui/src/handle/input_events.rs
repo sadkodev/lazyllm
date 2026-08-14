@@ -51,6 +51,13 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
     }
 
     if let View::WithPopup(ref popup) = tui.current_view {
+        if popup == "mcp_list" {
+            if key.code == event::KeyCode::Esc {
+                tui.current_view = View::Normal;
+                return Ok(false);
+            }
+            return Ok(false);
+        }
         if popup == "sessions" && key.modifiers == event::KeyModifiers::NONE {
             match key.code {
                 event::KeyCode::Down | event::KeyCode::Char('j') => {

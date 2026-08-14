@@ -34,6 +34,7 @@ pub use header::Header;
 pub use input::InputArea;
 pub use layout::LayoutManager;
 pub use markdown::MarkdownRenderer;
+pub use mcp_picker::McpPicker;
 pub use model_picker::ModelPicker;
 pub use permission_bar::PermissionBar;
 pub use session_picker::SessionPicker;

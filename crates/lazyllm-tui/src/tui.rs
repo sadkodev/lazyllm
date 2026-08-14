@@ -32,7 +32,8 @@ use lazyllm_core::workspace::dir_to_name;
 
 use crate::components::chat::{ChatMessageType, ContentFormat};
 use crate::components::thinking_bar::ModelState;
-use crate::components::{
+use crate::components::{McpPicker,
+
     ActionItem, ActionMenu, AgentMode, AgentStatus, ChatArea, Header, InputArea, LayoutManager,
     ModelPicker, PermissionBar, SessionPicker, ShortcutPicker, StatusBar, ThinkingBar, TuiMode,
     View,
@@ -51,6 +52,7 @@ pub struct Tui {
     pub(crate) status_bar: StatusBar,
     pub(crate) thinking_bar: ThinkingBar,
     pub(crate) model_picker: ModelPicker,
+    pub(crate) mcp_picker: McpPicker,
     pub(crate) action_menu: ActionMenu,
     pub(crate) current_view: View,
     pub(crate) chat_port: Arc<dyn ChatPort>,
@@ -73,6 +75,8 @@ pub struct Tui {
     pub pending_tool_input: Option<String>,
     pub(crate) agent_ctx: AgentContext,
     pub(crate) shared_tx: Option<SharedCommandTx>,
+    pub(crate) mcp_names: Option<std::sync::Arc<tokio::sync::RwLock<Vec<String>>>>,
+    pub(crate) agent_handle: Option<std::sync::Arc<tokio::sync::RwLock<usize>>>,
     pub(crate) agent_status: AgentStatus,
     pub(crate) tool_permissions:
         Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>,
@@ -109,6 +113,8 @@ impl Tui {
         shared_tx: SharedCommandTx,
         agent_ctx: AgentContext,
         tool_permissions: Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>,
+        mcp_names: Option<std::sync::Arc<tokio::sync::RwLock<Vec<String>>>>,
+        agent_handle: Option<std::sync::Arc<tokio::sync::RwLock<usize>>>,
     ) -> io::Result<Self> {
         let (event_sender, event_receiver) = mpsc::channel(100);
         let root_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -175,6 +181,7 @@ impl Tui {
             ),
             chat_area: ChatArea::new(theme.clone(), config.ui.icons.clone()),
             model_picker: ModelPicker::new(),
+            mcp_picker: McpPicker::new(),
             action_menu: ActionMenu::new("Selection Actions", action_items),
             thinking_bar: ThinkingBar::new(),
             header: Header {
@@ -231,6 +238,8 @@ impl Tui {
             shortcut_picker: ShortcutPicker::new(),
             agent_ctx: agent_ctx.clone(),
             shared_tx: Some(shared_tx.clone()),
+            mcp_names,
+            agent_handle,
             config_repo: FileConfigRepository::new(
                 dirs::config_dir()
                     .unwrap_or_else(|| PathBuf::from("."))
@@ -438,6 +447,17 @@ impl Tui {
                         );
                         self.session_picker
                             .render(f, f.area(), &self.status_bar.theme);
+                    } else if popup_type == "mcp_list" {
+                        LayoutManager::render_main_ui(
+                            f,
+                            input_area,
+                            chat_area,
+                            header,
+                            status_bar,
+                            thinking_bar,
+                            chat_width,
+                        );
+                        self.mcp_picker.render(f, f.area(), &self.status_bar.theme);
                     } else {
                         LayoutManager::render_secondary_view(
                             f,

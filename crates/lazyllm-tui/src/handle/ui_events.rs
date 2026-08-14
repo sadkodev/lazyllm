@@ -37,6 +37,19 @@ AppEvent::Paste(text) => {
     tui.input_area.handle_paste(text);
     return Ok(false);
 }
+AppEvent::OpenMcpList(items) => {
+    let servers = if items.is_empty() {
+        // Fetch real data from chat_port (e.g. from /mcp in input handler)
+        let port = Arc::clone(&tui.chat_port);
+        let svc = port.mcp_servers_info().await;
+        svc
+    } else {
+        items
+    };
+    tui.mcp_picker.set_servers(servers);
+    tui.current_view = View::WithPopup("mcp_list".to_string());
+    return Ok(false);
+}
 AppEvent::OpenModelPicker => {
     let sender = tui.event_sender.clone();
     tokio::spawn(async move {

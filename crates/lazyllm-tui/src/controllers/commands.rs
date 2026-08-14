@@ -95,6 +95,13 @@ impl CommandsController {
             return None;
         }
 
+        // /mcp command
+        if text == "/mcp" {
+            let items = self.port.mcp_servers_info().await;
+            let _ = sender.send(AppEvent::OpenMcpList(items)).await;
+            return None;
+        }
+
         // /profile command
         if text == "/profile" {
             chat_area_messages.push((

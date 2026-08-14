@@ -201,6 +201,16 @@ pub(crate) fn handle_tick(tui: &mut Tui) -> io::Result<bool> {
     }
     tui.status_bar.pwd = SystemInfo::get_pwd();
     tui.status_bar.git_branch = SystemInfo::get_git_branch().unwrap_or_default();
+    if let Some(ref mcp_names) = tui.mcp_names {
+        if let Ok(names) = mcp_names.try_read() {
+            tui.header.data.mcp_count = names.len();
+        }
+    }
+    if let Some(ref agent_handle) = tui.agent_handle {
+        if let Ok(count) = agent_handle.try_read() {
+            tui.header.data.agents_count = *count;
+        }
+    }
     if tui.header.data.status == CallStatus::Active {
         tui.header.data.spinner_frame = (tui.header.data.spinner_frame + 1) % 10;
         tui.chat_area
