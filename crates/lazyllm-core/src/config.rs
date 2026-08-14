@@ -185,6 +185,42 @@ fn default_slash_commands() -> Vec<CommandDefinition> {
             prompt_template: Some("Review this code for bugs, performance issues or improvements:\n\n```\n{context}\n```".into()),
             requires_context: true,
         },
+        CommandDefinition {
+            name: "mcp".into(),
+            aliases: vec![],
+            description: Some("Browse MCP servers and tools".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
+        CommandDefinition {
+            name: "agent".into(),
+            aliases: vec![],
+            description: Some("Manage agents (list, set, info)".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
+        CommandDefinition {
+            name: "plan".into(),
+            aliases: vec![],
+            description: Some("Generate a structured execution plan".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: true,
+            prompt_template: None,
+            requires_context: true,
+        },
+        CommandDefinition {
+            name: "watch".into(),
+            aliases: vec![],
+            description: Some("Start file watcher mode".into()),
+            category: CommandCategory::Slash,
+            is_ai_agent: false,
+            prompt_template: None,
+            requires_context: false,
+        },
     ]
 }
 
@@ -254,6 +290,7 @@ impl CommandsConfig {
         let (user_commands, builtin) = match trigger {
             '/' => (&self.slash_commands, default_slash_commands()),
             '$' => (&self.dollar_commands, default_dollar_commands()),
+            '@' => (&self.slash_commands, vec![]),  // @ can trigger slash-like commands too
             _ => return vec![],
         };
         let query_lower = query.to_lowercase();
