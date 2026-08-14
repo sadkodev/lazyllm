@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use tracing::info;
 use lazyllm_app::use_cases::chat_management::ChatService;
 use lazyllm_app::adapters::{ChatServiceAdapter, SessionManagerAdapter};
 use lazyllm_app::background::worker::BackgroundWorker;
@@ -21,8 +20,6 @@ use lazyllm_core::config::SessionStorageType;
 use lazyllm_core::workspace::WorkspaceState;
 use lazyllm_tui::tui::Tui;
 
-use lazyllm_app::mcp_client::McpClientManager;
-use lazyllm_app::config::mcp_config::McpConfig;
 
 
 
@@ -301,8 +298,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ipc_ctx.clone(),
             tool_permissions.clone(),
             None, // mcp_names: TEMPORARILY DISABLED
-            Some(chat_service.lock().await.agent_count_handle()),
-            Some(chat_service.lock().await.skill_count_handle()),
+            {
+                let guard = chat_service.lock().await;
+                Some(guard.agent_count_handle())
+            },
+            {
+                let guard = chat_service.lock().await;
+                Some(guard.skill_count_handle())
+            },
         )?;
         tui.run().await?;
     }
