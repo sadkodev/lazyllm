@@ -4,7 +4,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use lazyllm_core::agent::Agent;
 use lazyllm_core::config::GlobalConfig;
-use lazyllm_core::events::AppEvent;
+use lazyllm_core::events::{AppEvent, McpServerItem};
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::mode::AgentMode;
 use lazyllm_core::model::{Model, ModelProvider};
@@ -175,5 +175,34 @@ impl ChatPort for ChatServiceAdapter {
     async fn is_multi_agent_enabled(&self) -> bool {
         let guard = self.svc.lock().await;
         guard.is_multi_agent_enabled()
+    }
+
+    async fn agent_count(&self) -> usize {
+        let guard = self.svc.lock().await;
+        guard.list_agents().len()
+    }
+
+    async fn mcp_servers_info(&self) -> Vec<McpServerItem> {
+        let guard = self.svc.lock().await;
+        guard.mcp_servers_info()
+    }
+
+    async fn mcp_tool_count(&self) -> usize {
+        let guard = self.svc.lock().await;
+        guard.mcp_tool_count()
+    }
+
+    async fn mcp_tool_names(&self) -> Vec<String> {
+        let guard = self.svc.lock().await;
+        guard.mcp_tool_names_list()
+    }
+
+    async fn reconnect_mcp(&self) {
+        let svc = Arc::clone(&self.svc);
+        tokio::spawn(async move {
+            let guard = svc.lock().await;
+            let names = guard.reconnect_mcp().await;
+            tracing::info!("MCP | reconnected: {} tools", names.len());
+        });
     }
 }

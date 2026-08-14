@@ -56,6 +56,9 @@ pub struct ChatService {
     active_agent: Option<String>,
     tool_executor: ToolExecutor,
     tool_server: ToolServerHandle,
+    mcp_tool_names: std::sync::Arc<tokio::sync::RwLock<Vec<String>>>,
+    mcp_configs: std::sync::Arc<tokio::sync::RwLock<Vec<crate::config::mcp_config::McpServerConfig>>>,
+    agent_count_cache: std::sync::Arc<tokio::sync::RwLock<usize>>,
     current_plan: Option<Plan>,
     last_system_prompt_tokens: usize,
     bg_tx: Option<tokio::sync::mpsc::Sender<BgTask>>,
@@ -91,6 +94,9 @@ impl ChatService {
             active_agent: None,
             tool_executor: ToolExecutor::new(root_path.clone()),
             tool_server: ToolServerHandle::empty(),
+            mcp_tool_names: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
+            mcp_configs: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
+            agent_count_cache: std::sync::Arc::new(tokio::sync::RwLock::new(1)),
             current_plan: None,
             last_system_prompt_tokens: 0,
             bg_tx: None,
@@ -169,6 +175,58 @@ impl ChatService {
     pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { self.tool_executor.tools() }
     pub fn tool_server(&self) -> &ToolServerHandle { &self.tool_server }
 
+    pub fn mcp_tool_names_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<Vec<String>>> {
+        self.mcp_tool_names.clone()
+    }
+
+    pub fn mcp_servers_info(&self) -> Vec<lazyllm_core::events::McpServerItem> {
+        let configs = self.mcp_configs.try_read().map(|g| g.clone()).unwrap_or_default();
+        let tools = self.mcp_tool_names.try_read().map(|n| n.clone()).unwrap_or_default();
+        if configs.is_empty() {
+            return vec![];
+        }
+        configs.into_iter().map(|cfg| {
+            lazyllm_core::events::McpServerItem {
+                name: cfg.name.clone(),
+                transport: cfg.transport.clone(),
+                url: cfg.url.clone(),
+                connected: !tools.is_empty(),
+                tool_count: tools.len(),
+            }
+        }).collect()
+    }
+
+    pub fn mcp_tool_names_list(&self) -> Vec<String> {
+        self.mcp_tool_names.try_read().map(|n| n.clone()).unwrap_or_default()
+    }
+
+    pub fn mcp_tool_count(&self) -> usize {
+        self.mcp_tool_names.try_read().map(|n| n.len()).unwrap_or(0)
+    }
+
+    pub fn set_mcp_configs(&self, configs: Vec<crate::config::mcp_config::McpServerConfig>) {
+        if let Ok(mut guard) = self.mcp_configs.try_write() {
+            *guard = configs;
+        }
+    }
+
+    pub async fn reconnect_mcp(&self) -> Vec<String> {
+        let configs = self.mcp_configs.read().await.clone();
+        if configs.is_empty() {
+            return vec![];
+        }
+        {
+            let mut names = self.mcp_tool_names.write().await;
+            names.clear();
+        }
+        let manager = crate::mcp_client::McpClientManager::new(
+            self.tool_server.clone(),
+            self.mcp_tool_names.clone(),
+        );
+        manager.connect_all_now(&configs).await;
+        self.mcp_tool_names.read().await.clone()
+    }
+
     pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
         self.tool_executor.register_tool(tool.clone());
         // Queue the async add — will complete on next yield point
@@ -179,6 +237,7 @@ impl ChatService {
 
     pub fn load_agents(&mut self, agents_dir: &std::path::Path) -> Result<(), String> {
         self.agent_registry = AgentRegistry::load_all(agents_dir).map_err(|e| e.to_string())?;
+        self.refresh_agent_count();
         Ok(())
     }
 
@@ -205,6 +264,17 @@ impl ChatService {
 
     pub fn agent_registry(&self) -> &AgentRegistry {
         &self.agent_registry
+    }
+
+    pub fn agent_count_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<usize>> {
+        self.agent_count_cache.clone()
+    }
+
+    pub fn refresh_agent_count(&self) {
+        let count = self.agent_registry.list().len();
+        if let Ok(mut guard) = self.agent_count_cache.try_write() {
+            *guard = count;
+        }
     }
 
     pub fn set_master_prompt(&mut self, prompt: String) {

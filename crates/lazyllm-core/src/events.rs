@@ -11,6 +11,15 @@ pub struct PermissionResponse { pub allowed: bool, pub remember: bool }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo { pub name: String, pub context_length: Option<usize> }
 
+#[derive(Debug, Clone)]
+pub struct McpServerItem {
+    pub name: String,
+    pub transport: String,
+    pub url: String,
+    pub connected: bool,
+    pub tool_count: usize,
+}
+
 #[allow(dead_code)]
 pub enum AppEvent {
     Input(crossterm::event::KeyEvent),
@@ -42,6 +51,7 @@ pub enum AppEvent {
     AgentPipelineEnded,
     Error(String),
     Tick,
+    OpenMcpList(Vec<McpServerItem>),
     Quit,
     ShowHelp,
     ClearChat,

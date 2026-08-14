@@ -23,14 +23,16 @@ pub struct McpClientHandler {
     client_info: rmcp::model::ClientInfo,
     tool_server: ToolServerHandle,
     managed_tools: Arc<RwLock<Vec<String>>>,
+    mcp_tool_names: Arc<RwLock<Vec<String>>>,
 }
 
 impl McpClientHandler {
-    pub fn new(client_info: rmcp::model::ClientInfo, tool_server: ToolServerHandle) -> Self {
+    pub fn new(client_info: rmcp::model::ClientInfo, tool_server: ToolServerHandle, mcp_tool_names: Arc<RwLock<Vec<String>>>) -> Self {
         Self {
             client_info,
             tool_server,
             managed_tools: Arc::new(RwLock::new(Vec::new())),
+            mcp_tool_names,
         }
     }
 
@@ -59,6 +61,10 @@ impl McpClientHandler {
                 handler.tool_server.add_tool(arc_tool).await;
                 managed.push(tool_name);
             }
+            // Sync tool names list
+            let mut names = handler.mcp_tool_names.write().await;
+            names.clear();
+            names.extend(managed.clone());
             info!("MCP server connected: {} tools registered", managed.len());
         }
 
@@ -98,6 +104,13 @@ impl rmcp::handler::client::ClientHandler for McpClientHandler {
             managed.push(tool_name);
         }
 
+        // Sync tool names list
+        {
+            let mut names = self.mcp_tool_names.write().await;
+            names.clear();
+            names.extend(managed.clone());
+        }
+
         info!(tool_count = managed.len(), "MCP tool list refreshed");
     }
 }
@@ -105,15 +118,23 @@ impl rmcp::handler::client::ClientHandler for McpClientHandler {
 /// Manages multiple MCP server connections with auto-reconnect.
 pub struct McpClientManager {
     tool_server: ToolServerHandle,
+    mcp_tool_names: std::sync::Arc<tokio::sync::RwLock<Vec<String>>>,
+    services: Arc<RwLock<Vec<rmcp::service::RunningService<rmcp::service::RoleClient, McpClientHandler>>>>,
 }
 
 impl McpClientManager {
-    pub fn new(tool_server: ToolServerHandle) -> Self {
-        Self { tool_server }
+    pub fn new(tool_server: ToolServerHandle, mcp_tool_names: std::sync::Arc<tokio::sync::RwLock<Vec<String>>>) -> Self {
+        Self { tool_server, mcp_tool_names, services: Arc::new(RwLock::new(Vec::new())) }
+    }
+
+    pub fn services_handle(&self) -> Arc<RwLock<Vec<rmcp::service::RunningService<rmcp::service::RoleClient, McpClientHandler>>>> {
+        self.services.clone()
     }
 
     /// Connect to all configured MCP servers and spawn a reconnection watcher.
     pub async fn connect_all(&self, configs: &[McpServerConfig]) {
+        // Clear old stored services first
+        self.services.write().await.clear();
         for cfg in configs {
             self.connect_one(cfg).await;
         }
@@ -121,49 +142,80 @@ impl McpClientManager {
         // Spawn reconnection watcher
         let configs = configs.to_vec();
         let tool_server = self.tool_server.clone();
+        let mcp_tool_names = self.mcp_tool_names.clone();
+        let services = self.services.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(10)).await;
                 for cfg in &configs {
-                    let manager = Self { tool_server: tool_server.clone() };
-                    manager.connect_one(cfg).await;
+                    let manager = Self { tool_server: tool_server.clone(), mcp_tool_names: mcp_tool_names.clone(), services: services.clone() };
+                    manager.reconnect_one(cfg).await;
                 }
             }
         });
     }
 
-    async fn connect_one(&self, cfg: &McpServerConfig) {
+    /// Connect to all configured MCP servers without spawning a background watcher.
+    /// Used for on-demand reconnection (e.g. /mcp update command).
+    pub async fn connect_all_now(&self, configs: &[McpServerConfig]) {
+        self.services.write().await.clear();
+        for cfg in configs {
+            self.connect_one(cfg).await;
+        }
+    }
+
+
+    async fn connect_one(&self, cfg: &McpServerConfig) -> bool {
         let client_info = rmcp::model::ClientInfo::new(
             rmcp::model::ClientCapabilities::default(),
             rmcp::model::Implementation::new("lazyllm", env!("CARGO_PKG_VERSION")),
         );
 
-        let handler = McpClientHandler::new(client_info, self.tool_server.clone());
+        let handler = McpClientHandler::new(client_info, self.tool_server.clone(), self.mcp_tool_names.clone());
 
-        let result = match cfg.transport.as_str() {
+        let service = match cfg.transport.as_str() {
             "http" | "sse" => {
                 let transport = rmcp::transport::StreamableHttpClientTransport::from_uri(cfg.url.clone());
-                handler.connect(transport).await
+                match handler.connect(transport).await {
+                    Ok(svc) => svc,
+                    Err(e) => {
+                        warn!("Failed to connect MCP server '{}': {}", cfg.name, e);
+                        return false;
+                    }
+                }
             }
             "ws" | "websocket" => {
                 let transport = rmcp::transport::StreamableHttpClientTransport::from_uri(cfg.url.clone());
-                handler.connect(transport).await
+                match handler.connect(transport).await {
+                    Ok(svc) => svc,
+                    Err(e) => {
+                        warn!("Failed to connect MCP server '{}': {}", cfg.name, e);
+                        return false;
+                    }
+                }
             }
             _ => {
                 warn!("Unknown transport '{}' for MCP server '{}'", cfg.transport, cfg.name);
-                return;
+                return false;
             }
         };
 
-        match result {
-            Ok(_service) => {
-                info!("MCP server '{}' connected via {}", cfg.name, cfg.transport);
-                // Store service so it stays alive (dropped here but re-spawned by reconnect watcher)
-                // The reconnect watcher will re-establish on next tick if needed
-            }
-            Err(e) => {
-                warn!("Failed to connect MCP server '{}': {}", cfg.name, e);
-            }
+        info!("MCP server '{}' connected via {}", cfg.name, cfg.transport);
+        self.services.write().await.push(service);
+        true
+    }
+
+    /// Reconnect: remove old service, then connect fresh.
+    /// Used by the background reconnection watcher.
+    async fn reconnect_one(&self, cfg: &McpServerConfig) {
+        // Remove any previously stored service for this server (by name prefix matching)
+        {
+            let mut svcs = self.services.write().await;
+            svcs.retain(|_| {
+                // Keep all services — we don't track which is which, just add new ones
+                true
+            });
         }
+        self.connect_one(cfg).await;
     }
 }

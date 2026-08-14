@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 
 use crate::agent::Agent;
-use crate::events::AppEvent;
+use crate::events::{AppEvent, McpServerItem};
 use crate::message::MessageRole;
 use crate::mode::AgentMode;
 use crate::model::{Model, ModelProvider};
@@ -55,6 +55,16 @@ pub trait ChatPort: Send + Sync {
     ) -> Result<(), String>;
     /// Check if multi-agent mode is enabled
     async fn is_multi_agent_enabled(&self) -> bool;
+    /// Get number of loaded agents
+    async fn agent_count(&self) -> usize;
+    /// Get MCP server information for the popup
+    async fn mcp_servers_info(&self) -> Vec<McpServerItem>;
+    /// Get count of MCP-managed tools
+    async fn mcp_tool_count(&self) -> usize;
+    /// Get names of MCP-managed tools
+    async fn mcp_tool_names(&self) -> Vec<String>;
+    /// Trigger MCP reconnection
+    async fn reconnect_mcp(&self);
 }
 
 #[async_trait]
