@@ -1,3 +1,7 @@
 /target
 /context.md
 .lazyllm/*
+inspirations/
+.agents/
+.claude/
+skills-lock.json
