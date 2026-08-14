@@ -923,6 +923,26 @@ When asked to check for hardcoding: use read_file to inspect component files, th
 
         let agent_loop = AgentLoop::new().with_max_tokens(max_tokens);
         let mut work: Vec<LlmMessage> = Vec::new();
+
+        // Fix 6: Inject transition message when switching from Plan to Build.
+        // If the chat history contains read_file tool results (indicating Plan
+        // happened), and we're now in Build mode, inject a bridge message so
+        // the model knows files were already explored and should not re-read.
+        if agent_mode == AgentMode::Build {
+            let has_plan_context = messages.iter()
+                .any(|m| m.role == MessageRole::Tool
+                    && m.tool_name.as_deref() == Some("read_file"));
+            if has_plan_context {
+                work.push(LlmMessage {
+                    role: MessageRole::System,
+                    content: "You are transitioning from PLAN to BUILD mode. Files were already explored in previous turns. Do NOT re-read files or run tree/ls again. Start implementing changes directly using write_file/replace_in_file based on what was found in Plan.".to_string(),
+                    tool_call_id: None,
+                    tool_name: None,
+                    tool_calls: None,
+                });
+            }
+        }
+
         let chat_history = messages.clone();
         let result = agent_loop
             .run(

@@ -25,7 +25,7 @@ pub struct AgentLoop {
 
 impl AgentLoop {
     pub fn new() -> Self {
-        Self { max_iterations: MAX_TOOL_ITERATIONS, max_tokens_per_iteration: 8192, hook: None }
+        Self { max_iterations: MAX_TOOL_ITERATIONS, max_tokens_per_iteration: 4096, hook: None }
     }
 
     pub fn with_hook(mut self, hook: Box<dyn AgentHook>) -> Self {
@@ -93,10 +93,22 @@ impl AgentLoop {
                 }
             }
 
+            // Fix 3: Compact old tool results in work to prevent context bloat.
+            // Keep last 6 messages at full fidelity; truncate older Tool messages to ~150 chars.
+            if work.len() > 8 {
+                let keep_from = work.len().saturating_sub(6);
+                for msg in &mut work[..keep_from] {
+                    if msg.role == MessageRole::Tool && msg.content.len() > 200 {
+                        let summary = &msg.content[..msg.content.ceil_char_boundary(150)];
+                        msg.content = format!("{}... [{} chars total, truncated]", summary, msg.content.len());
+                    }
+                }
+            }
+
             let request = LlmRequest {
                 messages: chat_history.iter().chain(work.iter()).cloned().collect(),
                 max_tokens: self.max_tokens_per_iteration,
-                temperature: 0.7,
+                temperature: 0.3,
                 tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions.to_vec()) },
                 tool_choice: None,
             thinking: true,
@@ -641,7 +653,17 @@ impl AgentLoop {
         messages: &[LlmMessage],
         event_tx: &mpsc::Sender<AppEvent>,
     ) -> Result<String, LlmError> {
-        let mut summary_messages = messages.to_vec();
+        // Fix 7: Truncate to system prompt + last 8 messages to avoid
+        // re-sending the entire accumulated context (which can be 20K+ chars).
+        let summary_messages: Vec<LlmMessage> = if messages.len() > 10 {
+            let system = messages.iter().take(1).cloned().collect::<Vec<_>>();
+            let recent = messages.iter().skip(messages.len() - 8).cloned().collect::<Vec<_>>();
+            system.into_iter().chain(recent).collect()
+        } else {
+            messages.to_vec()
+        };
+
+        let mut summary_messages = summary_messages;
         summary_messages.push(LlmMessage {
             role: MessageRole::User,
             content: "Summarize what you've found so far. Do not use any more tools — provide your final answer now.".to_string(),
