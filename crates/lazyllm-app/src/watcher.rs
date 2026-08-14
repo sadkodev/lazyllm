@@ -44,9 +44,12 @@ pub fn spawn_skill_watcher(
         move |res: Result<notify::Event, notify::Error>| {
             if let Ok(event) = res {
                 if matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)) {
-                    if event.paths.iter().any(|p| p.ends_with("SKILL.md")) {
-                        let _ = tx.send(());
-                    }
+                    // Accept any filesystem event in the skills directory.
+                    // New subdirectories (e.g. .agents/skills/new-skill/) don't get
+                    // their own inotify watch automatically, so we must catch the
+                    // parent IN_CREATE event. SkillRegistry::load_all() re-scans
+                    // everything and is efficient with dedup.
+                    let _ = tx.send(());
                 }
             }
         },
