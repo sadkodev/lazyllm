@@ -183,12 +183,23 @@ impl AgentLoop {
             });
 
             if iteration_tool_calls.is_empty() {
-                // Guardrail: detect text-based simulation of commands
+                // Guardrail: detect text-based simulation of commands.
+                // Models that can't do tool calls (or choose not to) simulate
+                // commands in text with fake "Output:" sections.
+                let mentions_tools = iteration_content.contains("read_file")
+                    || iteration_content.contains("shell_command")
+                    || iteration_content.contains("write_file")
+                    || iteration_content.contains("replace_in_file");
+                let has_fake_output = iteration_content.contains("Output:")
+                    || iteration_content.contains("output:");
                 let simulates = iteration_content.contains("$ ")
                     || iteration_content.contains("```bash")
                     || iteration_content.contains("```sh")
                     || iteration_content.contains("```shell")
-                    || (iteration_content.contains("```") && iteration_content.contains("tree"));
+                    || (iteration_content.contains("```") && iteration_content.contains("tree"))
+                    || (iteration_content.contains("# ") && has_fake_output)
+                    || (has_fake_output && (iteration_content.contains("ls") || iteration_content.contains("cat") || iteration_content.contains("find") || iteration_content.contains("pwd") || iteration_content.contains("grep") || iteration_content.contains("echo")))
+                    || (mentions_tools && iteration_content.len() > 100);
                 
                 if simulates {
                     text_only_count += 1;

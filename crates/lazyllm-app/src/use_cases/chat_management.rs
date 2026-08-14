@@ -820,11 +820,10 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             context_limit, max_tokens, is_gemma4
         );
 
-        let tool_definitions = if is_small {
-            Vec::new()
-        } else {
-            self.get_tool_definitions()
-        };
+        // Tools are always available in chat mode too — the model can choose
+        // not to use them. Removing the is_small gate prevents models like
+        // qwen3:4b from simulating commands in text when they can't call tools.
+        let tool_definitions = self.get_tool_definitions();
 
         let request = lazyllm_core::llm::LlmRequest {
             messages,
@@ -897,17 +896,16 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         let context_limit = self.llm_provider.get_context_limit();
         let max_tokens = compute_max_tokens(&messages, context_limit);
 
-        let tool_definitions = if is_small {
-            Vec::new()
-        } else {
-            let all_defs = self.get_tool_definitions();
-            match agent_mode.allowed_tools() {
-                None => all_defs,
-                Some(allowed) if allowed.is_empty() => Vec::new(),
-                Some(allowed) => all_defs.into_iter()
-                    .filter(|d| allowed.contains(&d.name.as_str()))
-                    .collect(),
-            }
+        // Tools are always sent to the model — filtering is done by allowed_tools.
+        // Removing the is_small gate lets qwen3:4b and other small models use
+        // native tool calling instead of simulating commands in text.
+        let all_defs = self.get_tool_definitions();
+        let tool_definitions = match agent_mode.allowed_tools() {
+            None => all_defs,
+            Some(allowed) if allowed.is_empty() => Vec::new(),
+            Some(allowed) => all_defs.into_iter()
+                .filter(|d| allowed.contains(&d.name.as_str()))
+                .collect(),
         };
 
         let allowed_tool_names: Option<Vec<String>> = match agent_mode.allowed_tools() {
