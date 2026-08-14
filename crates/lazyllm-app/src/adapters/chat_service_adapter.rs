@@ -24,19 +24,6 @@ impl ChatServiceAdapter {
         Self { svc, config: config.clone() }
     }
 
-    async fn fetch_skills(&self, sender: mpsc::Sender<AppEvent>) {
-        let svc = Arc::clone(&self.svc);
-        tokio::spawn(async move {
-            let guard = svc.lock().await;
-            let skills = guard.skill_infos();
-            let _ = sender.send(AppEvent::SkillsLoaded(skills)).await;
-        });
-    }
-
-    async fn skill_count(&self) -> usize {
-        let guard = self.svc.lock().await;
-        guard.list_skills().len()
-    }
 }
 
 #[async_trait]

@@ -216,7 +216,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(e) = chat_service_instance.load_skills(&project_root) {
         tracing::warn!("Failed to load skills from {:?}: {}", project_root, e);
     } else {
-        let count = chat_service_instance.skill_registry().count();
+        let count = chat_service_instance.skill_registry().try_read().map(|r| r.count()).unwrap_or(0);
         tracing::info!("Loaded {} skills from {:?}", count, project_root);
     }
 
@@ -277,6 +277,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Enable multi-agent mode if experimental flag is set
         guard.enable_multi_agent(global_config.experimental.multi_agent);
     }
+
+    // ── Spawn filesystem watchers for hot-reload ────────────────────
+    lazyllm_app::watcher::spawn_skill_watcher(project_root.clone(), chat_service.clone());
+    lazyllm_app::watcher::spawn_agent_watcher(agents_dir.clone(), chat_service.clone());
 
     // ── Build TUI port adapters ────────────────────────────────────────
     let chat_port: Arc<dyn ChatPort> = Arc::new(ChatServiceAdapter::new(

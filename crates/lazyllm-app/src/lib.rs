@@ -19,3 +19,4 @@ pub mod agent_loop;
 pub mod agent_hook;
 pub mod pipeline;
 pub mod mcp_client;
+pub mod watcher;

@@ -239,7 +239,7 @@ Available models:");
             println!("  Agent mode: {:?}", mode);
             println!("  Tools defined: {}", guard.get_tool_definitions().len());
             println!("  Agents loaded: {}", guard.agent_registry().count());
-            println!("  Skills loaded: {}", guard.skill_registry().count());
+            println!("  Skills loaded: {}", guard.skill_registry().try_read().map(|r| r.count()).unwrap_or(0));
             println!("  Active chats: {}", guard.list_chat_sessions().len());
             println!("╚═════════════════════╝\n");
             continue;

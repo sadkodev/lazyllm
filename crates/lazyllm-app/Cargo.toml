@@ -34,6 +34,7 @@ once_cell.workspace = true
 rmp-serde.workspace = true
 toml.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-client", "transport-streamable-http-client-reqwest", "transport-io"] }
+notify = "8.2"
 
 
 [dev-dependencies]
