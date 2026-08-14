@@ -15,6 +15,7 @@ use crate::components::thinking_bar::ModelState;
 use crate::components::header::CallStatus;
 use crate::components::{PermissionBar, TuiMode, AgentMode, View};
 use crate::controllers::MessageProcessor;
+use crate::components::file_injection;
 use crate::tui::Tui;
 use crate::icons::{ICON_SUCCESS, ICON_WARNING, ICON_INFO, TOOL_PREVIEW_MAX_LINES, TOOL_PREVIEW_TOP_LINES, TOOL_PREVIEW_BOTTOM_LINES};
 use lazyllm_core::message::PrefixedMessage;
@@ -344,15 +345,26 @@ pub(crate) async fn handle_parallel_action_request(tui: &mut Tui, command: Strin
 
         let port = Arc::clone(&tui.chat_port);
         let event_sender_clone = tui.event_sender.clone();
+        // Resolve @file references in the context
+        let resolved_context = {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let (within, _oversized) = file_injection::parse_at_refs(&context, &cwd, 1024);
+            if within.is_empty() {
+                context.clone()
+            } else {
+                let blocks = file_injection::build_file_blocks(&within);
+                format!("{}\n\n{}", context, blocks)
+            }
+        };
         let prompt = if command == "/explain" {
             format!(
                 "Explain the following code or text concisely:\n\n```\n{}\n```",
-                context
+                resolved_context
             )
         } else {
             format!(
                 "Review this code for bugs, performance issues or improvements:\n\n```\n{}\n```",
-                context
+                resolved_context
             )
         };
 
@@ -515,7 +527,20 @@ pub(crate) async fn handle_send_message(tui: &mut Tui, text: String) -> io::Resu
     tui.status_bar.is_streaming = true;
     debug!("LINEAR_DEBUG_START | is_streaming=true | context_t={}", tui.status_bar.context_tokens);
 
-    let prompt_to_send = clean_text;
+    // Resolve @file references and inject file contents as XML blocks
+    let prompt_to_send = {
+        let mut text = clean_text;
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let (within, _oversized) = file_injection::parse_at_refs(&text, &cwd, 1024);
+        if !within.is_empty() {
+            let blocks = file_injection::build_file_blocks(&within);
+            text.push_str("
+
+");
+            text.push_str(&blocks);
+        }
+        text
+    };
     let role_to_send = role;
 
     info!(
