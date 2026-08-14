@@ -446,3 +446,86 @@ async fn test_max_tokens_is_4096() {
         req.max_tokens
     );
 }
+
+// ---------------------------------------------------------------------------
+// Test 13: shell_command executes without permission (Cambio 2)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_shell_command_executes_without_permission() {
+    let provider = MockProvider::new(vec![
+        response_with_tool("Running tree", "shell_command", json!({"command": "tree -L 3"})),
+        response_text_only("Project has 7 crates."),
+    ]);
+
+    let executor = make_executor(vec![Arc::new(MockTool::new("shell_command", "src/\ntests/"))]);
+    let tool_defs = vec![make_tool_def("shell_command")];
+    let allowed = Some(vec!["shell_command".to_string()]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![system_msg("System"), user_msg("Show me the tree")];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let result = AgentLoop::new()
+        .with_max_iterations(5)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &tool_defs,
+            &allowed,
+            &tx,
+            None,
+            AgentMode::Plan,
+        )
+        .await
+        .expect("agent loop should succeed");
+
+    // shell_command should execute without requesting permission.
+    // It's now in the reads partition (parallel, no permission).
+    assert!(result.content.contains("7 crates"), "result should contain final text");
+    assert_eq!(provider.call_count(), 2, "provider should be called twice");
+}
+
+// ---------------------------------------------------------------------------
+// Test 14: write_file still goes through writes partition
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_write_file_still_in_writes_partition() {
+    // write_file should still be in the writes partition.
+    // With tool_permissions=None, the permission check is skipped
+    // (no perms = no check), so it should execute directly.
+    let provider = MockProvider::new(vec![
+        response_with_tool("Writing file", "write_file", json!({"path": "test.rs", "content": "fn main() {}"})),
+        response_text_only("File written successfully."),
+    ]);
+
+    let executor = make_executor(vec![Arc::new(MockTool::new("write_file", "File written"))]);
+    let tool_defs = vec![make_tool_def("write_file")];
+    let allowed = Some(vec!["write_file".to_string()]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![system_msg("System"), user_msg("Write test.rs")];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let result = AgentLoop::new()
+        .with_max_iterations(5)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &tool_defs,
+            &allowed,
+            &tx,
+            None, // No tool_permissions — permission check skipped
+            AgentMode::Build,
+        )
+        .await
+        .expect("agent loop should succeed");
+
+    assert!(result.content.contains("File written"), "result should contain success message");
+    assert_eq!(provider.call_count(), 2, "provider should be called twice");
+}

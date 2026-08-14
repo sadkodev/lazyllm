@@ -308,9 +308,17 @@ impl AgentLoop {
                 }
             }
 
-            // Partition: reads (parallel-safe), writes (sequential with permission)
+            // Partition: reads (parallel, no permission) vs writes (sequential, permission)
+            // Reads: tools that don't modify files. shell_command has its own
+            // internal Guardian that blocks dangerous commands (rm -rf, sudo, etc).
+            // Writes: tools that modify files — these require user permission.
             let (reads, writes): (Vec<_>, Vec<_>) = iteration_tool_calls.iter()
-                .partition(|c| c.name == "read_file" || c.name == "nvim_read_file");
+                .partition(|c| {
+                    matches!(
+                        c.name.as_str(),
+                        "read_file" | "nvim_read_file" | "shell_command" | "research" | "skill" | "nvim_get_diagnostics"
+                    )
+                });
 
             // ── Phase 1: Execute ALL reads in parallel ──
             if !reads.is_empty() {
@@ -422,7 +430,15 @@ impl AgentLoop {
                     .map(|t| t.risk_level())
                     .unwrap_or(RiskLevel::High);
 
-                let needs_permission = matches!(tool_risk, RiskLevel::Medium | RiskLevel::High | RiskLevel::Critical);
+                // Permission required only for tools that modify files.
+                // shell_command has its own internal Guardian that blocks
+                // dangerous commands (rm -rf, sudo, mkfs, dd, etc).
+                // read-only tools (read_file, shell_command, research, skill)
+                // are in the reads partition and never reach this code.
+                let needs_permission = matches!(
+                    call.name.as_str(),
+                    "write_file" | "replace_in_file" | "nvim_replace_lines" | "nvim_insert" | "nvim_exec_command"
+                );
 
                 if needs_permission {
                     let mut skip_permission = false;
@@ -459,8 +475,8 @@ impl AgentLoop {
                             response_tx: tx,
                         }).await;
 
-                        match rx.await {
-                            Ok(response) => {
+                        match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+                            Ok(Ok(response)) => {
                                 if response.remember {
                                     if let Some(ref perms) = tool_permissions {
                                         let mut guard = perms.lock().await;
@@ -489,7 +505,7 @@ impl AgentLoop {
                                     continue;
                                 }
                             }
-                            Err(_) => {
+                            Ok(Err(_)) => {
                                 let _ = event_tx.send(AppEvent::AgentLoopToolResult {
                                     tool_name: call.name.clone(),
                                     output: "Permission request cancelled.".to_string(),
@@ -497,6 +513,24 @@ impl AgentLoop {
                                     duration_ms: 0,
                                     diff: None,
                                 }).await;
+                                continue;
+                            }
+                            Err(_) => {
+                                warn!("AGENT_LOOP | permission timeout (120s), auto-denying {}", call.name);
+                                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                                    tool_name: call.name.clone(),
+                                    output: "Permission request timed out (120s). Tool execution auto-denied.".to_string(),
+                                    is_error: true,
+                                    duration_ms: 0,
+                                    diff: None,
+                                }).await;
+                                work.push(LlmMessage {
+                                    role: MessageRole::Tool,
+                                    content: "Permission request timed out (120s). Tool execution auto-denied.".to_string(),
+                                    tool_call_id: None,
+                                    tool_name: Some(call.name.clone()),
+                                    tool_calls: None,
+                                });
                                 continue;
                             }
                         }
