@@ -1,0 +1,82 @@
+//! Unit tests for mode/prompt consistency.
+//!
+//! Validates that AgentMode::allowed_tools() and the mode block text
+//! in PromptBlocks::mode() are synchronized.
+
+use lazyllm_app::prompt_builder::PromptBlocks;
+use lazyllm_core::mode::AgentMode;
+use std::path::PathBuf;
+
+fn build_mode_prompt(mode: AgentMode) -> String {
+    let mut buf = String::new();
+    let blocks = PromptBlocks::new(None, PathBuf::from("."));
+    blocks.mode(&mut buf, mode);
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Test 9: All coding modes include skill
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_all_modes_include_skill() {
+    for mode in [AgentMode::Plan, AgentMode::Build, AgentMode::Explore] {
+        let tools = mode.allowed_tools().unwrap();
+        assert!(
+            tools.contains(&"skill"),
+            "{:?} mode should include 'skill' in allowed_tools",
+            mode
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test 10: Build mode excludes non-existent tools
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_build_mode_excludes_nonexistent_tools() {
+    let tools = AgentMode::Build.allowed_tools().unwrap();
+    assert!(!tools.contains(&"insert_lines"), "insert_lines should not be in Build");
+    assert!(!tools.contains(&"replace_lines"), "replace_lines should not be in Build");
+    assert!(!tools.contains(&"vim_command"), "vim_command should not be in Build");
+    assert!(!tools.contains(&"diagnostics"), "diagnostics should not be in Build");
+}
+
+// ---------------------------------------------------------------------------
+// Test 11: Mode block text matches allowed_tools
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_mode_available_text_matches_allowed_tools() {
+    for mode in [AgentMode::Plan, AgentMode::Build, AgentMode::Explore] {
+        let prompt = build_mode_prompt(mode);
+        let allowed = mode.allowed_tools().unwrap();
+
+        for tool in &allowed {
+            assert!(
+                prompt.contains(*tool),
+                "mode {:?} prompt doesn't mention allowed tool '{}'\nPrompt: {}",
+                mode,
+                tool,
+                prompt
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test 12: Plan mode has no write tools
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_plan_mode_no_write_tools() {
+    let tools = AgentMode::Plan.allowed_tools().unwrap();
+    assert!(!tools.contains(&"write_file"), "Plan should not allow write_file");
+    assert!(!tools.contains(&"replace_in_file"), "Plan should not allow replace_in_file");
+
+    let prompt = build_mode_prompt(AgentMode::Plan);
+    assert!(prompt.contains("Forbidden: write_file, replace_in_file"));
+    assert!(!prompt.contains("insert_lines"));
+    assert!(!prompt.contains("replace_lines"));
+}

@@ -64,21 +64,32 @@ impl Tool for ShellCommandTool {
             )),
         };
 
-        // Build the full command string
-        let mut full_cmd = input.command.clone();
-        if !input.args.is_empty() {
-            full_cmd.push(' ');
-            full_cmd.push_str(&input.args.join(" "));
-        }
+        // Use shlex to properly split the command string into arguments,
+        // handling single and double quotes. This fixes tree -I 'pattern|pattern'
+        // where split_whitespace would keep the quotes as part of the argument.
+        tracing::info!("SHELL_CMD_INPUT | command={}", input.command);
+        let mut parts: Vec<String> = match shlex::split(&input.command) {
+            Some(p) if !p.is_empty() => p,
+            _ => return ToolResult::error(
+                "ERROR: Missing or invalid command. HINT: Provide a command, e.g. \"command\": \"ls -la\"."
+            ),
+        };
+        tracing::info!("SHELL_CMD_PARTS | {:?}", parts);
+        let cmd_exe = parts[0].clone();
 
-        tracing::info!("SHELL_CMD_INPUT | command={}", full_cmd);
-
-        // Classify risk using the command's first word
-        let cmd_exe = full_cmd.split_whitespace().next().unwrap_or("").to_string();
-        if cmd_exe.is_empty() {
-            return ToolResult::error(
-                "ERROR: Missing command. HINT: Provide a command, e.g. \"command\": \"ls -la\"."
-            );
+        // Add reasonable defaults for tree if not provided.
+        // Prevents massive output (13208+ files) that truncates at 100K chars.
+        if cmd_exe == "tree" {
+            let has_L = parts.iter().any(|p| p == "-L" || p.starts_with("-L"));
+            let has_I = parts.iter().any(|p| p == "-I" || p.starts_with("-I"));
+            if !has_L {
+                parts.push("-L".to_string());
+                parts.push("3".to_string());
+            }
+            if !has_I {
+                parts.push("-I".to_string());
+                parts.push("target|.git|node_modules|dist|build|.next|.astro|__pycache__|.cache|.env*".to_string());
+            }
         }
 
         let risk = lazyllm_core::guardian::Guardian::classify_command(&cmd_exe);
@@ -89,35 +100,20 @@ impl Tool for ShellCommandTool {
             ));
         }
 
-        // Add reasonable defaults for tree
-        let mut effective_cmd = full_cmd.clone();
-        if cmd_exe == "tree" {
-            let has_L = effective_cmd.contains(" -L ") || effective_cmd.ends_with(" -L") || effective_cmd.contains(" -L3") || effective_cmd.contains(" -L=");
-            let has_I = effective_cmd.contains(" -I ");
-            if !has_L {
-                effective_cmd.push_str(" -L 3");
-            }
-            if !has_I {
-                effective_cmd.push_str(" -I 'target|.git|node_modules|dist|build|.next|.astro|__pycache__|.cache|.env*'");
-            }
-            effective_cmd.push_str(" --dirsfirst");
-        }
+        let mut cmd_args: Vec<String> = parts[1..].to_vec();
+        cmd_args.extend(input.args.iter().cloned());
 
-        tracing::info!("SHELL_CMD_FINAL | effective_cmd={}", effective_cmd);
-
-        // Use /bin/sh -c to support shell operators (&&, ||, |, >, ;)
-        // The Guardian blocks dangerous commands (rm -rf, sudo, etc.)
-        // so running through sh is safe.
-        let output = match Command::new("/bin/sh")
-            .arg("-c")
-            .arg(&effective_cmd)
+        tracing::info!("SHELL_CMD_FINAL | cmd_exe={} args={:?} root_path={}", cmd_exe, cmd_args, root_path.display());
+        let cmd_args_refs: Vec<&str> = cmd_args.iter().map(|s| s.as_str()).collect();
+        let output = match Command::new(&cmd_exe)
+            .args(&cmd_args_refs)
             .current_dir(root_path)
             .output()
             .await
         {
             Ok(o) => o,
             Err(e) => return ToolResult::error(format!(
-                "ERROR: Could not start shell. Reason: {}.", e
+                "ERROR: Could not start '{}'. Reason: {}.", cmd_exe, e
             )),
         };
 
@@ -159,7 +155,7 @@ impl TypedTool for ShellCommandTool {
     const NAME: &'static str = "shell_command";
     type Args = ShellCommandInput;
     type Output = ShellCommandOutput;
-    type Error = ToolResult;
+    type Error = ToolResult; // Reuse ToolResult for TypedTool error
 
     fn description(&self) -> &str { "Executes a shell command in the project root. Returns stdout, stderr, and exit code." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::High }

@@ -25,7 +25,7 @@ pub struct AgentLoop {
 
 impl AgentLoop {
     pub fn new() -> Self {
-        Self { max_iterations: MAX_TOOL_ITERATIONS, max_tokens_per_iteration: 8192, hook: None }
+        Self { max_iterations: MAX_TOOL_ITERATIONS, max_tokens_per_iteration: 4096, hook: None }
     }
 
     pub fn with_hook(mut self, hook: Box<dyn AgentHook>) -> Self {
@@ -93,10 +93,22 @@ impl AgentLoop {
                 }
             }
 
+            // Fix 3: Compact old tool results in work to prevent context bloat.
+            // Keep last 6 messages at full fidelity; truncate older Tool messages to ~150 chars.
+            if work.len() > 8 {
+                let keep_from = work.len().saturating_sub(6);
+                for msg in &mut work[..keep_from] {
+                    if msg.role == MessageRole::Tool && msg.content.len() > 200 {
+                        let summary = &msg.content[..msg.content.ceil_char_boundary(150)];
+                        msg.content = format!("{}... [{} chars total, truncated]", summary, msg.content.len());
+                    }
+                }
+            }
+
             let request = LlmRequest {
                 messages: chat_history.iter().chain(work.iter()).cloned().collect(),
                 max_tokens: self.max_tokens_per_iteration,
-                temperature: 0.7,
+                temperature: 0.3,
                 tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions.to_vec()) },
                 tool_choice: None,
             thinking: true,
@@ -171,12 +183,23 @@ impl AgentLoop {
             });
 
             if iteration_tool_calls.is_empty() {
-                // Guardrail: detect text-based simulation of commands
+                // Guardrail: detect text-based simulation of commands.
+                // Models that can't do tool calls (or choose not to) simulate
+                // commands in text with fake "Output:" sections.
+                let mentions_tools = iteration_content.contains("read_file")
+                    || iteration_content.contains("shell_command")
+                    || iteration_content.contains("write_file")
+                    || iteration_content.contains("replace_in_file");
+                let has_fake_output = iteration_content.contains("Output:")
+                    || iteration_content.contains("output:");
                 let simulates = iteration_content.contains("$ ")
                     || iteration_content.contains("```bash")
                     || iteration_content.contains("```sh")
                     || iteration_content.contains("```shell")
-                    || (iteration_content.contains("```") && iteration_content.contains("tree"));
+                    || (iteration_content.contains("```") && iteration_content.contains("tree"))
+                    || (iteration_content.contains("# ") && has_fake_output)
+                    || (has_fake_output && (iteration_content.contains("ls") || iteration_content.contains("cat") || iteration_content.contains("find") || iteration_content.contains("pwd") || iteration_content.contains("grep") || iteration_content.contains("echo")))
+                    || (mentions_tools && iteration_content.len() > 100);
                 
                 if simulates {
                     text_only_count += 1;
@@ -285,9 +308,17 @@ impl AgentLoop {
                 }
             }
 
-            // Partition: reads (parallel-safe), writes (sequential with permission)
+            // Partition: reads (parallel, no permission) vs writes (sequential, permission)
+            // Reads: tools that don't modify files. shell_command has its own
+            // internal Guardian that blocks dangerous commands (rm -rf, sudo, etc).
+            // Writes: tools that modify files — these require user permission.
             let (reads, writes): (Vec<_>, Vec<_>) = iteration_tool_calls.iter()
-                .partition(|c| c.name == "read_file" || c.name == "nvim_read_file");
+                .partition(|c| {
+                    matches!(
+                        c.name.as_str(),
+                        "read_file" | "nvim_read_file" | "shell_command" | "research" | "skill" | "nvim_get_diagnostics"
+                    )
+                });
 
             // ── Phase 1: Execute ALL reads in parallel ──
             if !reads.is_empty() {
@@ -399,7 +430,15 @@ impl AgentLoop {
                     .map(|t| t.risk_level())
                     .unwrap_or(RiskLevel::High);
 
-                let needs_permission = matches!(tool_risk, RiskLevel::Medium | RiskLevel::High | RiskLevel::Critical);
+                // Permission required only for tools that modify files.
+                // shell_command has its own internal Guardian that blocks
+                // dangerous commands (rm -rf, sudo, mkfs, dd, etc).
+                // read-only tools (read_file, shell_command, research, skill)
+                // are in the reads partition and never reach this code.
+                let needs_permission = matches!(
+                    call.name.as_str(),
+                    "write_file" | "replace_in_file" | "nvim_replace_lines" | "nvim_insert" | "nvim_exec_command"
+                );
 
                 if needs_permission {
                     let mut skip_permission = false;
@@ -436,8 +475,8 @@ impl AgentLoop {
                             response_tx: tx,
                         }).await;
 
-                        match rx.await {
-                            Ok(response) => {
+                        match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+                            Ok(Ok(response)) => {
                                 if response.remember {
                                     if let Some(ref perms) = tool_permissions {
                                         let mut guard = perms.lock().await;
@@ -466,7 +505,7 @@ impl AgentLoop {
                                     continue;
                                 }
                             }
-                            Err(_) => {
+                            Ok(Err(_)) => {
                                 let _ = event_tx.send(AppEvent::AgentLoopToolResult {
                                     tool_name: call.name.clone(),
                                     output: "Permission request cancelled.".to_string(),
@@ -474,6 +513,24 @@ impl AgentLoop {
                                     duration_ms: 0,
                                     diff: None,
                                 }).await;
+                                continue;
+                            }
+                            Err(_) => {
+                                warn!("AGENT_LOOP | permission timeout (120s), auto-denying {}", call.name);
+                                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                                    tool_name: call.name.clone(),
+                                    output: "Permission request timed out (120s). Tool execution auto-denied.".to_string(),
+                                    is_error: true,
+                                    duration_ms: 0,
+                                    diff: None,
+                                }).await;
+                                work.push(LlmMessage {
+                                    role: MessageRole::Tool,
+                                    content: "Permission request timed out (120s). Tool execution auto-denied.".to_string(),
+                                    tool_call_id: None,
+                                    tool_name: Some(call.name.clone()),
+                                    tool_calls: None,
+                                });
                                 continue;
                             }
                         }
@@ -641,7 +698,17 @@ impl AgentLoop {
         messages: &[LlmMessage],
         event_tx: &mpsc::Sender<AppEvent>,
     ) -> Result<String, LlmError> {
-        let mut summary_messages = messages.to_vec();
+        // Fix 7: Truncate to system prompt + last 8 messages to avoid
+        // re-sending the entire accumulated context (which can be 20K+ chars).
+        let summary_messages: Vec<LlmMessage> = if messages.len() > 10 {
+            let system = messages.iter().take(1).cloned().collect::<Vec<_>>();
+            let recent = messages.iter().skip(messages.len() - 8).cloned().collect::<Vec<_>>();
+            system.into_iter().chain(recent).collect()
+        } else {
+            messages.to_vec()
+        };
+
+        let mut summary_messages = summary_messages;
         summary_messages.push(LlmMessage {
             role: MessageRole::User,
             content: "Summarize what you've found so far. Do not use any more tools — provide your final answer now.".to_string(),

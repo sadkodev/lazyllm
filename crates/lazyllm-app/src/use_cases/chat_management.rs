@@ -820,11 +820,10 @@ When asked to check for hardcoding: use read_file to inspect component files, th
             context_limit, max_tokens, is_gemma4
         );
 
-        let tool_definitions = if is_small {
-            Vec::new()
-        } else {
-            self.get_tool_definitions()
-        };
+        // Tools are always available in chat mode too — the model can choose
+        // not to use them. Removing the is_small gate prevents models like
+        // qwen3:4b from simulating commands in text when they can't call tools.
+        let tool_definitions = self.get_tool_definitions();
 
         let request = lazyllm_core::llm::LlmRequest {
             messages,
@@ -897,17 +896,16 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         let context_limit = self.llm_provider.get_context_limit();
         let max_tokens = compute_max_tokens(&messages, context_limit);
 
-        let tool_definitions = if is_small {
-            Vec::new()
-        } else {
-            let all_defs = self.get_tool_definitions();
-            match agent_mode.allowed_tools() {
-                None => all_defs,
-                Some(allowed) if allowed.is_empty() => Vec::new(),
-                Some(allowed) => all_defs.into_iter()
-                    .filter(|d| allowed.contains(&d.name.as_str()))
-                    .collect(),
-            }
+        // Tools are always sent to the model — filtering is done by allowed_tools.
+        // Removing the is_small gate lets qwen3:4b and other small models use
+        // native tool calling instead of simulating commands in text.
+        let all_defs = self.get_tool_definitions();
+        let tool_definitions = match agent_mode.allowed_tools() {
+            None => all_defs,
+            Some(allowed) if allowed.is_empty() => Vec::new(),
+            Some(allowed) => all_defs.into_iter()
+                .filter(|d| allowed.contains(&d.name.as_str()))
+                .collect(),
         };
 
         let allowed_tool_names: Option<Vec<String>> = match agent_mode.allowed_tools() {
@@ -923,6 +921,26 @@ When asked to check for hardcoding: use read_file to inspect component files, th
 
         let agent_loop = AgentLoop::new().with_max_tokens(max_tokens);
         let mut work: Vec<LlmMessage> = Vec::new();
+
+        // Fix 6: Inject transition message when switching from Plan to Build.
+        // If the chat history contains read_file tool results (indicating Plan
+        // happened), and we're now in Build mode, inject a bridge message so
+        // the model knows files were already explored and should not re-read.
+        if agent_mode == AgentMode::Build {
+            let has_plan_context = messages.iter()
+                .any(|m| m.role == MessageRole::Tool
+                    && m.tool_name.as_deref() == Some("read_file"));
+            if has_plan_context {
+                work.push(LlmMessage {
+                    role: MessageRole::System,
+                    content: "You are transitioning from PLAN to BUILD mode. Files were already explored in previous turns. Do NOT re-read files or run tree/ls again. Start implementing changes directly using write_file/replace_in_file based on what was found in Plan.".to_string(),
+                    tool_call_id: None,
+                    tool_name: None,
+                    tool_calls: None,
+                });
+            }
+        }
+
         let chat_history = messages.clone();
         let result = agent_loop
             .run(

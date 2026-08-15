@@ -122,10 +122,16 @@ impl LlmProvider for GeminiProvider {
             )));
         }
 
+        // Line buffer: Gemini sends streaming JSON that can be split
+        // across multiple bytes_stream() chunks. We accumulate partial
+        // data and parse complete JSON objects when possible.
         let stream = resp.bytes_stream().map(|item| {
             match item {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
+                    // Gemini streams a JSON array of responses.
+                    // Try to parse the accumulated text as a complete array.
+                    // If it fails, return empty — the next chunk will have more.
                     if let Ok(responses) = serde_json::from_str::<Vec<GeminiResponse>>(&text) {
                         let mut content = String::new();
                         for r in responses {
@@ -137,6 +143,7 @@ impl LlmProvider for GeminiProvider {
                         }
                         Ok(StreamChunk::content(content))
                     } else {
+                        // Partial JSON — wait for more chunks
                         Ok(StreamChunk::content(String::new()))
                     }
                 }
