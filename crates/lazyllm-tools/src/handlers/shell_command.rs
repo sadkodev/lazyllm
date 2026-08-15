@@ -64,18 +64,33 @@ impl Tool for ShellCommandTool {
             )),
         };
 
-        let mut full_cmd = input.command.clone();
-        if !input.args.is_empty() {
-            full_cmd.push(' ');
-            full_cmd.push_str(&input.args.join(" "));
-        }
-
-        let cmd_exe = match full_cmd.split_whitespace().next() {
-            Some(c) => c.to_string(),
-            None => return ToolResult::error(
-                "ERROR: Missing command. HINT: Provide a command, e.g. \"command\": \"ls -la\"."
+        // Use shlex to properly split the command string into arguments,
+        // handling single and double quotes. This fixes tree -I 'pattern|pattern'
+        // where split_whitespace would keep the quotes as part of the argument.
+        tracing::info!("SHELL_CMD_INPUT | command={}", input.command);
+        let mut parts: Vec<String> = match shlex::split(&input.command) {
+            Some(p) if !p.is_empty() => p,
+            _ => return ToolResult::error(
+                "ERROR: Missing or invalid command. HINT: Provide a command, e.g. \"command\": \"ls -la\"."
             ),
         };
+        tracing::info!("SHELL_CMD_PARTS | {:?}", parts);
+        let cmd_exe = parts[0].clone();
+
+        // Add reasonable defaults for tree if not provided.
+        // Prevents massive output (13208+ files) that truncates at 100K chars.
+        if cmd_exe == "tree" {
+            let has_L = parts.iter().any(|p| p == "-L" || p.starts_with("-L"));
+            let has_I = parts.iter().any(|p| p == "-I" || p.starts_with("-I"));
+            if !has_L {
+                parts.push("-L".to_string());
+                parts.push("3".to_string());
+            }
+            if !has_I {
+                parts.push("-I".to_string());
+                parts.push("target|.git|node_modules|dist|build|.next|.astro|__pycache__|.cache|.env*".to_string());
+            }
+        }
 
         let risk = lazyllm_core::guardian::Guardian::classify_command(&cmd_exe);
         if risk == RiskLevel::Critical || risk == RiskLevel::High {
@@ -85,21 +100,20 @@ impl Tool for ShellCommandTool {
             ));
         }
 
-        // Auto-ignore massive dirs if using 'tree'
-        if cmd_exe == "tree" && !full_cmd.contains("-I") {
-            full_cmd = format!("{} -I 'node_modules|.git|dist|.astro|.cache|__pycache__|*.pyc|.next|build|.env*|.obsidian|target' --dirsfirst", full_cmd);
-        }
+        let mut cmd_args: Vec<String> = parts[1..].to_vec();
+        cmd_args.extend(input.args.iter().cloned());
 
-        let output = match Command::new("/bin/sh")
-            .arg("-c")
-            .arg(&full_cmd)
+        tracing::info!("SHELL_CMD_FINAL | cmd_exe={} args={:?} root_path={}", cmd_exe, cmd_args, root_path.display());
+        let cmd_args_refs: Vec<&str> = cmd_args.iter().map(|s| s.as_str()).collect();
+        let output = match Command::new(&cmd_exe)
+            .args(&cmd_args_refs)
             .current_dir(root_path)
             .output()
             .await
         {
             Ok(o) => o,
             Err(e) => return ToolResult::error(format!(
-                "ERROR: Could not start shell. Reason: {}.", e
+                "ERROR: Could not start '{}'. Reason: {}.", cmd_exe, e
             )),
         };
 

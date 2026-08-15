@@ -16,3 +16,4 @@ rand.workspace = true
 strum = { version = "0.26", features = ["derive"] }
 async-trait.workspace = true
 futures.workspace = true
+shlex = "1"

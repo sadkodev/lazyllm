@@ -378,21 +378,37 @@ impl LlmProvider for OllamaProvider {
             )));
         }
 
-        let shared_tool_calls: std::sync::Arc<tokio::sync::Mutex<Vec<OllamaToolCall>>> = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        // Line buffer: Ollama sends NDJSON (one JSON object per line).
+        // reqwest's bytes_stream() can split a single line across multiple
+        // chunks. We accumulate partial lines in this buffer and only
+        // parse complete lines (terminated by \n).
+        let line_buffer: std::sync::Arc<tokio::sync::Mutex<String>> =
+            std::sync::Arc::new(tokio::sync::Mutex::new(String::new()));
+        let shared_tool_calls: std::sync::Arc<tokio::sync::Mutex<Vec<OllamaToolCall>>> =
+            std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
 
         let stream = resp.bytes_stream().then(move |item| {
             let shared_tc = shared_tool_calls.clone();
+            let line_buf = line_buffer.clone();
             async move {
                 match item {
                     Ok(bytes) => {
                         let text = String::from_utf8_lossy(&bytes);
+
+                        // Append new bytes to the line buffer
+                        let mut buf = line_buf.lock().await;
+                        buf.push_str(&text);
+
                         let mut chunk_content = String::new();
                         let mut chunk_tool_calls = Vec::new();
                         let mut is_final = false;
                         let mut input_tokens: Option<u64> = None;
                         let mut output_tokens: Option<u64> = None;
 
-                        for line in text.lines() {
+                        // Process all complete lines (terminated by \n)
+                        while let Some(pos) = buf.find('\n') {
+                            let line: String = buf.drain(..=pos).collect();
+                            let line = line.trim();
                             if line.is_empty() { continue; }
                             if let Some((content, tool_calls, done, prompt_eval, eval)) = parse_stream_line(line) {
                                 chunk_content.push_str(&content);
@@ -406,10 +422,11 @@ impl LlmProvider for OllamaProvider {
                                     if let Some(c) = prompt_eval { input_tokens = Some(c); }
                                     if let Some(c) = eval { output_tokens = Some(c); }
                                 }
-                            } else if line.len() > 2 {
+                            } else {
                                 warn!("OLLAMA_STREAM_PARSE_FAIL | line_len={} | preview={}", line.len(), &line.chars().take(120).collect::<String>());
                             }
                         }
+                        // buf now contains a partial line — kept for the next call
 
                         if is_final {
                             let guard = shared_tc.lock().await;
