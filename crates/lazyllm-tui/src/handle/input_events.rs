@@ -240,6 +240,12 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
                 return Ok(false);
             }
             event::KeyCode::Char('a') => {
+                // Toggle: if popup is open, close it; if closed, open it.
+                // Safe during streaming: agent_action_buffer is append-only.
+                if tui.current_view == View::AgentActionPopup {
+                    tui.current_view = View::Normal;
+                    return Ok(false);
+                }
                 if tui.agent_action_buffer.is_empty() {
                     return Ok(false);
                 }

@@ -336,6 +336,12 @@ AppEvent::AgentLoopToolResult { tool_name, output, is_error, duration_ms, diff }
     }
     
     // Accumulate in buffer — user opens popup manually with 'a'
+    // Cap buffer at 50K chars to prevent OOM on long agent loops
+    const MAX_BUFFER: usize = 50_000;
+    if tui.agent_action_buffer.len() > MAX_BUFFER {
+        let keep = tui.agent_action_buffer.len() - MAX_BUFFER / 2;
+        tui.agent_action_buffer = tui.agent_action_buffer[keep..].to_string();
+    }
     let is_first = tui.agent_action_buffer.is_empty();
     tui.agent_action_buffer.push_str(&entry);
     if is_first {

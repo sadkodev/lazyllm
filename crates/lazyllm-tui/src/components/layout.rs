@@ -146,10 +146,13 @@ use crate::components::centered_rect;
         let visible_lines = inner.height as usize;
 
         // Pre-wrap long lines so nothing overflows
+        // Guard against inner_width=0 (tiny terminal) which would cause
+        // an infinite loop: boundary=0 means remaining never advances.
+        let safe_width = inner_width.max(1);
         let wrapped: Vec<Cow<str>> = content
             .lines()
             .flat_map(|line| {
-                if line.len() <= inner_width {
+                if line.len() <= safe_width {
                     vec![Cow::Borrowed(line)]
                 } else {
                     let mut parts = Vec::new();
@@ -157,11 +160,11 @@ use crate::components::centered_rect;
                     while !remaining.is_empty() {
                         let boundary = remaining
                             .char_indices()
-                            .take(inner_width + 1)
+                            .take(safe_width)
                             .last()
                             .map(|(i, _)| i)
                             .unwrap_or(remaining.len());
-                        let boundary = boundary.min(remaining.len());
+                        let boundary = boundary.min(remaining.len()).max(1);
                         parts.push(Cow::Owned(remaining[..boundary].to_string()));
                         remaining = &remaining[boundary..];
                     }
