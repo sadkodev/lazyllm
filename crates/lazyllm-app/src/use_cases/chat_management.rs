@@ -900,6 +900,7 @@ When asked to check for hardcoding: use read_file to inspect component files, th
         // Removing the is_small gate lets qwen3:4b and other small models use
         // native tool calling instead of simulating commands in text.
         let all_defs = self.get_tool_definitions();
+        tracing::info!("TOOL_DEFS | all_defs={}" , all_defs.len());
         let tool_definitions = match agent_mode.allowed_tools() {
             None => all_defs,
             Some(allowed) if allowed.is_empty() => Vec::new(),

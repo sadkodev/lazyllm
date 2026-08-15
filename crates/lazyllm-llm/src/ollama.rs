@@ -48,6 +48,8 @@ struct OllamaToolCallFunction {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 struct OllamaToolCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     #[serde(rename = "type", default = "default_tool_call_type")]
     r#type: String,
     function: OllamaToolCallFunction,
@@ -154,7 +156,9 @@ fn parse_stream_line(line: &str) -> Option<(String, Vec<OllamaToolCall>, bool, O
                     let func = item.get("function")?;
                     let name = func.get("name")?.as_str()?.to_string();
                     let arguments = func.get("arguments").cloned().unwrap_or(serde_json::Value::Object(serde_json::Map::new()));
+                    let id = item.get("id").and_then(|i| i.as_str()).map(|s| s.to_string());
                     Some(OllamaToolCall {
+                        id,
                         r#type: item.get("type").and_then(|t| t.as_str()).unwrap_or("function").to_string(),
                         function: OllamaToolCallFunction {
                             name,
@@ -284,6 +288,7 @@ impl LlmProvider for OllamaProvider {
 
             let ollama_tool_calls = msg.tool_calls.as_ref().map(|calls| {
                 calls.iter().map(|tc| OllamaToolCall {
+                    id: tc.id.clone(),
                     r#type: "function".to_string(),
                     function: OllamaToolCallFunction {
                         name: tc.name.clone(),
@@ -292,11 +297,15 @@ impl LlmProvider for OllamaProvider {
                 }).collect::<Vec<_>>()
             });
 
+            // For Tool messages, use tool_call_id if available
+            let tool_call_id = msg.tool_call_id.clone()
+                .or_else(|| msg.tool_calls.as_ref().and_then(|calls| calls.first().and_then(|c| c.id.clone())));
+
             OllamaMessage {
                 role,
                 content: msg.content.clone(),
                 tool_calls: ollama_tool_calls,
-                tool_call_id: msg.tool_call_id.clone(),
+                tool_call_id,
                 name: msg.tool_name.clone(),
             }
         }).collect();
@@ -431,6 +440,7 @@ impl LlmProvider for OllamaProvider {
                         if is_final {
                             let guard = shared_tc.lock().await;
                             chunk_tool_calls = guard.iter().map(|tc| NativeToolCall {
+                                id: tc.id.clone(),
                                 name: tc.function.name.clone(),
                                 arguments: tc.function.arguments.clone(),
                             }).collect();

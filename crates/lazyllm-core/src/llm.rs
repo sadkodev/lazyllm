@@ -19,6 +19,8 @@ pub struct ToolDefinition {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct NativeToolCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     pub arguments: serde_json::Value,
 }
