@@ -364,9 +364,14 @@ impl AgentLoop {
                         let is_error = result.is_error;
                         let full = result.output.clone();
                         let truncated = Self::truncate_tool_result(&full);
+                        // Find the original tool call to get its id
+                        let original_call = reads.iter().find(|c| c.name == name);
+                        let real_call_id = original_call
+                            .and_then(|c| c.id.clone())
+                            .unwrap_or_else(|| format!("call_{}", call_history.len()));
                         // Cache successful reads
                         if !is_error {
-                            let raw = reads.iter().find(|c| c.name == name)
+                            let raw = original_call
                                 .and_then(|c| c.arguments.get("file")
                                     .or_else(|| c.arguments.get("path"))
                                     .or_else(|| c.arguments.get("filepath"))
@@ -389,11 +394,10 @@ impl AgentLoop {
                             duration_ms: dur,
                             diff: None,
                         }).await;
-                        let call_id = format!("call_{}", call_history.len());
                         work.push(LlmMessage {
                             role: MessageRole::Tool,
                             content: if !is_error { full } else { result.output },
-                            tool_call_id: Some(call_id),
+                            tool_call_id: Some(real_call_id),
                             tool_name: Some(name.clone()),
                             tool_calls: None,
                         });

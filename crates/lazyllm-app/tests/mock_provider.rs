@@ -114,6 +114,7 @@ pub fn tool_call_chunk(tool_name: &str, args: Value) -> StreamChunk {
     StreamChunk {
         content: String::new(),
         tool_calls: vec![lazyllm_core::llm::NativeToolCall {
+                id: None,
             name: tool_name.to_string(),
             arguments: args,
         }],
@@ -128,6 +129,7 @@ pub fn text_and_tool_chunk(text: &str, tool_name: &str, args: Value) -> StreamCh
     StreamChunk {
         content: text.to_string(),
         tool_calls: vec![lazyllm_core::llm::NativeToolCall {
+                id: None,
             name: tool_name.to_string(),
             arguments: args,
         }],
