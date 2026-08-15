@@ -64,18 +64,22 @@ impl Tool for ShellCommandTool {
             )),
         };
 
+        // Build the full command string
         let mut full_cmd = input.command.clone();
         if !input.args.is_empty() {
             full_cmd.push(' ');
             full_cmd.push_str(&input.args.join(" "));
         }
 
-        let cmd_exe = match full_cmd.split_whitespace().next() {
-            Some(c) => c.to_string(),
-            None => return ToolResult::error(
+        tracing::info!("SHELL_CMD_INPUT | command={}", full_cmd);
+
+        // Classify risk using the command's first word
+        let cmd_exe = full_cmd.split_whitespace().next().unwrap_or("").to_string();
+        if cmd_exe.is_empty() {
+            return ToolResult::error(
                 "ERROR: Missing command. HINT: Provide a command, e.g. \"command\": \"ls -la\"."
-            ),
-        };
+            );
+        }
 
         let risk = lazyllm_core::guardian::Guardian::classify_command(&cmd_exe);
         if risk == RiskLevel::Critical || risk == RiskLevel::High {
@@ -85,14 +89,28 @@ impl Tool for ShellCommandTool {
             ));
         }
 
-        // Auto-ignore massive dirs if using 'tree'
-        if cmd_exe == "tree" && !full_cmd.contains("-I") {
-            full_cmd = format!("{} -I 'node_modules|.git|dist|.astro|.cache|__pycache__|*.pyc|.next|build|.env*|.obsidian|target' --dirsfirst", full_cmd);
+        // Add reasonable defaults for tree
+        let mut effective_cmd = full_cmd.clone();
+        if cmd_exe == "tree" {
+            let has_L = effective_cmd.contains(" -L ") || effective_cmd.ends_with(" -L") || effective_cmd.contains(" -L3") || effective_cmd.contains(" -L=");
+            let has_I = effective_cmd.contains(" -I ");
+            if !has_L {
+                effective_cmd.push_str(" -L 3");
+            }
+            if !has_I {
+                effective_cmd.push_str(" -I 'target|.git|node_modules|dist|build|.next|.astro|__pycache__|.cache|.env*'");
+            }
+            effective_cmd.push_str(" --dirsfirst");
         }
 
+        tracing::info!("SHELL_CMD_FINAL | effective_cmd={}", effective_cmd);
+
+        // Use /bin/sh -c to support shell operators (&&, ||, |, >, ;)
+        // The Guardian blocks dangerous commands (rm -rf, sudo, etc.)
+        // so running through sh is safe.
         let output = match Command::new("/bin/sh")
             .arg("-c")
-            .arg(&full_cmd)
+            .arg(&effective_cmd)
             .current_dir(root_path)
             .output()
             .await
@@ -141,7 +159,7 @@ impl TypedTool for ShellCommandTool {
     const NAME: &'static str = "shell_command";
     type Args = ShellCommandInput;
     type Output = ShellCommandOutput;
-    type Error = ToolResult; // Reuse ToolResult for TypedTool error
+    type Error = ToolResult;
 
     fn description(&self) -> &str { "Executes a shell command in the project root. Returns stdout, stderr, and exit code." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::High }
