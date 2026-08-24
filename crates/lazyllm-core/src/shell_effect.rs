@@ -1,0 +1,224 @@
+use crate::shell_lex::{tokenize_argv, ArgvToken, Argv, has_shell_metachar, redirection_kind};
+
+pub const MAX_COMMAND_BYTES: usize = 8 * 1024;
+pub const MAX_LS_OPERANDS: usize = 64;
+pub const MAX_GIT_PATHSPECS: usize = 64;
+pub const MAX_LINE_COUNT: usize = 10_000;
+pub const MAX_GIT_LOG_COUNT: usize = 1_000;
+pub const MAX_DIRECT_PIPELINE_STAGES: usize = 8;
+
+pub fn known_reversible_auto_command(command: &str, background: bool) -> bool {
+    if background { return false; }
+    let trimmed = command.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_COMMAND_BYTES { return false; }
+    if trimmed.contains('\n') || trimmed.contains('\r') { return false; }
+
+    let argv = match tokenize_argv(trimmed) {
+        Ok(a) => a,
+        Err(_) => return false,
+    };
+    if argv.tokens.is_empty() { return false; }
+
+    let mut stage_start = 0usize;
+    let mut index = 0usize;
+    while index <= argv.tokens.len() {
+        let at_end = index == argv.tokens.len();
+        if !at_end && argv.tokens[index].value != "&&" {
+            if is_unsupported_auto_control_operator(&argv.tokens[index]) { return false; }
+            index += 1;
+            continue;
+        }
+        if !reversible_auto_stage(&argv.tokens[stage_start..index]) { return false; }
+        stage_start = index + 1;
+        index += 1;
+    }
+    true
+}
+
+fn is_unsupported_auto_operator(token: &ArgvToken) -> bool {
+    is_unsupported_auto_control_operator(token)
+        || (!token.quoted && redirection_kind(&token.value).is_some())
+}
+
+fn is_unsupported_auto_control_operator(token: &ArgvToken) -> bool {
+    if token.quoted { return false; }
+    if token.value == "&&" { return false; }
+    matches!(token.value.as_str(), "|" | "||" | "&" | ";" | "(" | ")" | "{" | "}")
+}
+
+fn token_has_dynamic_shell_syntax(raw: &str) -> bool {
+    for ch in raw.bytes() {
+        match ch {
+            b'$' | b'`' | b'*' | b'?' | b'[' | b'~' | b'\n' | b'\r' | b';' | b'(' | b')' | b'{' | b'}' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn is_version_flag(value: &str) -> bool {
+    value == "-v" || value == "--version"
+}
+
+fn all_operands(tokens: &[ArgvToken]) -> bool {
+    tokens.iter().all(|t| !t.value.is_empty() && !t.value.starts_with('-'))
+}
+
+fn reversible_auto_stage(raw_tokens: &[ArgvToken]) -> bool {
+    let mut tokens = raw_tokens;
+
+    if tokens.len() >= 3
+        && !tokens[tokens.len() - 3].quoted
+        && !tokens[tokens.len() - 2].quoted
+        && !tokens[tokens.len() - 1].quoted
+        && tokens[tokens.len() - 3].value == "2"
+        && tokens[tokens.len() - 2].value == ">&"
+        && tokens[tokens.len() - 1].value == "1"
+    {
+        tokens = &tokens[..tokens.len() - 3];
+    }
+    if tokens.is_empty() { return false; }
+    for token in tokens {
+        if is_unsupported_auto_operator(token) || token_has_dynamic_shell_syntax(&token.raw) {
+            return false;
+        }
+    }
+
+    let executable = &tokens[0].value;
+    let words = &tokens[1..];
+
+    if executable == "node" {
+        return words.len() == 1 && is_version_flag(&words[0].value);
+    }
+    if executable == "which" {
+        return !words.is_empty() && all_operands(words);
+    }
+    if executable == "git" { return reversible_git(words); }
+    if executable == "npm" { return reversible_npm(words); }
+    if executable == "bun" || executable == "pnpm" || executable == "yarn" {
+        return reversible_package_runner(words);
+    }
+    if executable == "zig" {
+        return !words.is_empty() && words[0].value == "build";
+    }
+    if executable == "cargo" {
+        return !words.is_empty() && matches!(words[0].value.as_str(), "build" | "test" | "check" | "clippy");
+    }
+    false
+}
+
+fn reversible_git(words: &[ArgvToken]) -> bool {
+    if words.is_empty() { return false; }
+    let subcommand = &words[0].value;
+    if subcommand == "status" { return true; }
+    if subcommand == "remote" {
+        return words.len() == 2 && words[1].value == "-v";
+    }
+    if subcommand == "worktree" {
+        return words.len() >= 2 && words[1].value == "list";
+    }
+    if subcommand == "fetch" {
+        for word in &words[1..] {
+            if word.value == "--prune" || word.value == "-p" || word.value == "--prune-tags" {
+                return false;
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn reversible_npm(words: &[ArgvToken]) -> bool {
+    if words.len() == 1 && is_version_flag(&words[0].value) { return true; }
+    if words.is_empty() { return false; }
+    let subcommand = &words[0].value;
+    if matches!(subcommand.as_str(), "install" | "i" | "ci" | "test") {
+        return !has_global_package_flag(&words[1..]);
+    }
+    subcommand == "run" && words.len() >= 2
+}
+
+fn reversible_package_runner(words: &[ArgvToken]) -> bool {
+    if words.len() == 1 && is_version_flag(&words[0].value) { return true; }
+    if words.is_empty() { return false; }
+    let subcommand = &words[0].value;
+    if matches!(subcommand.as_str(), "install" | "test") {
+        return !has_global_package_flag(&words[1..]);
+    }
+    subcommand == "run" && words.len() >= 2
+}
+
+fn has_global_package_flag(words: &[ArgvToken]) -> bool {
+    words.iter().any(|w| {
+        w.value == "-g" || w.value == "--global" || w.value == "--location"
+        || w.value == "--location=global" || w.value == "--prefix"
+        || w.value.starts_with("--prefix=")
+    })
+}
+
+pub fn is_pipe_allowed(executable: &str) -> bool {
+    matches!(executable,
+        "find" | "grep" | "rg" | "fd" | "sed" | "awk" | "cut" | "wc" |
+        "sort" | "uniq" | "tr" | "head" | "tail" | "tee" | "less" | "more" |
+        "xargs" | "cat" | "strings" | "xxd" | "hexdump" | "file" |
+        "ls" | "tree" | "git" | "diff" | "comm" | "join" | "paste" |
+        "column" | "rev" | "fold" | "fmt" | "pr" | "nl" | "od" |
+        "basename" | "dirname" | "realpath" | "readlink" | "stat" |
+        "du" | "df" | "wc" | "sum" | "cksum" | "md5sum" | "sha256sum" |
+        "date" | "cal" | "uptime" | "who" | "w" | "id" | "env" |
+        "printenv" | "pwd" | "echo" | "printf" | "true" | "false" |
+        "test" | "[" | "seq" | "shuf" | "rand" | "factor" |
+        "cargo" | "rustc" | "npm" | "npx" | "node" | "deno" |
+        "bun" | "pnpm" | "yarn" | "zig" | "python" | "python3" |
+        "pip" | "pip3" | "go" | "java" | "javac" | "gradle" |
+        "mvn" | "make" | "cmake" | "ninja"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_reversible_commands() {
+        assert!(known_reversible_auto_command("node -v", false));
+        assert!(known_reversible_auto_command("node -v && npm -v", false));
+        assert!(known_reversible_auto_command("git status --short --branch", false));
+        assert!(known_reversible_auto_command("git remote -v", false));
+        assert!(known_reversible_auto_command("git worktree list --porcelain", false));
+        assert!(known_reversible_auto_command("git fetch origin main", false));
+        assert!(known_reversible_auto_command("npm install 2>&1", false));
+        assert!(known_reversible_auto_command("npm run dev", false));
+        assert!(known_reversible_auto_command("zig build test", false));
+        assert!(known_reversible_auto_command("bun test", false));
+        assert!(known_reversible_auto_command("cargo build", false));
+        assert!(known_reversible_auto_command("cargo test", false));
+        assert!(known_reversible_auto_command("cargo clippy", false));
+    }
+
+    #[test]
+    fn test_non_reversible_commands() {
+        assert!(!known_reversible_auto_command("rm -rf .", false));
+        assert!(!known_reversible_auto_command("git rm -r netlify", false));
+        assert!(!known_reversible_auto_command("git push origin HEAD", false));
+        assert!(!known_reversible_auto_command("cat ~/.ssh/id_rsa", false));
+        assert!(!known_reversible_auto_command("sh -c 'npm install'", false));
+        assert!(!known_reversible_auto_command("npm install --prefix=/tmp/global", false));
+        assert!(!known_reversible_auto_command("npm install --location global", false));
+        assert!(!known_reversible_auto_command("git fetch --prune origin", false));
+        assert!(!known_reversible_auto_command("npm run dev", true));
+        assert!(!known_reversible_auto_command("find . -delete", false));
+    }
+
+    #[test]
+    fn test_pipe_allowed() {
+        assert!(is_pipe_allowed("find"));
+        assert!(is_pipe_allowed("grep"));
+        assert!(is_pipe_allowed("rg"));
+        assert!(is_pipe_allowed("sed"));
+        assert!(is_pipe_allowed("fd"));
+        assert!(!is_pipe_allowed("rm"));
+        assert!(!is_pipe_allowed("sudo"));
+        assert!(!is_pipe_allowed("curl"));
+    }
+}

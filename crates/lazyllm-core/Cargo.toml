@@ -24,6 +24,7 @@ dirs.workspace = true
 rusqlite.workspace = true
 rand.workspace = true
 sha2 = "0.10"
+shlex = "1"
 rmcp.workspace = true
 
 

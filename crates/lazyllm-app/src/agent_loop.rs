@@ -12,6 +12,9 @@ use lazyllm_core::events::{AppEvent, PermissionResponse};
 use lazyllm_core::mode::AgentMode;
 use lazyllm_core::permissions::ToolPermissions;
 use crate::agent_hook::{AgentHook, HookAction, ChunkHookAction, ToolHookAction, ResultHookAction};
+use crate::agents::critic::CriticAgent;
+use crate::loop_guard::{LoopGuard, LoopCheck};
+use std::sync::Mutex;
 
 const MAX_TOOL_ITERATIONS: usize = 10;
 const TOOL_RESULT_MAX_CHARS: usize = 50000;
@@ -21,11 +24,23 @@ pub struct AgentLoop {
     max_iterations: usize,
     max_tokens_per_iteration: u32,
     hook: Option<Box<dyn AgentHook>>,
+    critic_enabled: bool,
+    max_critic_retries: u32,
+    max_total_tokens: Option<u64>,
+    loop_guard: Mutex<LoopGuard>,
 }
 
 impl AgentLoop {
     pub fn new() -> Self {
-        Self { max_iterations: MAX_TOOL_ITERATIONS, max_tokens_per_iteration: 4096, hook: None }
+        Self {
+            max_iterations: MAX_TOOL_ITERATIONS,
+            max_tokens_per_iteration: 4096,
+            hook: None,
+            critic_enabled: false,
+            max_critic_retries: 0,
+            max_total_tokens: None,
+            loop_guard: Mutex::new(LoopGuard::default_config()),
+        }
     }
 
     pub fn with_hook(mut self, hook: Box<dyn AgentHook>) -> Self {
@@ -40,6 +55,20 @@ impl AgentLoop {
 
     pub fn with_max_iterations(mut self, max: usize) -> Self {
         self.max_iterations = max;
+        self
+    }
+
+    /// Enable CriticAgent validation with up to `max_retries` re-runs on failure.
+    pub fn with_critic(mut self, max_retries: u32) -> Self {
+        self.critic_enabled = true;
+        self.max_critic_retries = max_retries;
+        self
+    }
+
+    /// Enforce a total token budget across all iterations.
+    /// If exceeded, the loop terminates with `terminated_reason: "BudgetExceeded"`.
+    pub fn with_token_budget(mut self, max_tokens: u64) -> Self {
+        self.max_total_tokens = Some(max_tokens);
         self
     }
 
@@ -167,6 +196,26 @@ impl AgentLoop {
             if let Some(_err) = partial_error {
                 if iteration_content.is_empty() && iteration_tool_calls.is_empty() {
                     return Err(LlmError::Transient("Stream error with no content or tool calls received".into()));
+                }
+            }
+
+            // ── CostGuard: check total token budget ──
+            if let Some(budget) = self.max_total_tokens {
+                let total = total_input_tokens + total_output_tokens;
+                if total > budget {
+                    warn!("AGENT_LOOP_BUDGET_EXCEEDED | total={} | budget={}", total, budget);
+                    final_content = format!("[BudgetExceeded] Token budget exhausted ({} > {}). Forcing final summary.", total, budget);
+                    match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
+                        Ok(summary) => { final_content = summary; }
+                        Err(_) => {}
+                    }
+                    return Ok(AgentLoopResult {
+                        content: final_content,
+                        messages: std::mem::take(work),
+                        input_tokens: total_input_tokens,
+                        output_tokens: total_output_tokens,
+                        terminated_reason: Some("BudgetExceeded".to_string()),
+                    });
                 }
             }
 
@@ -396,11 +445,31 @@ impl AgentLoop {
                         }).await;
                         work.push(LlmMessage {
                             role: MessageRole::Tool,
-                            content: if !is_error { full } else { result.output },
+                            content: if !is_error { full.clone() } else { result.output.clone() },
                             tool_call_id: Some(real_call_id),
                             tool_name: Some(name.clone()),
                             tool_calls: None,
                         });
+
+                        // ── LoopGuard: register read-tool execution ──
+                        let input_str = serde_json::to_string(
+                            &reads.iter().find(|c| c.name == name)
+                                .map(|c| c.arguments.clone()).unwrap_or_default()
+                        ).unwrap_or_default();
+                        let loop_check = self.loop_guard.lock().unwrap().register(
+                            &name,
+                            &input_str,
+                            &full,
+                            None,
+                        );
+                        if loop_check.is_loop() {
+                            warn!("AGENT_LOOP_GUARD | {} — {}", name, loop_check.to_message());
+                            work.push(LlmMessage {
+                                role: MessageRole::System,
+                                content: loop_check.to_message(),
+                                tool_call_id: None, tool_name: None, tool_calls: None,
+                            });
+                        }
                     }
                 }
 
@@ -615,6 +684,26 @@ impl AgentLoop {
                 }).await;
 
                 let agent_content = if !is_error { full_output } else { output };
+
+                // ── LoopGuard: register write-tool execution ──
+                {
+                    let input_str = serde_json::to_string(&call.arguments).unwrap_or_default();
+                    let loop_check = self.loop_guard.lock().unwrap().register(
+                        &call.name,
+                        &input_str,
+                        &agent_content,
+                        None,
+                    );
+                    if loop_check.is_loop() {
+                        warn!("AGENT_LOOP_GUARD | {} — {}", call.name, loop_check.to_message());
+                        work.push(LlmMessage {
+                            role: MessageRole::System,
+                            content: loop_check.to_message(),
+                            tool_call_id: None, tool_name: None, tool_calls: None,
+                        });
+                    }
+                }
+
                 if let Some(ref hook) = self.hook {
                     match hook.on_tool_result(&call.name, &agent_content, is_error, duration_ms) {
                         ResultHookAction::Suppress => {},
@@ -675,12 +764,88 @@ impl AgentLoop {
             output_tokens: total_output_tokens as u32,
         }).await;
 
+        // ── CriticAgent validation (P0.1) ──
+        // If critic is enabled, validate the final output. If validation fails
+        // and retries remain, inject feedback and re-run the loop.
+        if self.critic_enabled && !final_content.trim().is_empty() {
+            let mut critic_retries = 0u32;
+            let mut critic_feedback = String::new();
+
+            loop {
+                let validation = CriticAgent::validate(
+                    "Final agent response",
+                    &final_content,
+                    provider,
+                ).await;
+
+                match validation {
+                    Ok(vr) if vr.passed => {
+                        info!("AGENT_LOOP_CRITIC | passed");
+                        break;
+                    }
+                    Ok(vr) => {
+                        if critic_retries >= self.max_critic_retries {
+                            warn!("AGENT_LOOP_CRITIC | failed (retry {}/{}) — accepting: {}", critic_retries, self.max_critic_retries, vr.feedback);
+                            break;
+                        }
+                        critic_retries += 1;
+                        critic_feedback = vr.feedback.clone();
+                        warn!("AGENT_LOOP_CRITIC | failed ({}/{}) — re-running with feedback: {}", critic_retries, self.max_critic_retries, vr.feedback);
+                        // Inject feedback as a user message and re-run
+                        work.push(LlmMessage {
+                            role: MessageRole::User,
+                            content: format!("Your previous response was rejected by the critic: {}. Please revise and provide a corrected response.", vr.feedback),
+                            tool_call_id: None, tool_name: None, tool_calls: None,
+                        });
+                        // Re-run with a fresh mini-loop (1 iteration, no tools)
+                        let rerun_request = LlmRequest {
+                            messages: chat_history.iter().chain(work.iter()).cloned().collect(),
+                            max_tokens: self.max_tokens_per_iteration,
+                            temperature: 0.3,
+                            tools: None,
+                            tool_choice: None,
+                            thinking: true,
+                        };
+                        match provider.generate_response_stream(&rerun_request).await {
+                            Ok(stream) => {
+                                let mut new_content = String::new();
+                                let mut stream = Box::pin(stream);
+                                while let Some(chunk_res) = stream.next().await {
+                                    if let Ok(chunk) = chunk_res {
+                                        if !chunk.content.is_empty() {
+                                            new_content.push_str(&chunk.content);
+                                            let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content)).await;
+                                        }
+                                        if let Some(inp) = chunk.input_tokens { total_input_tokens += inp; }
+                                        if let Some(out) = chunk.output_tokens { total_output_tokens += out; }
+                                    }
+                                }
+                                if !new_content.is_empty() {
+                                    final_content = new_content;
+                                }
+                            }
+                            Err(e) => {
+                                warn!("AGENT_LOOP_CRITIC_RERUN_ERR | {}", e);
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!("AGENT_LOOP_CRITIC_ERR | {} — skipping critic", e);
+                        break;
+                    }
+                }
+            }
+            let _ = critic_feedback; // suppress unused warning
+        }
+
         if let Some(ref hook) = self.hook {
             let result = AgentLoopResult {
-                content: final_content,
+                content: final_content.clone(),
                 messages: std::mem::take(work),
                 input_tokens: total_input_tokens,
                 output_tokens: total_output_tokens,
+                terminated_reason: None,
             };
             if let HookAction::Terminate { .. } = hook.on_loop_complete(&result) {
                 Ok(result)
@@ -693,6 +858,7 @@ impl AgentLoop {
                 messages: std::mem::take(work),
                 input_tokens: total_input_tokens,
                 output_tokens: total_output_tokens,
+                terminated_reason: None,
             })
         }
     }
@@ -768,4 +934,5 @@ pub struct AgentLoopResult {
     pub messages: Vec<LlmMessage>,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub terminated_reason: Option<String>,
 }

@@ -316,7 +316,7 @@ impl LlmProvider for OllamaProvider {
             num_predict: Some(request.max_tokens),
             top_p: if is_gemma4 { Some(0.95) } else { None },
             top_k: if is_gemma4 { Some(64) } else { None },
-            thinking: if request.thinking { Some(true) } else { None },
+            thinking: if request.thinking { Some(true) } else { Some(false) },
         };
 
         let ollama_tools = request.tools.as_ref().map(|defs| {
