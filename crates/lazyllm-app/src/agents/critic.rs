@@ -47,11 +47,11 @@ Rules:
                 tool_name: None,
                 tool_calls: None,
             }],
-            max_tokens: 256,
+            max_tokens: 512,
             temperature: 0.1,
             tools: None,
             tool_choice: None,
-        thinking: true,
+        thinking: false,
         };
 
         let stream = provider.generate_response_stream(&request).await
@@ -65,6 +65,10 @@ Rules:
                 output.push_str(&chunk.content);
             }
         }
+
+        // Strip thinking blocks — some models (qwen3) emit <think>...</think>
+        // that consume all tokens without producing visible content.
+        let output = lazyllm_core::text_utils::strip_thinking_blocks(&output).0;
 
         if output.trim().is_empty() {
             return Err("Critic produced empty output".to_string());
