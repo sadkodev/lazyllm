@@ -1413,6 +1413,7 @@ dependencies = [
  "serde_json",
  "serde_yml",
  "sha2",
+ "shlex",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

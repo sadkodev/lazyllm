@@ -2,10 +2,17 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::process::Stdio;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tracing::info;
 
 use lazyllm_core::security::RiskLevel;
-use crate::tool_trait::{Tool, ToolResult};
+use lazyllm_core::guardian::Guardian;
+use lazyllm_core::shell_resolver;
+use lazyllm_core::shell_classify;
+use lazyllm_core::shell_effect;
+use lazyllm_core::tool::{Tool, ToolResult};
 use lazyllm_core::typed_tool::TypedTool;
 use crate::field_aliases::normalize_field_aliases;
 
@@ -15,22 +22,22 @@ pub struct ShellCommandTool;
 pub struct ShellCommandInput {
     command: String,
     #[serde(default)]
+    stdin: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+    #[serde(default)]
     args: Vec<String>,
 }
 
 #[async_trait]
 impl Tool for ShellCommandTool {
-    fn name(&self) -> &str {
-        "shell_command"
-    }
+    fn name(&self) -> &str { "shell_command" }
 
     fn description(&self) -> &str {
-        "Executes a shell command in the project root and returns the output (stdout/stderr)."
+        "Executes a shell command in the project root. Supports pipes (|), redirects (>, <, >>), operators (&&, ||, ;), and stdin. Returns structured output with exit_code, stdout, and stderr separated."
     }
 
-    fn risk_level(&self) -> RiskLevel {
-        RiskLevel::High
-    }
+    fn risk_level(&self) -> RiskLevel { RiskLevel::High }
 
     fn input_schema(&self) -> Value {
         json!({
@@ -38,7 +45,15 @@ impl Tool for ShellCommandTool {
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "Shell command to run. Can include arguments, pipes, redirects. Example: 'grep -r pattern src/'"
+                    "description": "Shell command to run. Supports pipes (find . -name '*.rs' | wc -l), redirects (echo hi > file.txt), operators (cmd1 && cmd2), and all standard shell syntax."
+                },
+                "stdin": {
+                    "type": "string",
+                    "description": "Optional data to pipe to the command's stdin. Example: {\"stdin\": \"hello world\"} with command \"sed 's/h/H/'\" pipes 'hello world' into sed."
+                },
+                "timeout_secs": {
+                    "type": "integer",
+                    "description": "Optional timeout in seconds. Default 30."
                 },
                 "args": {
                     "type": "array",
@@ -59,88 +74,119 @@ impl Tool for ShellCommandTool {
         let input: ShellCommandInput = match serde_json::from_value(input) {
             Ok(i) => i,
             Err(e) => return ToolResult::error(format!(
-                "ERROR: Invalid input: {}. HINT: Use format: {{\"name\": \"shell_command\", \"input\": {{\"command\": \"ls -la\", \"args\": []}}}}",
+                "ERROR: Invalid input: {}. HINT: Use format: {{\"command\": \"ls -la\", \"stdin\": \"optional\", \"args\": []}}",
                 e
             )),
         };
 
-        // Use shlex to properly split the command string into arguments,
-        // handling single and double quotes. This fixes tree -I 'pattern|pattern'
-        // where split_whitespace would keep the quotes as part of the argument.
-        tracing::info!("SHELL_CMD_INPUT | command={}", input.command);
-        let mut parts: Vec<String> = match shlex::split(&input.command) {
-            Some(p) if !p.is_empty() => p,
-            _ => return ToolResult::error(
-                "ERROR: Missing or invalid command. HINT: Provide a command, e.g. \"command\": \"ls -la\"."
-            ),
-        };
-        tracing::info!("SHELL_CMD_PARTS | {:?}", parts);
-        let cmd_exe = parts[0].clone();
+        info!("SHELL_CMD_INPUT | command={}", input.command);
 
-        // Add reasonable defaults for tree if not provided.
-        // Prevents massive output (13208+ files) that truncates at 100K chars.
-        if cmd_exe == "tree" {
-            let has_L = parts.iter().any(|p| p == "-L" || p.starts_with("-L"));
-            let has_I = parts.iter().any(|p| p == "-I" || p.starts_with("-I"));
-            if !has_L {
-                parts.push("-L".to_string());
-                parts.push("3".to_string());
-            }
-            if !has_I {
-                parts.push("-I".to_string());
-                parts.push("target|.git|node_modules|dist|build|.next|.astro|__pycache__|.cache|.env*".to_string());
-            }
+        let mut full_command = input.command.clone();
+        if !input.args.is_empty() {
+            full_command.push(' ');
+            full_command.push_str(&input.args.join(" "));
         }
 
-        let risk = lazyllm_core::guardian::Guardian::classify_command(&cmd_exe);
+        let base_cmd = shell_classify::base_command_token(&full_command)
+            .unwrap_or_else(|| {
+                full_command.split_whitespace().next().unwrap_or("").to_string()
+            });
+
+        let risk = Guardian::classify_command(&full_command);
         if risk == RiskLevel::Critical || risk == RiskLevel::High {
             return ToolResult::error(format!(
-                "ERROR: Command '{}' blocked for safety (risk: {:?}). HINT: Use shell_command with safer alternatives.",
-                cmd_exe, risk
+                "ERROR: Command '{}' blocked for safety (risk: {:?}). HINT: Use safer alternatives.",
+                base_cmd, risk
             ));
         }
 
-        let mut cmd_args: Vec<String> = parts[1..].to_vec();
-        cmd_args.extend(input.args.iter().cloned());
+        if base_cmd == "tree" && !full_command.contains("-L") {
+            full_command = format!("{} -L 3 -I 'target|.git|node_modules|dist|build|.next|.astro|__pycache__|.cache|.env*' --dirsfirst", full_command);
+        }
 
-        tracing::info!("SHELL_CMD_FINAL | cmd_exe={} args={:?} root_path={}", cmd_exe, cmd_args, root_path.display());
-        let cmd_args_refs: Vec<&str> = cmd_args.iter().map(|s| s.as_str()).collect();
-        let output = match Command::new(&cmd_exe)
-            .args(&cmd_args_refs)
-            .current_dir(root_path)
-            .output()
-            .await
-        {
-            Ok(o) => o,
+        info!("SHELL_CMD_RESOLVED | base={} risk={:?} full={}", base_cmd, risk, &full_command[..full_command.len().min(200)]);
+
+        let invocation = match if input.stdin.is_some() {
+            shell_resolver::resolve_with_stdin(&full_command, input.stdin.as_ref().unwrap())
+        } else {
+            shell_resolver::resolve(&full_command)
+        } {
+            Ok(inv) => inv,
+            Err(e) => return ToolResult::error(format!("ERROR: Command resolution failed: {}", e)),
+        };
+
+        if invocation.use_shell {
+            info!("SHELL_CMD_MODE | sh -c (pipes/operators detected)");
+        } else {
+            info!("SHELL_CMD_MODE | exec form (safe, no shell)");
+        }
+
+        let timeout_secs = input.timeout_secs.unwrap_or(30);
+
+        let mut cmd = Command::new(&invocation.argv[0]);
+        if invocation.argv.len() > 1 {
+            cmd.args(&invocation.argv[1..]);
+        }
+        cmd.current_dir(root_path);
+        cmd.stdin(if invocation.stdin_script.is_some() { Stdio::piped() } else { Stdio::null() });
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+
+        let start = std::time::Instant::now();
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
             Err(e) => return ToolResult::error(format!(
-                "ERROR: Could not start '{}'. Reason: {}.", cmd_exe, e
+                "ERROR: Could not start '{}'. Reason: {}.",
+                invocation.argv[0], e
             )),
         };
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(stdin_data) = &invocation.stdin_script {
+            if let Some(mut stdin_pipe) = child.stdin.take() {
+                if let Err(e) = stdin_pipe.write_all(stdin_data.as_bytes()).await {
+                    return ToolResult::error(format!("ERROR: Failed to write stdin: {}", e));
+                }
+            }
+        }
 
-        if output.status.success() {
-            ToolResult::success(stdout.to_string())
+        let result = match tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs),
+            child.wait_with_output(),
+        ).await {
+            Ok(Ok(output)) => output,
+            Ok(Err(e)) => return ToolResult::error(format!(
+                "ERROR: Command failed: {}", e
+            )),
+            Err(_) => return ToolResult::error(format!(
+                "ERROR: Command timed out after {}s", timeout_secs
+            )),
+        };
+
+        let duration_ms = start.elapsed().as_millis() as u64;
+        let exit_code = result.status.code().unwrap_or(-1);
+        let stdout = String::from_utf8_lossy(&result.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&result.stderr).to_string();
+
+        info!(
+            "SHELL_CMD_DONE | exit={} | stdout={}b | stderr={}b | dur={}ms | shell={}",
+            exit_code, stdout.len(), stderr.len(), duration_ms, invocation.use_shell
+        );
+
+        if result.status.success() {
+            ToolResult::success_with_streams(stdout, stderr, exit_code, duration_ms)
         } else {
-            let code = output.status.code().unwrap_or(-1);
             if stdout.is_empty() && stderr.is_empty() {
                 ToolResult::error(format!(
-                    "ERROR: Command exited with code {}. No output. HINT: The command may not exist, has a syntax error, or lacks permissions. Try running with --help or check the command name.",
-                    code
+                    "exit_code={}\nstdout_bytes=0\nstderr_bytes=0\n--- stderr ---\n(no output — command may not exist or has a syntax error)",
+                    exit_code
                 ))
             } else {
-                ToolResult::error(format!(
-                    "ERROR: Command exited with code {}. STDOUT:\n{}\nSTDERR:\n{}",
-                    code, stdout, stderr
-                ))
+                ToolResult::error_with_streams(stdout, stderr, exit_code, duration_ms)
             }
         }
     }
 }
-
-
-// ── TypedTool implementation ──
 
 #[derive(Debug, Serialize)]
 pub struct ShellCommandOutput {
@@ -155,38 +201,22 @@ impl TypedTool for ShellCommandTool {
     const NAME: &'static str = "shell_command";
     type Args = ShellCommandInput;
     type Output = ShellCommandOutput;
-    type Error = ToolResult; // Reuse ToolResult for TypedTool error
+    type Error = ToolResult;
 
-    fn description(&self) -> &str { "Executes a shell command in the project root. Returns stdout, stderr, and exit code." }
+    fn description(&self) -> &str { "Executes a shell command. Returns stdout, stderr, and exit code." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::High }
     fn input_schema(&self) -> Value {
         json!({ "type": "object", "properties": { "command": { "type": "string" } }, "required": ["command"] })
     }
 
     async fn execute(&self, args: Self::Args, root_path: &Path) -> Result<Self::Output, Self::Error> {
-        use tokio::process::Command;
-        let parts: Vec<&str> = args.command.split_whitespace().collect();
-        let (cmd, rest_args) = if parts.is_empty() {
-            return Err(ToolResult::error("ERROR: Empty command".to_string()));
-        } else {
-            (parts[0], &parts[1..])
-        };
-
-        let mut full_args: Vec<&str> = rest_args.to_vec();
-        full_args.extend(args.args.iter().map(|s| s.as_str()));
-
-        let output = Command::new(cmd)
-            .args(&full_args)
-            .current_dir(root_path)
-            .output()
-            .await
-            .map_err(|e| ToolResult::error(format!("ERROR: Command '{}' not found or failed: {}", cmd, e)))?;
-
+        let input_val = serde_json::to_value(&args).unwrap_or(json!({}));
+        let result = Tool::execute(self, input_val, root_path).await;
         Ok(ShellCommandOutput {
-            success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-            exit_code: output.status.code().unwrap_or(-1),
+            success: !result.is_error,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            exit_code: result.exit_code.unwrap_or(-1),
         })
     }
 }

@@ -6,30 +6,114 @@ use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct ToolResult {
-    pub output: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<u64>,
     pub is_error: bool,
+    pub output: String,
+}
+
+const MAX_OUTPUT: usize = 100_000;
+
+fn truncate_output(s: &mut String) {
+    if s.len() > MAX_OUTPUT {
+        let mut new_len = MAX_OUTPUT;
+        while new_len > 0 && !s.is_char_boundary(new_len) {
+            new_len -= 1;
+        }
+        s.truncate(new_len);
+        s.push_str("\n\n[TRUNCATED: Output too long...]");
+    }
+}
+
+fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>, is_error: bool) -> String {
+    let mut out = String::new();
+    if let Some(code) = exit_code {
+        out.push_str(&format!("exit_code={}\n", code));
+    }
+    out.push_str(&format!("stdout_bytes={}\n", stdout.len()));
+    out.push_str(&format!("stderr_bytes={}\n", stderr.len()));
+    if !stdout.is_empty() {
+        out.push_str("--- stdout ---\n");
+        out.push_str(stdout);
+        out.push('\n');
+    }
+    if !stderr.is_empty() {
+        out.push_str("--- stderr ---\n");
+        out.push_str(stderr);
+        out.push('\n');
+    }
+    if stdout.is_empty() && stderr.is_empty() && is_error {
+        out.push_str("(no output)\n");
+    }
+    out
 }
 
 impl ToolResult {
     pub fn success(output: impl Into<String>) -> Self {
-        let mut out = output.into();
-        let max_len = 100_000;
-        if out.len() > max_len {
-            let mut new_len = max_len;
-            while new_len > 0 && !out.is_char_boundary(new_len) {
-                new_len -= 1;
-            }
-            out.truncate(new_len);
-            out.push_str("\n\n[TRUNCATED: Output too long...]");
+        let stdout = output.into();
+        let mut stdout_truncated = stdout.clone();
+        truncate_output(&mut stdout_truncated);
+        let output_field = if stdout.is_empty() {
+            format_output(&stdout_truncated, "", Some(0), false)
+        } else {
+            stdout_truncated.clone()
+        };
+        Self {
+            stdout: stdout_truncated,
+            stderr: String::new(),
+            exit_code: Some(0),
+            duration_ms: None,
+            is_error: false,
+            output: output_field,
         }
-        Self { output: out, is_error: false }
+    }
+
+    pub fn success_with_streams(stdout: impl Into<String>, stderr: impl Into<String>, exit_code: i32, duration_ms: u64) -> Self {
+        let mut stdout = stdout.into();
+        let mut stderr = stderr.into();
+        truncate_output(&mut stdout);
+        truncate_output(&mut stderr);
+        let formatted = format_output(&stdout, &stderr, Some(exit_code), false);
+        Self {
+            stdout: stdout.clone(),
+            stderr,
+            exit_code: Some(exit_code),
+            duration_ms: Some(duration_ms),
+            is_error: false,
+            output: formatted,
+        }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
-        Self { output: message.into(), is_error: true }
+        let msg = message.into();
+        Self {
+            stdout: String::new(),
+            stderr: msg.clone(),
+            exit_code: None,
+            duration_ms: None,
+            is_error: true,
+            output: msg,
+        }
+    }
+
+    pub fn error_with_streams(stdout: impl Into<String>, stderr: impl Into<String>, exit_code: i32, duration_ms: u64) -> Self {
+        let mut stdout = stdout.into();
+        let mut stderr = stderr.into();
+        truncate_output(&mut stdout);
+        truncate_output(&mut stderr);
+        let formatted = format_output(&stdout, &stderr, Some(exit_code), true);
+        Self {
+            stdout: stdout.clone(),
+            stderr: stderr.clone(),
+            exit_code: Some(exit_code),
+            duration_ms: Some(duration_ms),
+            is_error: true,
+            output: formatted,
+        }
     }
 }
-
 
 impl fmt::Display for ToolResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

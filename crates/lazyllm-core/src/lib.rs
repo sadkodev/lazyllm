@@ -45,3 +45,8 @@ pub mod ipc;
 pub mod text_utils;
 
 pub mod ports;
+
+pub mod shell_lex;
+pub mod shell_classify;
+pub mod shell_effect;
+pub mod shell_resolver;
