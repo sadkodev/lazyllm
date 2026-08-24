@@ -1338,7 +1338,7 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "lazyllm-app"
-version = "0.9.9"
+version = "0.9.15"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "lazyllm-cli"
-version = "0.9.9"
+version = "0.9.15"
 dependencies = [
  "clap",
  "crossterm 0.29.0",
@@ -1398,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "lazyllm-core"
-version = "0.9.9"
+version = "0.9.15"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "lazyllm-llm"
-version = "0.9.9"
+version = "0.9.15"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1442,7 +1442,7 @@ dependencies = [
 
 [[package]]
 name = "lazyllm-storage"
-version = "0.9.9"
+version = "0.9.15"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1458,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "lazyllm-tools"
-version = "0.9.9"
+version = "0.9.15"
 dependencies = [
  "async-trait",
  "futures",
@@ -1476,7 +1476,7 @@ dependencies = [
 
 [[package]]
 name = "lazyllm-tui"
-version = "0.9.9"
+version = "0.9.15"
 dependencies = [
  "arboard",
  "async-trait",

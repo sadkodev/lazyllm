@@ -1,7 +1,10 @@
 /target
 /context.md
 .lazyllm/*
-inspirations/
+/inspirations/*
 .agents/
 .claude/
 skills-lock.json
+# Tree visualizations / graphify cache                                                                                                     
+**/00Tree.html                                                                                                                            
+graphify-out/*                                                                                                                              
