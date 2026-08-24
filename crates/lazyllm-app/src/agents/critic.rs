@@ -1,8 +1,6 @@
 use lazyllm_llm::provider::LlmProvider;
 use lazyllm_core::llm::{LlmMessage, LlmRequest};
 use lazyllm_core::message::MessageRole;
-use std::sync::Arc;
-use tokio::sync::Mutex;
 
 /// Validation result from critic
 #[derive(Debug, Clone)]
@@ -18,7 +16,7 @@ impl CriticAgent {
     pub async fn validate(
         step_description: &str,
         step_output: &str,
-        provider: Arc<Mutex<Box<dyn LlmProvider + Send + Sync>>>,
+        provider: &dyn LlmProvider,
     ) -> Result<ValidationResult, String> {
         let prompt = format!(
             r#"You are a code review critic. Evaluate if the following output satisfies the step description.
@@ -56,11 +54,12 @@ Rules:
         thinking: true,
         };
 
-        let mut stream = provider.lock().await.generate_response_stream(&request).await
+        let stream = provider.generate_response_stream(&request).await
             .map_err(|e| format!("Provider error: {}", e))?;
 
         let mut output = String::new();
         use futures::StreamExt;
+        let mut stream = Box::pin(stream);
         while let Some(chunk_res) = stream.next().await {
             if let Ok(chunk) = chunk_res {
                 output.push_str(&chunk.content);

@@ -911,7 +911,7 @@ End your response with a short bullet-point summary of what you did. Be direct a
             model_name, messages.len(), max_tokens, tool_definitions.len(), agent_mode, allowed_tool_names
         );
 
-        let agent_loop = AgentLoop::new().with_max_tokens(max_tokens);
+        let agent_loop = AgentLoop::new().with_max_tokens(max_tokens).with_critic(2).with_token_budget(100_000);
         let mut work: Vec<LlmMessage> = Vec::new();
 
         // Fix 6: Inject transition message when switching from Plan to Build.
@@ -984,6 +984,7 @@ End your response with a short bullet-point summary of what you did. Be direct a
             messages: result.messages,
             input_tokens: result.input_tokens,
             output_tokens: result.output_tokens,
+            terminated_reason: result.terminated_reason,
         })
     }
 
@@ -1098,6 +1099,7 @@ End your response with a short bullet-point summary of what you did. Be direct a
             messages: vec![],
             input_tokens: total_input_tokens,
             output_tokens: total_output_tokens,
+            terminated_reason: None,
         })
     }
 
