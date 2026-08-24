@@ -1,3 +1,10 @@
 pub mod input_events;
+pub mod input_normal_keys;
+pub mod input_popup_keys;
 pub mod stream_events;
+pub mod stream_router;
+pub mod stream_llm;
 pub mod ui_events;
+pub mod ui_event_router;
+pub mod ui_action_handlers;
+pub mod ui_send_message;
