@@ -66,15 +66,22 @@ Rules:
             }
         }
 
+        if output.trim().is_empty() {
+            return Err("Critic produced empty output".to_string());
+        }
+
         let json_start = output.find('{').unwrap_or(0);
         let json_end = output.rfind('}').unwrap_or(output.len().saturating_sub(1));
+        if json_start >= json_end || json_end >= output.len() {
+            return Err(format!("Critic output has no valid JSON: {}", output.chars().take(200).collect::<String>()));
+        }
         let clean_json = &output[json_start..=json_end];
 
         #[derive(serde::Deserialize)]
         struct RawValidation { passed: bool, feedback: String }
 
         let raw: RawValidation = serde_json::from_str(clean_json)
-            .map_err(|e| format!("Validation parse error: {}", e))?;
+            .map_err(|e| format!("Validation parse error: {} | raw: {}", e, clean_json))?;
 
         Ok(ValidationResult {
             passed: raw.passed,
