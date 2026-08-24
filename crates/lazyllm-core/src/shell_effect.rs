@@ -164,7 +164,7 @@ pub fn is_pipe_allowed(executable: &str) -> bool {
         "ls" | "tree" | "git" | "diff" | "comm" | "join" | "paste" |
         "column" | "rev" | "fold" | "fmt" | "pr" | "nl" | "od" |
         "basename" | "dirname" | "realpath" | "readlink" | "stat" |
-        "du" | "df" | "wc" | "sum" | "cksum" | "md5sum" | "sha256sum" |
+        "du" | "df" | "sum" | "cksum" | "md5sum" | "sha256sum" |
         "date" | "cal" | "uptime" | "who" | "w" | "id" | "env" |
         "printenv" | "pwd" | "echo" | "printf" | "true" | "false" |
         "test" | "[" | "seq" | "shuf" | "rand" | "factor" |
