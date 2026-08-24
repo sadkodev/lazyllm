@@ -1,23 +1,19 @@
 use std::io;
 use std::sync::Arc;
 
-use crossterm::event;
 use tracing::{debug, info};
 use lazyllm_core::config::ShortcutMode;
 use lazyllm_core::model::ModelProvider;
 use lazyllm_app::security::system_info::SystemInfo;
-use lazyllm_core::ports::ChatPort;
 use tokio_util::sync::CancellationToken;
 use crate::event::AppEvent;
-use crate::clipboard::clipboard_copy;
 use crate::components::chat::{ChatMessageType, ContentFormat};
-use crate::components::thinking_bar::ModelState;
 use crate::components::header::CallStatus;
-use crate::components::{PermissionBar, TuiMode, AgentMode, View};
+use crate::components::{PermissionBar, TuiMode, View};
 use crate::controllers::MessageProcessor;
 use crate::components::file_injection;
 use crate::tui::Tui;
-use crate::icons::{ICON_SUCCESS, ICON_WARNING, ICON_INFO, TOOL_PREVIEW_MAX_LINES, TOOL_PREVIEW_TOP_LINES, TOOL_PREVIEW_BOTTOM_LINES};
+use crate::icons::{ICON_SUCCESS, ICON_WARNING, TOOL_PREVIEW_MAX_LINES, TOOL_PREVIEW_TOP_LINES, TOOL_PREVIEW_BOTTOM_LINES};
 use lazyllm_core::message::PrefixedMessage;
 
 pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Result<bool> {

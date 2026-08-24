@@ -1,9 +1,16 @@
-# .graphifyignore
-node_modules/
-dist/
-*.generated.py
+# Inspiration code — references only, not our codebase
+inspirations/
+inspirations/*
 
-# only index src/, ignore everything else
-*
-!src/
-!src/**
+# Already gitignored
+graphify-out/
+target/
+.lazyllm/
+.agents/
+.claude/
+
+# Generated files
+**/00Tree.html
+
+# Nvim plugin (separate project)
+lazyllm.nvim/
