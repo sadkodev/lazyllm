@@ -99,6 +99,9 @@ pub async fn run_chat(
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
     }
 
+    // Record CHAT mode for mode-change detection on subsequent runs.
+    active_chat.set_last_mode(AgentMode::None);
+
     svc.index_message(&active_id, MessageRole::Assistant, &final_response, &active_chat);
 
     svc.chats.insert(active_id, active_chat);
