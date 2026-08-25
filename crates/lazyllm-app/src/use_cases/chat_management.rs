@@ -42,20 +42,20 @@ pub enum ChatServiceError {
 }
 
 pub struct ChatService {
-    llm_provider: Box<dyn LlmProvider + Send + Sync>,
+    pub(crate) llm_provider: Box<dyn LlmProvider + Send + Sync>,
     secondary_providers: std::collections::HashMap<String, Box<dyn LlmProvider + Send + Sync>>,
     chat_repository: Box<dyn lazyllm_storage::types::ChatRepository + Send + Sync>,
-    current_model: Model,
+    pub(crate) current_model: Model,
     secondary_model: Option<Model>,
-    active_chat_id: Option<String>,
-    chats: HashMap<String, Chat>,
+    pub(crate) active_chat_id: Option<String>,
+    pub(crate) chats: HashMap<String, Chat>,
     root_path: PathBuf,
     #[allow(dead_code)]
     master_prompt: Option<String>,
     prompt_blocks: PromptBlocks,
     agent_registry: AgentRegistry,
     active_agent: Option<String>,
-    tool_executor: ToolExecutor,
+    pub(crate) tool_executor: ToolExecutor,
     tool_server: ToolServerHandle,
     mcp_tool_names: std::sync::Arc<tokio::sync::RwLock<Vec<String>>>,
     mcp_configs: std::sync::Arc<tokio::sync::RwLock<Vec<crate::config::mcp_config::McpServerConfig>>>,
@@ -63,16 +63,16 @@ pub struct ChatService {
     skill_registry: std::sync::Arc<tokio::sync::RwLock<SkillRegistry>>,
     skill_count_cache: std::sync::Arc<tokio::sync::RwLock<usize>>,
     current_plan: Option<Plan>,
-    last_system_prompt_tokens: usize,
+    pub(crate) last_system_prompt_tokens: usize,
     bg_tx: Option<tokio::sync::mpsc::Sender<BgTask>>,
-    rag_retriever: Option<RagRetriever>,
+    pub(crate) rag_retriever: Option<RagRetriever>,
     vector_store: Option<Arc<tokio::sync::Mutex<dyn lazyllm_storage::types::VectorStore>>>,
     embedder: OllamaEmbedder,
     user_profile_ctx: Option<String>,
     agent_router: AgentRouter,
     pipeline_executor: Option<PipelineExecutor>,
     experimental_multi_agent: bool,
-    tool_permissions: std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>,
+    pub(crate) tool_permissions: std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>,
 }
 
 impl ChatService {
@@ -159,7 +159,7 @@ impl ChatService {
         self.agent_router.route(user_message, "")
     }
 
-    fn index_message(&self, session_id: &str, role: MessageRole, content: &str, chat: &Chat) {
+    pub(crate) fn index_message(&self, session_id: &str, role: MessageRole, content: &str, chat: &Chat) {
         if let Some(ref tx) = self.bg_tx {
             let _ = tx.try_send(BgTask::IndexMessage {
                 session_id: session_id.to_string(),
@@ -422,7 +422,7 @@ impl ChatService {
         Ok(())
     }
 
-    async fn process_mentions(&self, content: &str) -> String {
+    pub(crate) async fn process_mentions(&self, content: &str) -> String {
         let mut enriched_content = content.to_string();
         let mut attachments = String::new();
 
@@ -505,7 +505,7 @@ impl ChatService {
             .map_err(|e| ChatServiceError::ProviderError(e.to_string()))
     }
 
-    async fn build_conversation_messages(&self, chat: &Chat, agent_mode: AgentMode) -> Result<(Vec<lazyllm_core::llm::LlmMessage>, usize), ChatServiceError> {
+    pub(crate) async fn build_conversation_messages(&self, chat: &Chat, agent_mode: AgentMode) -> Result<(Vec<lazyllm_core::llm::LlmMessage>, usize), ChatServiceError> {
         let mut messages = Vec::new();
         let mut system_content = String::new();
         let model_name = self.current_model.name().to_lowercase();
@@ -850,143 +850,9 @@ End your response with a short bullet-point summary of what you did. Be direct a
         event_tx: tokio::sync::mpsc::Sender<AppEvent>,
         agent_mode: AgentMode,
     ) -> Result<crate::agent_loop::AgentLoopResult, ChatServiceError> {
-        let active_id = self
-            .active_chat_id
-            .as_ref()
-            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
-            .clone();
-
-        let mut active_chat = self
-            .chats
-            .get(&active_id)
-            .cloned()
-            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
-
-        active_chat
-            .add_message(MessageRole::User, user_content)
-            .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
-
-        self.index_message(&active_id, MessageRole::User, user_content, &active_chat);
-
-        if self.rag_retriever.is_some() {
-            tracing::info!("RAG_RETRIEVE | user_message_chars={}", user_content.len());
-        }
-
-        let (mut messages, system_tokens) = self.build_conversation_messages(&active_chat, agent_mode).await?;
-        self.last_system_prompt_tokens = system_tokens;
-
-        let processed_content = self.process_mentions(user_content).await;
-        if let Some(last) = messages.last_mut() {
-            if last.role == MessageRole::User {
-                last.content = processed_content;
-            }
-        }
-
-        let model_name = self.current_model.name().to_string();
-        let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
-        let context_limit = self.llm_provider.get_context_limit();
-        let max_tokens = compute_max_tokens(&messages, context_limit);
-
-        // Tools are always sent to the model — filtering is done by allowed_tools.
-        // Removing the is_small gate lets qwen3:4b and other small models use
-        // native tool calling instead of simulating commands in text.
-        let all_defs = self.get_tool_definitions();
-        tracing::info!("TOOL_DEFS | all_defs={}" , all_defs.len());
-        let tool_definitions = match agent_mode.allowed_tools() {
-            None => all_defs,
-            Some(allowed) if allowed.is_empty() => Vec::new(),
-            Some(allowed) => all_defs.into_iter()
-                .filter(|d| allowed.contains(&d.name.as_str()))
-                .collect(),
-        };
-
-        let allowed_tool_names: Option<Vec<String>> = match agent_mode.allowed_tools() {
-            None => None,
-            Some(allowed) if allowed.is_empty() => Some(Vec::new()),
-            Some(allowed) => Some(allowed.iter().map(|s| s.to_string()).collect()),
-        };
-
-        info!(
-            "AGENT_LOOP_REQ | model={} | msgs={} | max_tok={} | tools={} | mode={:?} | allowed={:?}",
-            model_name, messages.len(), max_tokens, tool_definitions.len(), agent_mode, allowed_tool_names
-        );
-
-        let agent_loop = AgentLoop::new().with_max_tokens(max_tokens).with_critic(2).with_token_budget(100_000);
-        let mut work: Vec<LlmMessage> = Vec::new();
-
-        // Fix 6: Inject transition message when switching from Plan to Build.
-        // If the chat history contains read_file tool results (indicating Plan
-        // happened), and we're now in Build mode, inject a bridge message so
-        // the model knows files were already explored and should not re-read.
-        if agent_mode == AgentMode::Build {
-            let has_plan_context = messages.iter()
-                .any(|m| m.role == MessageRole::Tool
-                    && m.tool_name.as_deref() == Some("read_file"));
-            if has_plan_context {
-                work.push(LlmMessage {
-                    role: MessageRole::System,
-                    content: "You are transitioning from PLAN to BUILD mode. Files were already explored in previous turns. Do NOT re-read files or run tree/ls again. Start implementing changes directly using write_file/replace_in_file based on what was found in Plan.".to_string(),
-                    tool_call_id: None,
-                    tool_name: None,
-                    tool_calls: None,
-                });
-            }
-        }
-
-        let chat_history = messages.clone();
-        let result = agent_loop
-            .run(
-                self.llm_provider.as_ref(),
-                &self.tool_executor,
-                &chat_history,
-                &mut work,
-                &tool_definitions,
-                &allowed_tool_names,
-                &event_tx,
-                Some(self.tool_permissions.clone()),
-                agent_mode,
-            )
-            .await
-            .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
-
-        let (cleaned, stripped_chars) = lazyllm_core::text_utils::strip_thinking_blocks(&result.content);
-        let final_content = if cleaned.is_empty() && stripped_chars > 0 {
-            info!("AGENT_LOOP_FINALIZE | EMPTY after stripping — using raw response");
-            result.content.clone()
-        } else {
-            cleaned
-        };
-
-        // Persist ALL turn messages (assistant + tool results) to chat history
-        // so the agent remembers what tools were called and what was read/executed
-        let cleaned_messages: Vec<(MessageRole, String)> = result.messages
-            .iter()
-            .filter(|m| !m.content.trim().is_empty())
-            .map(|m| {
-                let (clean_content, _) = lazyllm_core::text_utils::strip_thinking_blocks(&m.content);
-                (m.role.clone(), if clean_content.is_empty() { m.content.clone() } else { clean_content })
-            })
-            .collect();
-
-        for (role, content) in &cleaned_messages {
-            active_chat.add_message(role.clone(), content)
-                .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
-        }
-
-        if !final_content.trim().is_empty() {
-            self.index_message(&active_id, MessageRole::Assistant, &final_content, &active_chat);
-        }
-
-        self.chats.insert(active_id, active_chat);
-
-        Ok(crate::agent_loop::AgentLoopResult {
-            content: final_content,
-            messages: result.messages,
-            input_tokens: result.input_tokens,
-            output_tokens: result.output_tokens,
-            terminated_reason: result.terminated_reason,
-        })
+        crate::use_cases::agent_loop_orchestrator::run_agent_loop(self, user_content, event_tx, agent_mode).await
     }
+
 
 
     /// Run a simple chat completion — no tools, no agent_loop.
