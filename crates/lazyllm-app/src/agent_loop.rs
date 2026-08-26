@@ -104,6 +104,41 @@ impl AgentLoop {
         agent_mode: AgentMode,
     ) -> Result<AgentLoopResult, LlmError> {
 
+        // Nivel 3: Filter tool_definitions to only those allowed by the current
+        // AgentMode. The model shouldn't see write_file in PLAN mode -- if it
+        // does, it tries to call it (and then is blocked), which is confusing.
+        // If allowed_tools is explicitly provided, intersect with mode's allowed set.
+        // Nivel 3: Filter tool definitions so the model only sees tools it can
+        // actually use. This prevents the model from calling write_file in PLAN
+        // mode (which would be blocked by the executor). What the model doesn't
+        // see, it doesn't try to use.
+        let tool_definitions: Vec<ToolDefinition> = match allowed_tools {
+            Some(allowed) => {
+                let allowed_set: std::collections::HashSet<&str> =
+                    allowed.iter().map(|s| s.as_str()).collect();
+                tool_definitions.iter()
+                    .filter(|t| allowed_set.contains(t.name.as_str()))
+                    .cloned()
+                    .collect()
+            }
+            None => match agent_mode.allowed_tools() {
+                Some(mode_allowed) => {
+                    let mode_set: std::collections::HashSet<&str> =
+                        mode_allowed.iter().copied().collect();
+                    if mode_set.is_empty() {
+                        // CHAT mode: no tools at all
+                        vec![]
+                    } else {
+                        tool_definitions.iter()
+                            .filter(|t| mode_set.contains(t.name.as_str()))
+                            .cloned()
+                            .collect()
+                    }
+                }
+                None => tool_definitions.to_vec(),
+            },
+        };
+
         let mut final_content = String::new();
         let mut total_input_tokens: u64 = 0;
         let mut total_output_tokens: u64 = 0;
@@ -143,7 +178,7 @@ impl AgentLoop {
             thinking: true,
             };
 
-            info!("AGENT_LOOP | iteration={} | msgs={} | tools={}", iteration, chat_history.len() + work.len(), tool_definitions.len());
+            info!("AGENT_LOOP | iteration={} | msgs={} | tools={} | mode={:?}", iteration, chat_history.len() + work.len(), tool_definitions.len(), agent_mode);
 
             let stream = provider.generate_response_stream(&request).await?;
 
