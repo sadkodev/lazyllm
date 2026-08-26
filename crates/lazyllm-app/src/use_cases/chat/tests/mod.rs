@@ -3,6 +3,7 @@
 
 pub mod mode_change_tests;
 pub mod agent_prompt_tests;
+pub mod chat_submodule_tests;
 
 use async_trait::async_trait;
 use std::path::PathBuf;
