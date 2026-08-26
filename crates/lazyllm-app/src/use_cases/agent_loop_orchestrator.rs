@@ -72,7 +72,11 @@ pub async fn run_agent_loop(
 
     let mut agent_loop = AgentLoop::new()
         .with_max_tokens(max_tokens)
-        .with_critic(2)
+        // CriticAgent disabled temporarily: produces empty output on this prompt
+        // (the new agent prompt is more verbose than the old assistant prompt,
+        // and the critic was tuned for shorter responses). Re-enable with
+        // .with_critic(2) once CriticAgent is updated to handle the new prompt style.
+        // .with_critic(2)
         .with_token_budget(100_000);
     if let Some(token) = cancel_token {
         agent_loop = agent_loop.with_cancel_token(token);

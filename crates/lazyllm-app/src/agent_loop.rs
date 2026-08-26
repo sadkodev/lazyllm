@@ -17,12 +17,12 @@ use crate::loop_guard::{LoopGuard, LoopCheck};
 use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-const MAX_TOOL_ITERATIONS: usize = 10;
+const MAX_TOOL_ITERATIONS: usize = 50;
 /// Maximum size of a tool result before we truncate it. Defaults to 8KB which
 /// is enough for most shell/file output while preventing context window bloat
 /// from a single tool call.
 const TOOL_RESULT_MAX_CHARS: usize = 8 * 1024;
-const MAX_IDENTICAL_CALLS: usize = 3;
+const MAX_IDENTICAL_CALLS: usize = 5;
 
 pub struct AgentLoop {
     max_iterations: usize,
@@ -41,7 +41,7 @@ impl AgentLoop {
     pub fn new() -> Self {
         Self {
             max_iterations: MAX_TOOL_ITERATIONS,
-            max_tokens_per_iteration: 4096,
+            max_tokens_per_iteration: 8192,
             hook: None,
             critic_enabled: false,
             max_critic_retries: 0,
@@ -125,6 +125,41 @@ impl AgentLoop {
         agent_mode: AgentMode,
     ) -> Result<AgentLoopResult, LlmError> {
 
+        // Nivel 3: Filter tool_definitions to only those allowed by the current
+        // AgentMode. The model shouldn't see write_file in PLAN mode -- if it
+        // does, it tries to call it (and then is blocked), which is confusing.
+        // If allowed_tools is explicitly provided, intersect with mode's allowed set.
+        // Nivel 3: Filter tool definitions so the model only sees tools it can
+        // actually use. This prevents the model from calling write_file in PLAN
+        // mode (which would be blocked by the executor). What the model doesn't
+        // see, it doesn't try to use.
+        let tool_definitions: Vec<ToolDefinition> = match allowed_tools {
+            Some(allowed) => {
+                let allowed_set: std::collections::HashSet<&str> =
+                    allowed.iter().map(|s| s.as_str()).collect();
+                tool_definitions.iter()
+                    .filter(|t| allowed_set.contains(t.name.as_str()))
+                    .cloned()
+                    .collect()
+            }
+            None => match agent_mode.allowed_tools() {
+                Some(mode_allowed) => {
+                    let mode_set: std::collections::HashSet<&str> =
+                        mode_allowed.iter().copied().collect();
+                    if mode_set.is_empty() {
+                        // CHAT mode: no tools at all
+                        vec![]
+                    } else {
+                        tool_definitions.iter()
+                            .filter(|t| mode_set.contains(t.name.as_str()))
+                            .cloned()
+                            .collect()
+                    }
+                }
+                None => tool_definitions.to_vec(),
+            },
+        };
+
         let mut final_content = String::new();
         let mut total_input_tokens: u64 = 0;
         let mut total_output_tokens: u64 = 0;
@@ -172,7 +207,7 @@ impl AgentLoop {
             thinking: true,
             };
 
-            info!("AGENT_LOOP | iteration={} | msgs={} | tools={}", iteration, chat_history.len() + work.len(), tool_definitions.len());
+            info!("AGENT_LOOP | iteration={} | msgs={} | tools={} | mode={:?}", iteration, chat_history.len() + work.len(), tool_definitions.len(), agent_mode);
 
             let stream = provider.generate_response_stream(&request).await?;
 
@@ -283,23 +318,56 @@ impl AgentLoop {
                     text_only_count += 1;
                     warn!("AGENT_LOOP_SIMULATION | iter={} | count={} | model wrote pseudo-commands instead of tool calls", iteration, text_only_count);
                     
-                    // Inject correction: force model to use real tools
-                    // Force summary immediately — model is simulating, not using tools
-                    info!("AGENT_LOOP | text simulation detected, forcing summary");
-                    let inject = format!("STOP. You wrote {} chars of simulated shell commands instead of calling the shell_command tool. This is unacceptable — it produces fake output. Summarize what you found so far and wait for the user's next instruction.", iteration_content.len());
-                    work.push(LlmMessage {
-                        role: MessageRole::System,
-                        content: inject,
-                        tool_call_id: None, tool_name: None, tool_calls: None,
-                    });
+                    // Inject a correction. Don't break the loop — let the model try again.
+                    // This is more agentic: the model gets feedback, not termination.
+                    if text_only_count <= 2 {
+                        let inject = format!("You wrote simulated commands in text ({} chars). Use the shell_command tool to execute them. Do not write code/output in text — call the tool.", iteration_content.len());
+                        work.push(LlmMessage {
+                            role: MessageRole::System,
+                            content: inject,
+                            tool_call_id: None, tool_name: None, tool_calls: None,
+                        });
+                        continue;
+                    }
+                    
+                    // After 2 corrections, accept that this model can't use tools
+                    // and let it summarize. Better to give a text answer than loop.
+                    info!("AGENT_LOOP | text simulation persists after 2 corrections, accepting summary");
                     match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
                         Ok(summary) => { final_content = summary; }
                         Err(_) => {}
                     }
                     break;
                 } else {
-                    info!("AGENT_LOOP | iteration={} | no tool_calls, done", iteration);
-                    break;
+                    // Sub-fix A: when the model responds with text but no tool calls
+                    // in coding mode, give it one more chance before giving up.
+                    //
+                    // Before: terminate immediately. The user got a vague text response.
+                    // After: inject a system reminder listing available tools, continue
+                    // the loop. After 2 such reminders, accept the text response
+                    // (prevents infinite loops and respects CHAT mode behavior).
+                    if agent_mode == AgentMode::None || iteration >= 1 {
+                        // CHAT mode or already retried once: accept text response
+                        info!("AGENT_LOOP | iteration={} | no tool_calls, text accepted (mode={:?})", iteration, agent_mode);
+                        break;
+                    }
+
+                    let available_tools: Vec<&str> = tool_definitions.iter().map(|t| t.name.as_str()).collect();
+                    let reminder = format!(
+                        "You responded with text but did not call any tool. You have {} tools available: [{}]. If the user asked a question that requires action (read, search, run a command, write a file), CALL THE APPROPRIATE TOOL. If you intend to describe capabilities or answer purely conversationally, make that clear. This is your last retry before the conversation moves on.",
+                        tool_definitions.len(),
+                        available_tools.join(", "),
+                    );
+                    warn!(
+                        "AGENT_LOOP | no_tool_calls_text | iter={} | content_len={} | tools={} | mode={:?} | injecting reminder",
+                        iteration, iteration_content.len(), tool_definitions.len(), agent_mode
+                    );
+                    work.push(LlmMessage {
+                        role: MessageRole::System,
+                        content: reminder,
+                        tool_call_id: None, tool_name: None, tool_calls: None,
+                    });
+                    continue;
                 }
 
             } else {
@@ -321,16 +389,11 @@ impl AgentLoop {
             let all_loops = loop_calls.len() == iteration_tool_calls.len() && !iteration_tool_calls.is_empty();
             
             if all_loops {
-                info!("AGENT_LOOP | all calls loop-detected, forcing final response");
-                match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
-                    Ok(summary) => { final_content = summary; }
-                    Err(_) => {
-                        if final_content.trim().is_empty() {
-                            final_content = "I was unable to complete the task due to repeated tool failures. Please try a different approach or rephrase your question.".to_string();
-                        }
-                    }
-                }
-                break;
+                // LoopGuard already injected feedback messages for the looping calls.
+                // Let the model process them and try a different approach next iteration.
+                // Don't force summary here — that breaks agentic flow.
+                warn!("AGENT_LOOP | all calls loop-detected at iter={}, letting LoopGuard redirect", iteration);
+                continue;
             }
             
             // For individual loop calls, inject redirect messages
@@ -349,23 +412,14 @@ impl AgentLoop {
             }
 
             if all_loops {
-                info!("AGENT_LOOP | all calls loop-detected, forcing final response");
-                // Make one final LLM call without tools to get a summary
-                match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
-                    Ok(summary) => { final_content = summary; }
-                    Err(_) => {
-                        if final_content.trim().is_empty() {
-                            final_content = "I was unable to complete the task due to repeated tool failures. Please try a different approach or rephrase your question.".to_string();
-                        }
-                    }
-                }
-                break;
+                // LoopGuard already injected feedback. Don't force summary.
+                continue;
             }
 
             info!("AGENT_LOOP | iteration={} | tool_calls={}", iteration, iteration_tool_calls.len());
 
             // Force plan output in PLAN mode after 3 exploration iterations
-            if agent_mode == AgentMode::Plan && iteration >= 2 {
+            if agent_mode == AgentMode::Plan && iteration >= 5 {
                 let has_plan_output = iteration_content.contains("Step 1") 
                     || iteration_content.contains("step 1")
                     || iteration_content.contains("Plan:")
@@ -772,23 +826,17 @@ let agent_content = if !is_error { Self::truncate_tool_result(&full_output) } el
                 }
             }
 
-            // Compact history if it has grown too large (Riesgo #6).
+// Compact history if it has grown too large (Riesgo #6).
             self.compact_history_if_needed(work, provider, event_tx).await;
 
-            // If this was the last iteration and we still have tool calls,
-            // force one final LLM call without tools to get a summary.
+            // If we hit the absolute iteration ceiling, accept whatever content
+            // we have. The user can ask the model to continue if needed.
+            // This is more agentic than forcing a summary.
+
             if iteration == self.max_iterations - 1 {
-                info!("AGENT_LOOP | max_iterations reached, forcing final summary");
-                match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
-                    Ok(summary) => {
-                        final_content = summary;
-                    }
-                    Err(e) => {
-                        warn!("AGENT_LOOP | summary failed: {}", e);
-                        if final_content.is_empty() {
-                            final_content = "I reached the maximum number of tool calls. Please ask me to continue.".to_string();
-                        }
-                    }
+                info!("AGENT_LOOP | max_iterations reached ({}), accepting current content", self.max_iterations);
+                if final_content.trim().is_empty() {
+                    final_content = format!("[Reached max iterations ({})] Please ask me to continue if needed.", self.max_iterations);
                 }
                 break;
             }

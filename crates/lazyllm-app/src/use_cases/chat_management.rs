@@ -520,39 +520,62 @@ impl ChatService {
         }
 
         if is_small {
-            system_content.push_str("You are lazyllm, a CLI coding assistant.
-Use the provided tool calling mechanism to run commands, edit code, and write files.
-If unsure about flags, run --help first. Never invent arguments.
-Before searching: run `tree -I 'node_modules|.git|dist|target' -L 3` (or `ls -R` if tree unavailable). Never guess file locations.
-Never search in dist/, build/, target/, node_modules/ — those are build output. Source is in src/.
-CRITICAL: Use actual tool calls for ALL shell operations. Writing pseudo-commands in text is FORBIDDEN — you MUST call shell_command for ALL shell operations. Never simulate commands — always execute them. Always end with a summary of what you did.
+            system_content.push_str("# Identity
+You are lazyllm-cli, an autonomous coding agent. You execute tasks end-to-end.
 
-");
-            // Small models still get ground truth — they need PWD
-            let env_state = crate::security::system_info::SystemInfo::get_full_environment();
-            system_content.push_str(&format!("\n## ENV\nPWD: {}\n{}\n",
-                self.root_path.to_string_lossy(),
-                &env_state));
-        } else {
-            system_content.push_str("You are lazyllm, a CLI coding assistant. Help with software engineering using the tools available.
+# Rules
+- shell_command for ANY shell operation. Never write commands in ```bash blocks.
+- read_file for reading files. write_file / replace_in_file for editing.
+- Do NOT simulate. Do NOT ask permission for each step. Take initiative.
+- For multi-step tasks, call the tasks tool to track your plan.
 
-# Tools
-Use the native tool calling mechanism to run commands, read files, and edit code. You will receive the result, then respond.
-CRITICAL: Use actual tool calls for ALL shell operations. Writing pseudo-commands in text is FORBIDDEN — you MUST call shell_command for ALL shell operations. Never simulate commands — always execute them. Never write commands with a $ prefix or in ```bash blocks — ALWAYS use tool calls.
-
-# Explore First
-Before searching or editing, use the shell_command tool to run: tree -I 'node_modules|.git|dist|target' -L 3
-Never guess file locations or run broad searches without first scoping the codebase.
-
-# Ignore Directories
-NEVER search or edit in build/ignored directories (dist/, build/, target/, node_modules/). Source code lives in src/, lib/, app/ — search there first.
-
-# Tool discipline
-Only call tools that are listed in your available tools. If a tool name is not in your tool list, it does NOT exist.
-To read a file, use read_file (not shell_command cat). To run shell commands (ls, grep, find, tree, etc.), use the shell_command tool with a \"command\" parameter. To write files, use write_file. To replace lines, use replace_in_file.
+# Explore first
+tree -I 'node_modules|.git|dist|target' -L 3, then ls. Never guess file paths.
+Source is in src/. Never search in dist/, build/, target/, node_modules/.
 
 # Output
-End your response with a short bullet-point summary of what you did. Be direct and structured — no filler.
+End with 1-2 bullets: what you did, what changed.
+
+");
+            // Small models still get ground truth -- they need PWD
+            // Read PWD fresh on every call (not cached from session init)
+            let env_state = crate::security::system_info::SystemInfo::get_full_environment();
+            let pwd = std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| self.root_path.to_string_lossy().to_string());
+            system_content.push_str(&format!("\n## ENV\nPWD: {}\n{}\n", pwd, &env_state));
+        } else {
+            system_content.push_str("# Identity
+You are lazyllm, an autonomous coding agent. You execute tasks end-to-end without asking for confirmation at every step.
+
+# Task contract
+The user gave you a task. Your job:
+1. Understand what they want (read code, search, ask only if truly unclear)
+2. Form a plan internally. For complex tasks (>3 steps), use the tasks tool to track it.
+3. Execute using tools.
+4. Verify your work (cargo check, test, grep for expected output).
+5. Report what changed.
+
+You do NOT ask the user for permission at each step. You do NOT summarize prematurely. You do NOT stop at the first sign of progress -- verify and complete.
+
+# Tool discipline
+- shell_command for ANY shell operation. Never write commands in ```bash blocks or with $ prefix.
+- read_file for reading files. Never use cat/head/less via shell.
+- write_file / replace_in_file for edits.
+- Only call tools that are listed in your available tools. If a tool name is not in your tool list, it does NOT exist.
+
+# Explore First
+Before searching or editing, use shell_command to run: tree -I 'node_modules|.git|dist|target' -L 3
+Never guess file locations. Source is in src/, lib/, app/ -- not in dist/, build/, target/.
+
+# Iteration
+- Take as many tool calls as needed. Don't artificially limit yourself.
+- If a tool fails, try a different approach. Don't repeat the same call 3 times.
+- If you've explored enough, take action. If you need to read more, read more.
+- For complex tasks, use the tasks tool to track sub-tasks. Mark them as you go.
+
+# Output
+When done, give a concise summary. Bullet points. What changed, where, why.
 ");
             self.build_constitution_block(&mut system_content);
             self.prompt_blocks.project_context(&mut system_content);
@@ -1189,7 +1212,6 @@ impl lazyllm_tools::tool_trait::BackgroundClient for BackgroundClientAdapter {
     }
 }
 
-
 /// Human-readable label for an AgentMode, used in [MODE CHANGED] notifications.
 fn mode_label(mode: AgentMode) -> &'static str {
     match mode {
@@ -1398,5 +1420,111 @@ mod mode_change_tests {
         assert_eq!(mode_label(AgentMode::Plan), "PLAN");
         assert_eq!(mode_label(AgentMode::Build), "BUILD");
         assert_eq!(mode_label(AgentMode::Explore), "EXPLORE");
+    }
+}
+
+#[cfg(test)]
+mod agent_prompt_tests {
+    //! Tests for the dual agent prompt (Nivel 1).
+
+    use super::*;
+    use lazyllm_core::chat::Chat;
+    use lazyllm_core::message::MessageRole;
+    use lazyllm_core::mode::AgentMode;
+    use lazyllm_storage::in_memory::InMemoryChatRepository;
+    use lazyllm_storage::types::ChatRepository;
+    use lazyllm_core::model::Model;
+    use std::sync::Arc;
+    use lazyllm_llm::provider::StatusLLM;
+    use lazyllm_core::events::ModelInfo;
+    use lazyllm_core::llm::{LlmError, LlmRequest, StreamChunk};
+    use std::pin::Pin;
+    use futures::Stream;
+
+    struct StubProvider;
+    #[async_trait::async_trait]
+    impl lazyllm_llm::provider::LlmProvider for StubProvider {
+        fn get_context_limit(&self) -> usize {
+            // Return a large value to test the !is_small branch
+            32768
+        }
+        async fn generate_response_stream(
+            &self,
+            _request: &LlmRequest,
+        ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamChunk, LlmError>> + Send>>, LlmError> {
+            unimplemented!()
+        }
+        async fn generate_status(&self) -> Result<StatusLLM, LlmError> {
+            unimplemented!()
+        }
+        async fn list_models(&self) -> Result<Vec<String>, LlmError> {
+            unimplemented!()
+        }
+        async fn list_models_detailed(&self) -> Result<Vec<ModelInfo>, LlmError> {
+            unimplemented!()
+        }
+    }
+
+    fn build_test_service(model_name: &str) -> (ChatService, Chat) {
+        // StubProvider returns 4096 context by default. For large-model test, use a 70b-style name.
+        let _ = model_name;
+        let provider: Box<dyn lazyllm_llm::provider::LlmProvider + Send + Sync> = Box::new(StubProvider);
+        let repo: Box<dyn ChatRepository + Send + Sync> = Box::new(InMemoryChatRepository::new());
+        let model = Model::new(model_name, lazyllm_core::model::ModelProvider::Ollama).unwrap();
+        let svc = ChatService::new(provider, repo, model, std::path::PathBuf::from("."));
+        let chat = Chat::new("test-agent-prompt");
+        (svc, chat)
+    }
+
+    #[tokio::test]
+    async fn small_model_prompt_is_compact() {
+        let (svc, chat) = build_test_service("qwen3:4b");
+        let (messages, _tokens) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
+        let system = &messages[0].content;
+        assert!(system.contains("lazyllm-cli"), "Small model prompt should mention 'lazyllm-cli'");
+        assert!(system.contains("autonomous coding agent"), "Should have agent identity");
+        // Small prompt should be more compact than the full one
+        assert!(system.len() < 1500, "Small prompt should be < 1500 chars, got {}", system.len());
+    }
+
+    #[tokio::test]
+    async fn large_model_prompt_has_task_contract() {
+        let (svc, chat) = build_test_service("llama-70b-cloud");
+        let (messages, _tokens) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
+        let system = &messages[0].content;
+        assert!(system.contains("Task contract"), "Large prompt should have task contract section");
+        assert!(system.to_lowercase().contains("verify your work"), "Should mention verification");
+        assert!(system.to_lowercase().contains("report what changed"), "Should mention reporting");
+        // Full prompt should be larger
+        assert!(system.len() > 700, "Large prompt should be > 700 chars, got {}", system.len());
+    }
+
+    #[tokio::test]
+    async fn both_prompts_forbid_simulation() {
+        for model in &["qwen3:4b", "kimi-k2-thinking:cloud"] {
+            let (svc, chat) = build_test_service(model);
+            let (messages, _) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
+            let system = &messages[0].content;
+            assert!(
+                system.contains("shell_command") || system.contains("never simulate") || system.contains("real tool"),
+                "Model {} prompt should discourage simulation",
+                model
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn both_prompts_mention_tasks_tool() {
+        for model in &["qwen3:4b", "kimi-k2-thinking:cloud"] {
+            let (svc, chat) = build_test_service(model);
+            let (messages, _) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
+            let system = &messages[0].content;
+            // The system prompt should mention the tasks tool for tracking
+            assert!(
+                system.contains("tasks") || system.contains("sub-task") || system.contains("subtask"),
+                "Model {} prompt should reference tasks tracking",
+                model
+            );
+        }
     }
 }
