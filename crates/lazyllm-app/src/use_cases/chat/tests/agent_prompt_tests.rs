@@ -1,0 +1,111 @@
+//! Tests for the dual agent prompt (small vs large model).
+
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use futures::Stream;
+
+use crate::use_cases::chat::service::ChatService;
+use lazyllm_core::chat::Chat;
+use lazyllm_core::events::ModelInfo;
+use lazyllm_core::llm::{LlmError, LlmRequest, StreamChunk};
+use lazyllm_core::message::MessageRole;
+use lazyllm_core::mode::AgentMode;
+use lazyllm_core::model::Model;
+use lazyllm_llm::provider::{LlmProvider, StatusLLM};
+use lazyllm_storage::in_memory::InMemoryChatRepository;
+use lazyllm_storage::types::ChatRepository;
+
+struct StubProvider;
+
+#[async_trait]
+impl LlmProvider for StubProvider {
+    fn get_context_limit(&self) -> usize {
+        // Return a large value to test the !is_small branch
+        32768
+    }
+    async fn generate_response_stream(
+        &self,
+        _request: &LlmRequest,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamChunk, LlmError>> + Send>>, LlmError> {
+        unimplemented!()
+    }
+    async fn generate_status(&self) -> Result<StatusLLM, LlmError> {
+        unimplemented!()
+    }
+    async fn list_models(&self) -> Result<Vec<String>, LlmError> {
+        unimplemented!()
+    }
+    async fn list_models_detailed(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        unimplemented!()
+    }
+}
+
+fn build_test_service(model_name: &str) -> (ChatService, Chat) {
+    let _ = model_name;
+    let provider: Box<dyn LlmProvider + Send + Sync> = Box::new(StubProvider);
+    let repo: Box<dyn ChatRepository + Send + Sync> = Box::new(InMemoryChatRepository::new());
+    let model = Model::new(model_name, lazyllm_core::model::ModelProvider::Ollama).unwrap();
+    let svc = ChatService::new(provider, repo, model, PathBuf::from("."));
+    let chat = Chat::new("test-agent-prompt");
+    (svc, chat)
+}
+
+#[tokio::test]
+async fn small_model_prompt_is_compact() {
+    let (svc, chat) = build_test_service("qwen3:4b");
+    let (messages, _tokens) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
+    let system = &messages[0].content;
+    assert!(system.contains("lazyllm-cli"), "Small model prompt should mention 'lazyllm-cli'");
+    assert!(system.contains("autonomous coding agent"), "Should have agent identity");
+    // Small prompt should be more compact than the full one
+    assert!(system.len() < 1500, "Small prompt should be < 1500 chars, got {}", system.len());
+}
+
+#[tokio::test]
+async fn large_model_prompt_has_task_contract() {
+    let (svc, chat) = build_test_service("llama-70b-cloud");
+    let (messages, _tokens) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
+    let system = &messages[0].content;
+    assert!(system.contains("Task contract"), "Large prompt should have task contract section");
+    assert!(system.to_lowercase().contains("verify your work"), "Should mention verification");
+    assert!(system.to_lowercase().contains("report what changed"), "Should mention reporting");
+    // Full prompt should be larger
+    assert!(system.len() > 700, "Large prompt should be > 700 chars, got {}", system.len());
+}
+
+#[tokio::test]
+async fn both_prompts_forbid_simulation() {
+    for model in &["qwen3:4b", "kimi-k2-thinking:cloud"] {
+        let (svc, chat) = build_test_service(model);
+        let (messages, _) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
+        let system = &messages[0].content;
+        assert!(
+            system.contains("shell_command") || system.contains("never simulate") || system.contains("real tool"),
+            "Model {} prompt should discourage simulation",
+            model
+        );
+    }
+}
+
+#[tokio::test]
+async fn both_prompts_mention_tasks_tool() {
+    for model in &["qwen3:4b", "kimi-k2-thinking:cloud"] {
+        let (svc, chat) = build_test_service(model);
+        let (messages, _) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
+        let system = &messages[0].content;
+        // The system prompt should mention the tasks tool for tracking
+        assert!(
+            system.contains("tasks") || system.contains("sub-task") || system.contains("subtask"),
+            "Model {} prompt should reference tasks tracking",
+            model
+        );
+    }
+}
+
+// Silence unused-import warning when the `Arc` and `MessageRole` imports are
+// not directly referenced (they are reached through trait method bodies).
+#[allow(dead_code)]
+fn _silence_unused(_a: Arc<()>, _r: MessageRole) {}

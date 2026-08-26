@@ -274,7 +274,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing::info!("RAG | vector_store attached to ChatService");
         }
         guard.register_tool(Arc::new(
-            lazyllm_tools::handlers::background_research::BackgroundResearchTool::new(Arc::new(lazyllm_app::use_cases::chat_management::BackgroundClientAdapter::new(chat_service.clone())) as Arc<dyn lazyllm_tools::tool_trait::BackgroundClient>),
+            lazyllm_tools::handlers::background_research::BackgroundResearchTool::new(Arc::new(lazyllm_app::use_cases::chat::background_adapter::BackgroundClientAdapter::new(chat_service.clone())) as Arc<dyn lazyllm_tools::tool_trait::BackgroundClient>),
         ));
         // Enable multi-agent mode if experimental flag is set
         guard.enable_multi_agent(global_config.experimental.multi_agent);
