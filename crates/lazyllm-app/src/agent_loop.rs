@@ -310,8 +310,35 @@ impl AgentLoop {
                     }
                     break;
                 } else {
-                    info!("AGENT_LOOP | iteration={} | no tool_calls, done", iteration);
-                    break;
+                    // Sub-fix A: when the model responds with text but no tool calls
+                    // in coding mode, give it one more chance before giving up.
+                    //
+                    // Before: terminate immediately. The user got a vague text response.
+                    // After: inject a system reminder listing available tools, continue
+                    // the loop. After 2 such reminders, accept the text response
+                    // (prevents infinite loops and respects CHAT mode behavior).
+                    if agent_mode == AgentMode::None || iteration >= 1 {
+                        // CHAT mode or already retried once: accept text response
+                        info!("AGENT_LOOP | iteration={} | no tool_calls, text accepted (mode={:?})", iteration, agent_mode);
+                        break;
+                    }
+
+                    let available_tools: Vec<&str> = tool_definitions.iter().map(|t| t.name.as_str()).collect();
+                    let reminder = format!(
+                        "You responded with text but did not call any tool. You have {} tools available: [{}]. If the user asked a question that requires action (read, search, run a command, write a file), CALL THE APPROPRIATE TOOL. If you intend to describe capabilities or answer purely conversationally, make that clear. This is your last retry before the conversation moves on.",
+                        tool_definitions.len(),
+                        available_tools.join(", "),
+                    );
+                    warn!(
+                        "AGENT_LOOP | no_tool_calls_text | iter={} | content_len={} | tools={} | mode={:?} | injecting reminder",
+                        iteration, iteration_content.len(), tool_definitions.len(), agent_mode
+                    );
+                    work.push(LlmMessage {
+                        role: MessageRole::System,
+                        content: reminder,
+                        tool_call_id: None, tool_name: None, tool_calls: None,
+                    });
+                    continue;
                 }
 
             } else {

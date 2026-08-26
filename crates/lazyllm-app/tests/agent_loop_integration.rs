@@ -529,3 +529,113 @@ async fn test_write_file_still_in_writes_partition() {
     assert!(result.content.contains("File written"), "result should contain success message");
     assert_eq!(provider.call_count(), 2, "provider should be called twice");
 }
+
+// ---------------------------------------------------------------------------
+// Test 14: Sub-fix A — text response in coding mode injects reminder
+//
+// When the model in BUILD mode responds with text but no tool calls,
+// the agent loop should inject a system reminder listing available tools
+// and try once more before giving up. This prevents premature termination
+// when the user gives a vague message (e.g. "what can you do?").
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_text_response_in_coding_mode_injects_reminder() {
+    // Response 1: text-only (no tool calls) — should trigger reminder
+    // Response 2: tool call (the model "wakes up" after the reminder)
+    let provider = MockProvider::new(vec![
+        response_text_only("I can run shell commands and read files."),
+        response_with_tool("Running ls", "shell_command", json!({"command": "ls"})),
+        response_text_only("Listed the directory."),
+    ]);
+
+    let executor = make_executor(vec![Arc::new(MockTool::new("shell_command", "file1.txt\nfile2.txt"))]);
+    let tool_defs = vec![make_tool_def("shell_command")];
+    let allowed = Some(vec!["shell_command".to_string()]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![system_msg("System"), user_msg("what can you do?")];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let result = AgentLoop::new()
+        .with_max_iterations(5)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &tool_defs,
+            &allowed,
+            &tx,
+            None,
+            AgentMode::Build,
+        )
+        .await
+        .expect("agent loop should succeed");
+
+    // Provider was called 3 times: iter0 text, iter1 tool call, iter2 text
+    assert_eq!(provider.call_count(), 3, "provider should be called 3 times, got {}", provider.call_count());
+
+    // The result.messages should contain the reminder system message
+    // (it's pushed into work, then taken at the end)
+    let has_reminder = result.messages.iter().any(|m| {
+        m.role == MessageRole::System
+            && m.content.contains("You responded with text but did not call any tool")
+            && m.content.contains("shell_command")
+    });
+    assert!(has_reminder, "Result messages should contain the reminder listing available tools. Got: {:#?}",
+        result.messages.iter().map(|m| format!("{:?}: {}", m.role, &m.content[..m.content.len().min(80)])).collect::<Vec<_>>()
+    );
+
+    // The result should contain the final text from iteration 2
+    assert!(result.content.contains("Listed"), "Final result should contain iter 2 text");
+}
+
+// ---------------------------------------------------------------------------
+// Test 15: Sub-fix A — text response after retry accepted (no infinite loop)
+//
+// When the model in coding mode responds with text twice in a row,
+// the agent loop should accept the second text response and terminate.
+// This prevents infinite loops and respects the model's preference for
+// text answers in some contexts.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_text_response_after_retry_accepted() {
+    // Response 1: text-only (no tool calls) — should trigger reminder (iter 0)
+    // Response 2: text-only (no tool calls) — should be accepted (iter 1)
+    let provider = MockProvider::new(vec![
+        response_text_only("I can help with coding tasks."),
+        response_text_only("Sorry, I don't have a tool for that. Here's a text answer."),
+    ]);
+
+    let executor = make_executor(vec![Arc::new(MockTool::new("shell_command", "ok"))]);
+    let tool_defs = vec![make_tool_def("shell_command")];
+    let allowed = Some(vec!["shell_command".to_string()]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![system_msg("System"), user_msg("tell me a joke")];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let result = AgentLoop::new()
+        .with_max_iterations(5)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &tool_defs,
+            &allowed,
+            &tx,
+            None,
+            AgentMode::Build,
+        )
+        .await
+        .expect("agent loop should succeed");
+
+    // Provider should be called exactly 2 times — no infinite loop
+    assert_eq!(provider.call_count(), 2, "provider should be called exactly 2 times, got {}", provider.call_count());
+
+    // Result should contain the second (accepted) text
+    assert!(result.content.contains("text answer"), "Final result should contain the accepted text from iter 1");
+}
