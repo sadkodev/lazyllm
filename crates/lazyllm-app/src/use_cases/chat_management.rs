@@ -16,11 +16,11 @@ use crate::background::retriever::RagRetriever;
 use crate::agent_router::{AgentRouter, PipelineType};
 use crate::pipeline_executor::PipelineExecutor;
 use crate::agent_loop::AgentLoop;
-use lazyllm_core::agent::{Agent, AgentRegistry};
-use lazyllm_core::skill::{Skill, SkillRegistry, SkillInfo};
 use lazyllm_core::chat::Chat;
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::model::Model;
+use lazyllm_core::agent::{Agent, AgentRegistry};
+use lazyllm_core::skill::{Skill, SkillRegistry, SkillInfo};
 use lazyllm_core::plan::Plan;
 use lazyllm_core::llm::{LlmMessage, ToolDefinition};
 use lazyllm_core::sandbox::Sandbox;
@@ -53,15 +53,12 @@ pub struct ChatService {
     #[allow(dead_code)]
     master_prompt: Option<String>,
     prompt_blocks: PromptBlocks,
-    agent_registry: AgentRegistry,
-    active_agent: Option<String>,
     pub(crate) tool_executor: ToolExecutor,
     tool_server: ToolServerHandle,
     mcp_tool_names: std::sync::Arc<tokio::sync::RwLock<Vec<String>>>,
     mcp_configs: std::sync::Arc<tokio::sync::RwLock<Vec<crate::config::mcp_config::McpServerConfig>>>,
-    agent_count_cache: std::sync::Arc<tokio::sync::RwLock<usize>>,
-    skill_registry: std::sync::Arc<tokio::sync::RwLock<SkillRegistry>>,
-    skill_count_cache: std::sync::Arc<tokio::sync::RwLock<usize>>,
+    agents: crate::use_cases::chat::agent_manager::AgentManager,
+    skills: crate::use_cases::chat::skill_registry::SkillRegistryWrapper,
     current_plan: Option<Plan>,
     pub(crate) last_system_prompt_tokens: usize,
     bg_tx: Option<tokio::sync::mpsc::Sender<BgTask>>,
@@ -93,15 +90,12 @@ impl ChatService {
             root_path: root_path.clone(),
             master_prompt: None,
             prompt_blocks: PromptBlocks::new(None, root_path.clone()),
-            agent_registry: AgentRegistry::new(),
-            active_agent: None,
             tool_executor: ToolExecutor::new(root_path.clone()),
             tool_server: ToolServerHandle::empty(),
             mcp_tool_names: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
             mcp_configs: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
-            agent_count_cache: std::sync::Arc::new(tokio::sync::RwLock::new(1)),
-            skill_registry: std::sync::Arc::new(tokio::sync::RwLock::new(SkillRegistry::new())),
-            skill_count_cache: std::sync::Arc::new(tokio::sync::RwLock::new(0)),
+            agents: crate::use_cases::chat::agent_manager::AgentManager::new(),
+            skills: crate::use_cases::chat::skill_registry::SkillRegistryWrapper::new(),
             current_plan: None,
             last_system_prompt_tokens: 0,
             bg_tx: None,
@@ -241,101 +235,53 @@ impl ChatService {
     }
 
     pub fn load_agents(&mut self, agents_dir: &std::path::Path) -> Result<(), String> {
-        self.agent_registry = AgentRegistry::load_all(agents_dir).map_err(|e| e.to_string())?;
-        self.refresh_agent_count();
-        Ok(())
+        self.agents.load_agents(agents_dir)
     }
 
     pub fn set_active_agent(&mut self, agent_id: &str) -> Result<(), String> {
-        if self.agent_registry.find(agent_id).is_some() {
-            self.active_agent = Some(agent_id.to_string());
-            Ok(())
-        } else {
-            Err(format!("Agent '{}' not found", agent_id))
-        }
+        self.agents.set_active_agent(agent_id)
     }
 
-    pub fn clear_active_agent(&mut self) {
-        self.active_agent = None;
-    }
+    pub fn clear_active_agent(&mut self) { self.agents.clear_active_agent(); }
 
-    pub fn active_agent(&self) -> Option<&Agent> {
-        self.active_agent.as_ref().and_then(|id| self.agent_registry.find(id))
-    }
+    pub fn active_agent(&self) -> Option<&Agent> { self.agents.active_agent() }
 
-    pub fn list_agents(&self) -> Vec<&Agent> {
-        self.agent_registry.list()
-    }
+    pub fn list_agents(&self) -> Vec<&Agent> { self.agents.list_agents() }
 
-    pub fn agent_registry(&self) -> &AgentRegistry {
-        &self.agent_registry
-    }
+    pub fn agent_registry(&self) -> &AgentRegistry { self.agents.registry() }
 
-    pub fn agent_count_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<usize>> {
-        self.agent_count_cache.clone()
-    }
+    pub fn agent_count_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<usize>> { self.agents.count_handle() }
 
-    pub fn refresh_agent_count(&self) {
-        let count = self.agent_registry.list().len();
-        if let Ok(mut guard) = self.agent_count_cache.try_write() {
-            *guard = count;
-        }
-    }
+    pub fn refresh_agent_count(&self) { self.agents.refresh_count(); }
 
     pub fn load_skills(&mut self, project_root: &std::path::Path) -> Result<(), String> {
-        let new_registry = SkillRegistry::load_all(project_root).map_err(|e| e.to_string())?;
-        if let Ok(mut guard) = self.skill_registry.try_write() { *guard = new_registry.clone(); }
-        self.prompt_blocks.set_skills_listing(new_registry.render_listing());
-        self.refresh_skill_count();
+        let listing = self.skills.load(project_root)?;
+        self.prompt_blocks.set_skills_listing(listing.0);
         Ok(())
     }
 
     pub async fn load_skills_async(&mut self, project_root: &std::path::Path) -> Result<(), String> {
-        let new_registry = SkillRegistry::load_all(project_root).map_err(|e| e.to_string())?;
-        *self.skill_registry.write().await = new_registry.clone();
-        self.prompt_blocks.set_skills_listing(new_registry.render_listing());
-        self.refresh_skill_count();
+        let listing = self.skills.load_async(project_root).await?;
+        self.prompt_blocks.set_skills_listing(listing.0);
         Ok(())
     }
 
-    pub fn skill_registry(&self) -> &std::sync::Arc<tokio::sync::RwLock<SkillRegistry>> {
-        &self.skill_registry
+    pub fn skill_registry(&self) -> std::sync::Arc<tokio::sync::RwLock<SkillRegistry>> {
+        // Returns the Arc handle directly. Callers used to receive
+        // `&Arc<RwLock<...>>` and chained `.try_read()` on it; auto-deref
+        // through the new return type is equivalent.
+        self.skills.handle()
     }
 
-    pub fn skill_registry_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<SkillRegistry>> {
-        self.skill_registry.clone()
-    }
+    pub fn skill_registry_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<SkillRegistry>> { self.skills.handle() }
 
-    pub fn list_skills(&self) -> Vec<Skill> {
-        if let Ok(reg) = self.skill_registry.try_read() {
-            reg.list().into_iter().cloned().collect()
-        } else {
-            Vec::new()
-        }
-    }
+    pub fn list_skills(&self) -> Vec<Skill> { self.skills.list() }
 
-    pub fn skill_infos(&self) -> Vec<SkillInfo> {
-        if let Ok(reg) = self.skill_registry.try_read() {
-            reg.skill_infos()
-        } else {
-            Vec::new()
-        }
-    }
+    pub fn skill_infos(&self) -> Vec<SkillInfo> { self.skills.infos() }
 
-    pub fn skill_count_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<usize>> {
-        self.skill_count_cache.clone()
-    }
+    pub fn skill_count_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<usize>> { self.skills.count_handle() }
 
-    pub fn refresh_skill_count(&self) {
-        let count = if let Ok(reg) = self.skill_registry.try_read() {
-            reg.count()
-        } else {
-            0
-        };
-        if let Ok(mut guard) = self.skill_count_cache.try_write() {
-            *guard = count;
-        }
-    }
+    pub fn refresh_skill_count(&self) { self.skills.refresh_count(); }
 
     pub fn set_master_prompt(&mut self, prompt: String) {
         self.prompt_blocks.set_master_prompt(prompt);

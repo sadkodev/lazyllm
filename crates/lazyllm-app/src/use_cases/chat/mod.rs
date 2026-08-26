@@ -5,10 +5,12 @@
 //! service body; this module tree is gradually populated and `chat_management.rs`
 //! is collapsed to a re-export shim in Phase 9.
 
+pub mod agent_manager;
 pub mod background_adapter;
 pub mod error;
 pub mod prompt_builder;
 pub mod service;
+pub mod skill_registry;
 
 pub use error::ChatServiceError;
 pub use service::ChatService;
