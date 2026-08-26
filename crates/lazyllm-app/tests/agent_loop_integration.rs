@@ -441,8 +441,8 @@ async fn test_max_tokens_is_4096() {
 
     let req = provider.last_request().expect("should have captured request");
     assert_eq!(
-        req.max_tokens, 4096,
-        "AgentLoop should use max_tokens 4096, got {}",
+        req.max_tokens, 8192,
+        "AgentLoop should use max_tokens 8192 (Nivel 2), got {}",
         req.max_tokens
     );
 }

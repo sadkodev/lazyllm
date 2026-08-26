@@ -229,6 +229,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     chat_service_instance.register_tool(Arc::new(lazyllm_tools::handlers::file_replace::FileReplaceTool));
     chat_service_instance.register_tool(Arc::new(lazyllm_tools::handlers::shell_command::ShellCommandTool));
     chat_service_instance.register_tool(Arc::new(lazyllm_tools::handlers::read_file::ReadFileTool));
+    // Tasks tool for agent sub-task tracking (Claude Code-style TodoWrite)
+    chat_service_instance.register_tool(Arc::new(lazyllm_tools::handlers::tasks::TasksTool::new()));
     if global_config.experimental.nvim_integration {
         chat_service_instance.register_tool(Arc::new(
             lazyllm_tools::handlers::nvim_replace_lines::NvimReplaceLinesTool::new(

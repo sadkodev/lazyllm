@@ -86,20 +86,20 @@ impl PromptBlocks {
             AgentMode::Plan => {
                 buf.push_str("\n## MODE: PLAN (READ-ONLY)\n");
                 buf.push_str("CURRENT MODE: PLAN — you CAN read files but CANNOT edit them.\n");
-                buf.push_str("Available: read_file, shell_command, research, skill\n");
+                buf.push_str("Available: read_file, shell_command, research, skill, tasks\n");
                 buf.push_str("Forbidden: write_file, replace_in_file\n");
                 buf.push_str("Use the skill tool to load skill templates. Use skill=\"list\" to see available skills.\n");
                 buf.push_str("Rules:\n");
                 buf.push_str("1. Explore project: tree, ls, find first.\n");
                 buf.push_str("2. Read relevant files ONCE each. Never re-read.\n");
-                buf.push_str("3. After max 2 iterations, STOP exploring. Output ONLY numbered plan.\n");
+                buf.push_str("3. After max 5 iterations, STOP exploring. Output ONLY numbered plan.\n");
                 buf.push_str("4. Use FUTURE tense: 'we would need to modify X to...'\n");
                 buf.push_str("5. Never simulate edits or use past tense.\n");
             },
             AgentMode::Build => {
                 buf.push_str("\n## MODE: BUILD (YOU CAN EDIT FILES)\n");
                 buf.push_str("CURRENT MODE: BUILD — you ARE allowed to edit files. Execute now.\n");
-                buf.push_str("Available: read_file, shell_command, write_file, replace_in_file, skill\n");
+                buf.push_str("Available: read_file, shell_command, write_file, replace_in_file, skill, tasks\n");
                 buf.push_str("Forbidden: research\n");
                 buf.push_str("Use the skill tool to load skill templates. Use skill=\"list\" to see available skills.\n");
                 buf.push_str("Rules:\n");
@@ -112,7 +112,7 @@ impl PromptBlocks {
             AgentMode::Explore => {
                 buf.push_str("\n## MODE: EXPLORE (READ-ONLY)\n");
                 buf.push_str("CURRENT MODE: EXPLORE — deep search and investigation. CANNOT edit.\n");
-                buf.push_str("Available: read_file, shell_command, research, skill\n");
+                buf.push_str("Available: read_file, shell_command, research, skill, tasks\n");
                 buf.push_str("Forbidden: write_file, replace_in_file\n");
                 buf.push_str("Use the skill tool to load skill templates. Use skill=\"list\" to see available skills.\n");
                 buf.push_str("Rules:\n");
