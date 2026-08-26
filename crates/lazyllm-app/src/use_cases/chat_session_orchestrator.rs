@@ -34,8 +34,8 @@ pub async fn run_chat(
     let (messages, system_tokens) = svc.build_conversation_messages(&active_chat, AgentMode::None).await?;
     svc.last_system_prompt_tokens = system_tokens;
 
-    let model_name = svc.current_model.name().to_string();
-    let context_limit = svc.llm_provider.get_context_limit();
+    let model_name = svc.llm.current_model().name().to_string();
+    let context_limit = svc.llm.provider().get_context_limit();
     let max_tokens = compute_max_tokens(&messages, context_limit);
 
     info!(
@@ -52,7 +52,7 @@ pub async fn run_chat(
         thinking: true,
     };
 
-    let stream = svc.llm_provider
+    let stream = svc.llm.provider()
         .generate_response_stream(&request)
         .await
         .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;

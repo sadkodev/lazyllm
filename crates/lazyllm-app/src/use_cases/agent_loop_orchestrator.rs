@@ -45,8 +45,8 @@ pub async fn run_agent_loop(
         }
     }
 
-    let model_name = svc.current_model.name().to_string();
-    let context_limit = svc.llm_provider.get_context_limit();
+    let model_name = svc.llm.current_model().name().to_string();
+    let context_limit = svc.llm.provider().get_context_limit();
     let max_tokens = compute_max_tokens(&messages, context_limit);
 
     let all_defs = svc.get_tool_definitions();
@@ -101,7 +101,7 @@ pub async fn run_agent_loop(
     let chat_history = messages.clone();
     let result = agent_loop
         .run(
-            svc.llm_provider.as_ref(),
+            svc.llm.provider(),
             &svc.tool_executor,
             &chat_history,
             &mut work,

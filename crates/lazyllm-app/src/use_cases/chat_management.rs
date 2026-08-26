@@ -4,7 +4,6 @@ use crate::prompt_builder::{compute_max_tokens, PromptBlocks};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use thiserror::Error;
 use tokio::fs;
 
 use lazyllm_llm::provider::LlmProvider;
@@ -29,24 +28,11 @@ use lazyllm_core::permissions::ToolPermissions;
 use lazyllm_tools::tool_trait::Tool;
 use lazyllm_core::mode::AgentMode;
 
-#[derive(Debug, Error)]
-pub enum ChatServiceError {
-    #[error("Chat not found: {0}")]
-    ChatNotFound(String),
-    #[error("LLM provider error: {0}")]
-    ProviderError(String),
-    #[error("Domain error: {0}")]
-    DomainError(String),
-    #[error("Repository error: {0}")]
-    RepositoryError(String),
-}
+pub use crate::use_cases::chat::error::ChatServiceError;
 
 pub struct ChatService {
-    pub(crate) llm_provider: Box<dyn LlmProvider + Send + Sync>,
-    secondary_providers: std::collections::HashMap<String, Box<dyn LlmProvider + Send + Sync>>,
+    pub(crate) llm: crate::use_cases::chat::llm_coordinator::LlmCoordinator,
     chat_repository: Box<dyn lazyllm_storage::types::ChatRepository + Send + Sync>,
-    pub(crate) current_model: Model,
-    secondary_model: Option<Model>,
     pub(crate) active_chat_id: Option<String>,
     pub(crate) chats: HashMap<String, Chat>,
     root_path: PathBuf,
@@ -80,11 +66,8 @@ impl ChatService {
         root_path: PathBuf,
     ) -> Self {
         Self {
-            llm_provider,
-            secondary_providers: std::collections::HashMap::new(),
+            llm: crate::use_cases::chat::llm_coordinator::LlmCoordinator::new(llm_provider, current_model),
             chat_repository,
-            current_model,
-            secondary_model: None,
             active_chat_id: None,
             chats: HashMap::new(),
             root_path: root_path.clone(),
@@ -110,9 +93,7 @@ impl ChatService {
         }
     }
 
-    pub fn set_secondary_model(&mut self, model: Model) {
-        self.secondary_model = Some(model);
-    }
+    pub fn set_secondary_model(&mut self, model: Model) { self.llm.set_secondary_model(model); }
 
     pub fn attach_background(&mut self, tx: tokio::sync::mpsc::Sender<BgTask>) {
         self.bg_tx = Some(tx);
@@ -299,40 +280,27 @@ impl ChatService {
         self.current_plan = None;
     }
 
-    pub fn set_provider(&mut self, provider: Box<dyn LlmProvider + Send + Sync>) {
-        self.llm_provider = provider;
-    }
+    pub fn set_provider(&mut self, provider: Box<dyn LlmProvider + Send + Sync>) { self.llm.set_provider(provider); }
 
     /// Register a named provider for later activation.
     pub fn register_provider(&mut self, name: &str, provider: Box<dyn LlmProvider + Send + Sync>) {
-        self.secondary_providers.insert(name.to_string(), provider);
+        self.llm.register_provider(name, provider);
     }
 
     /// Switch the active provider to a registered one.
     /// The current provider is saved back into the registry.
     pub fn switch_provider(&mut self, name: &str) -> Result<(), String> {
-        let current_name = self.llm_provider_name().to_string();
-        let new_provider = self.secondary_providers.remove(name)
-            .ok_or_else(|| format!("Provider '{}' not registered", name))?;
-        let old_provider = std::mem::replace(&mut self.llm_provider, new_provider);
-        self.secondary_providers.insert(current_name, old_provider);
-        Ok(())
+        self.llm.switch_provider(name)
     }
 
     /// List all registered provider names.
-    pub fn provider_names(&self) -> Vec<&String> {
-        self.secondary_providers.keys().collect()
-    }
+    pub fn provider_names(&self) -> Vec<&String> { self.llm.provider_names() }
 
     /// Return the name of the currently active provider.
-    pub fn llm_provider_name(&self) -> &str {
-        "default"
-    }
+    pub fn llm_provider_name(&self) -> &str { self.llm.provider_name() }
 
     /// Return how many providers are registered.
-    pub fn provider_count(&self) -> usize {
-        self.secondary_providers.len() + 1
-    }
+    pub fn provider_count(&self) -> usize { self.llm.provider_count() }
 
     pub async fn initialize(&mut self) -> Result<(), ChatServiceError> {
         let chat_ids = self
@@ -353,7 +321,7 @@ impl ChatService {
                     .await
                     .map_err(ChatServiceError::RepositoryError)?
                 {
-                    chat.set_model(self.current_model.clone());
+                    chat.set_model(self.llm.current_model().clone());
                     self.chats.insert(id, chat);
                 }
             }
@@ -401,7 +369,7 @@ impl ChatService {
             )));
         }
         let mut new_chat = Chat::new(id.clone());
-        new_chat.set_model(self.current_model.clone());
+        new_chat.set_model(self.llm.current_model().clone());
         self.chat_repository
             .save_chat(&new_chat)
             .await
@@ -445,18 +413,15 @@ impl ChatService {
     }
 
     pub async fn list_models_detailed(&self) -> Result<Vec<lazyllm_core::events::ModelInfo>, ChatServiceError> {
-        self.llm_provider
-            .list_models_detailed()
-            .await
-            .map_err(|e| ChatServiceError::ProviderError(e.to_string()))
+        Ok(self.llm.list_models_detailed().await?)
     }
 
     pub(crate) async fn build_conversation_messages(&self, chat: &Chat, agent_mode: AgentMode) -> Result<(Vec<lazyllm_core::llm::LlmMessage>, usize), ChatServiceError> {
         let mut messages = Vec::new();
         let mut system_content = String::new();
-        let model_name = self.current_model.name().to_lowercase();
+        let model_name = self.llm.current_model().name().to_lowercase();
         let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
-        let context_limit = self.llm_provider.get_context_limit();
+        let context_limit = self.llm.context_limit();
         let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b")
             || (context_limit > 0 && context_limit <= 16384);
         let max_history = if is_small { 6 } else { 16 };
@@ -789,10 +754,10 @@ When done, give a concise summary. Bullet points. What changed, where, why.
             }
         }
 
-        let model_name = self.current_model.name().to_string();
+        let model_name = self.llm.current_model().name().to_string();
         let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
         let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
-        let context_limit = self.llm_provider.get_context_limit();
+        let context_limit = self.llm.context_limit();
         let _system_prompt_tokens = self.last_system_prompt_tokens;
         let max_tokens = compute_max_tokens(&messages, context_limit);
 
@@ -820,7 +785,8 @@ When done, give a concise summary. Bullet points. What changed, where, why.
         self.chats.insert(active_id, active_chat);
 
         let llm_stream = self
-            .llm_provider
+            .llm
+            .provider()
             .generate_response_stream(&request)
             .await
             .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
@@ -938,7 +904,7 @@ When done, give a concise summary. Bullet points. What changed, where, why.
     }
 
     pub fn set_model(&mut self, model: Model) {
-        self.current_model = model.clone();
+        self.llm.set_model(model.clone());
         if let Some(active_id) = self.active_chat_id.clone() {
             if let Some(chat) = self.chats.get_mut(&active_id) {
                 chat.set_model(model);
@@ -946,20 +912,14 @@ When done, give a concise summary. Bullet points. What changed, where, why.
         }
     }
 
-    pub fn current_model(&self) -> &Model {
-        &self.current_model
-    }
+    pub fn current_model(&self) -> &Model { self.llm.current_model() }
 
-    pub fn get_context_limit(&self) -> usize {
-        self.llm_provider.get_context_limit()
-    }
+    pub fn get_context_limit(&self) -> usize { self.llm.context_limit() }
 
-    pub async fn warm_cache(&self) {
-        self.llm_provider.warm_cache().await;
-    }
+    pub async fn warm_cache(&self) { self.llm.warm_cache().await; }
 
     pub async fn analyze_text(&self, text: &str, instruction: &str) -> Result<String, ChatServiceError> {
-        let _model = self.secondary_model.as_ref().unwrap_or(&self.current_model);
+        let _model = self.llm.secondary_model().unwrap_or_else(|| self.llm.current_model());
         
         let prompt = format!(
             "Instruction: {}\n\nText to analyze:\n---\n{}\n---",
@@ -981,7 +941,7 @@ When done, give a concise summary. Bullet points. What changed, where, why.
         thinking: true,
         };
 
-        let mut stream = self.llm_provider.generate_response_stream(&request).await
+        let mut stream = self.llm.provider().generate_response_stream(&request).await
             .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
 
         let mut output = String::new();
@@ -993,9 +953,7 @@ When done, give a concise summary. Bullet points. What changed, where, why.
         Ok(output)
     }
 
-    pub async fn get_available_models(&self) -> Vec<String> {
-        self.llm_provider.list_models().await.unwrap_or_default()
-    }
+    pub async fn get_available_models(&self) -> Vec<String> { self.llm.list_models().await }
 
     pub async fn plan(&self, goal: &str) -> Result<Plan, ChatServiceError> {
         let tool_names: Vec<String> = self.tool_executor.tool_names();
@@ -1038,7 +996,7 @@ Rules:
         thinking: true,
         };
 
-        let mut stream = self.llm_provider.generate_response_stream(&request).await
+        let mut stream = self.llm.provider().generate_response_stream(&request).await
             .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
 
         let mut output = String::new();
@@ -1112,7 +1070,7 @@ Rules:
                     tool_choice: None,
                 thinking: true,
                 };
-                let mut sub_stream = self.llm_provider.generate_response_stream(&sub_request).await
+                let mut sub_stream = self.llm.provider().generate_response_stream(&sub_request).await
                     .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
                 let mut sub_output = String::new();
                 while let Some(chunk_res) = sub_stream.next().await {

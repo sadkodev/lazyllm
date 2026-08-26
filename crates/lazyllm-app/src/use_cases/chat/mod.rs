@@ -8,6 +8,7 @@
 pub mod agent_manager;
 pub mod background_adapter;
 pub mod error;
+pub mod llm_coordinator;
 pub mod prompt_builder;
 pub mod service;
 pub mod skill_registry;
