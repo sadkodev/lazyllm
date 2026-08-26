@@ -32,9 +32,7 @@ pub use crate::use_cases::chat::error::ChatServiceError;
 
 pub struct ChatService {
     pub(crate) llm: crate::use_cases::chat::llm_coordinator::LlmCoordinator,
-    chat_repository: Box<dyn lazyllm_storage::types::ChatRepository + Send + Sync>,
-    pub(crate) active_chat_id: Option<String>,
-    pub(crate) chats: HashMap<String, Chat>,
+    pub(crate) sessions: crate::use_cases::chat::chat_session::ChatSessionService,
     root_path: PathBuf,
     #[allow(dead_code)]
     master_prompt: Option<String>,
@@ -67,9 +65,7 @@ impl ChatService {
     ) -> Self {
         Self {
             llm: crate::use_cases::chat::llm_coordinator::LlmCoordinator::new(llm_provider, current_model),
-            chat_repository,
-            active_chat_id: None,
-            chats: HashMap::new(),
+            sessions: crate::use_cases::chat::chat_session::ChatSessionService::new(chat_repository),
             root_path: root_path.clone(),
             master_prompt: None,
             prompt_blocks: PromptBlocks::new(None, root_path.clone()),
@@ -303,35 +299,7 @@ impl ChatService {
     pub fn provider_count(&self) -> usize { self.llm.provider_count() }
 
     pub async fn initialize(&mut self) -> Result<(), ChatServiceError> {
-        let chat_ids = self
-            .chat_repository
-            .list_chats()
-            .await
-            .map_err(ChatServiceError::RepositoryError)?;
-
-        if chat_ids.is_empty() {
-            let new_chat_id = "default_chat".to_string();
-            self.create_new_chat_session(new_chat_id.clone()).await?;
-            self.set_active_chat(new_chat_id)?;
-        } else {
-            for id in chat_ids {
-                if let Some(mut chat) = self
-                    .chat_repository
-                    .load_chat(&id)
-                    .await
-                    .map_err(ChatServiceError::RepositoryError)?
-                {
-                    chat.set_model(self.llm.current_model().clone());
-                    self.chats.insert(id, chat);
-                }
-            }
-            self.active_chat_id = self.chats.keys().next().cloned();
-            if self.active_chat_id.is_none() {
-                let new_chat_id = "default_chat".to_string();
-                self.create_new_chat_session(new_chat_id.clone()).await?;
-                self.set_active_chat(new_chat_id)?;
-            }
-        }
+        self.sessions.initialize(self.llm.current_model()).await?;
         self.warm_cache().await;
         Ok(())
     }
@@ -362,55 +330,16 @@ impl ChatService {
     }
 
     pub async fn create_new_chat_session(&mut self, id: String) -> Result<(), ChatServiceError> {
-        if self.chats.contains_key(&id) {
-            return Err(ChatServiceError::DomainError(format!(
-                "Chat session with ID {} already exists",
-                id
-            )));
-        }
-        let mut new_chat = Chat::new(id.clone());
-        new_chat.set_model(self.llm.current_model().clone());
-        self.chat_repository
-            .save_chat(&new_chat)
-            .await
-            .map_err(ChatServiceError::RepositoryError)?;
-        self.chats.insert(id.clone(), new_chat);
-        self.active_chat_id = Some(id);
-        Ok(())
+        self.sessions.create_new_chat_session(id, self.llm.current_model()).await
     }
 
-    pub fn set_active_chat(&mut self, chat_id: String) -> Result<(), ChatServiceError> {
-        if self.chats.contains_key(&chat_id) {
-            self.active_chat_id = Some(chat_id);
-            Ok(())
-        } else {
-            Err(ChatServiceError::ChatNotFound(chat_id))
-        }
-    }
+    pub fn set_active_chat(&mut self, chat_id: String) -> Result<(), ChatServiceError> { self.sessions.set_active_chat(chat_id) }
 
-    pub fn get_active_chat_mut(&mut self) -> Result<&mut Chat, ChatServiceError> {
-        let active_id = self
-            .active_chat_id
-            .as_ref()
-            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?;
-        self.chats
-            .get_mut(active_id)
-            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))
-    }
+    pub fn get_active_chat_mut(&mut self) -> Result<&mut Chat, ChatServiceError> { self.sessions.get_active_chat_mut() }
 
-    pub fn get_active_chat(&self) -> Result<&Chat, ChatServiceError> {
-        let active_id = self
-            .active_chat_id
-            .as_ref()
-            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?;
-        self.chats
-            .get(active_id)
-            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))
-    }
+    pub fn get_active_chat(&self) -> Result<&Chat, ChatServiceError> { self.sessions.get_active_chat() }
 
-    pub fn list_chat_sessions(&self) -> Vec<String> {
-        self.chats.keys().cloned().collect()
-    }
+    pub fn list_chat_sessions(&self) -> Vec<String> { self.sessions.list_chat_sessions() }
 
     pub async fn list_models_detailed(&self) -> Result<Vec<lazyllm_core::events::ModelInfo>, ChatServiceError> {
         Ok(self.llm.list_models_detailed().await?)
@@ -719,13 +648,14 @@ When done, give a concise summary. Bullet points. What changed, where, why.
         let original_content = content.into();
 
         let active_id = self
-            .active_chat_id
-            .as_ref()
-            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
-            .clone();
+            .sessions
+            .active_chat_id()
+            .cloned()
+            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?;
 
         let mut active_chat = self
-            .chats
+            .sessions
+            .chats()
             .get(&active_id)
             .cloned()
             .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
@@ -782,7 +712,7 @@ When done, give a concise summary. Bullet points. What changed, where, why.
         thinking: true,
         };
 
-        self.chats.insert(active_id, active_chat);
+        self.sessions.chats_mut().insert(active_id, active_chat);
 
         let llm_stream = self
             .llm
@@ -847,69 +777,16 @@ When done, give a concise summary. Bullet points. What changed, where, why.
         &mut self,
         full_response: String,
     ) -> Result<(), ChatServiceError> {
-        let active_id = self
-            .active_chat_id
-            .as_ref()
-            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
-            .clone();
-
-        let mut chat = self
-            .chats
-            .get(&active_id)
-            .cloned()
-            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
-
-        let (cleaned, stripped_chars) = lazyllm_core::text_utils::strip_thinking_blocks(&full_response);
-        let clean_len = cleaned.len();
-        info!(
-            "LLM_FINALIZE | raw={}chars | clean={}chars | thinking_stripped={}chars",
-            full_response.len(), clean_len, stripped_chars
-        );
-        let final_response = if clean_len == 0 && stripped_chars > 0 {
-            info!("LLM_FINALIZE | EMPTY after stripping — falling back to raw response");
-            full_response
-        } else {
-            cleaned
-        };
-        chat.add_message(MessageRole::Assistant, &final_response)
-            .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
-
-        self.enqueue_index(BgTask::IndexMessage {
-            session_id: active_id.clone(),
-            workspace: String::new(),
-            role: MessageRole::Assistant,
-            content: final_response.clone(),
-            message_index: chat.messages().len().saturating_sub(1),
-        });
-
-        self.chats.insert(active_id, chat);
-        Ok(())
+        self.sessions.finalize_ai_response(full_response, self.bg_tx.as_ref()).await
     }
 
     pub async fn clear_chat(&mut self) -> Result<(), ChatServiceError> {
-        let active_id = self
-            .active_chat_id
-            .as_ref()
-            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
-            .clone();
-        let mut chat = self
-            .chats
-            .get(&active_id)
-            .cloned()
-            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
-
-        chat.clear();
-        self.chats.insert(active_id, chat);
-        Ok(())
+        self.sessions.clear_active_chat().await
     }
 
     pub fn set_model(&mut self, model: Model) {
         self.llm.set_model(model.clone());
-        if let Some(active_id) = self.active_chat_id.clone() {
-            if let Some(chat) = self.chats.get_mut(&active_id) {
-                chat.set_model(model);
-            }
-        }
+        self.sessions.set_active_chat_model(&model);
     }
 
     pub fn current_model(&self) -> &Model { self.llm.current_model() }

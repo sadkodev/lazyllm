@@ -14,13 +14,13 @@ pub async fn run_chat(
     event_tx: tokio::sync::mpsc::Sender<AppEvent>,
 ) -> Result<crate::agent_loop::AgentLoopResult, ChatServiceError> {
     let active_id = svc
-        .active_chat_id
-        .as_ref()
+        .sessions
+        .active_chat_id()
         .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
         .clone();
 
     let mut active_chat = svc
-        .chats
+        .sessions.chats()
         .get(&active_id)
         .cloned()
         .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
@@ -104,7 +104,7 @@ pub async fn run_chat(
 
     svc.index_message(&active_id, MessageRole::Assistant, &final_response, &active_chat);
 
-    svc.chats.insert(active_id, active_chat);
+    svc.sessions.chats_mut().insert(active_id.clone(), active_chat);
 
     let _ = event_tx
         .send(AppEvent::LlmResponseEnd {

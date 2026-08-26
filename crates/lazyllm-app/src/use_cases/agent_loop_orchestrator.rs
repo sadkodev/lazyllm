@@ -14,13 +14,13 @@ pub async fn run_agent_loop(
     cancel_token: Option<tokio_util::sync::CancellationToken>,
 ) -> Result<crate::agent_loop::AgentLoopResult, ChatServiceError> {
     let active_id = svc
-        .active_chat_id
-        .as_ref()
+        .sessions
+        .active_chat_id()
         .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
         .clone();
 
     let mut active_chat = svc
-        .chats
+        .sessions.chats()
         .get(&active_id)
         .cloned()
         .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
@@ -144,7 +144,7 @@ pub async fn run_agent_loop(
         svc.index_message(&active_id, MessageRole::Assistant, &final_content, &active_chat);
     }
 
-    svc.chats.insert(active_id, active_chat);
+    svc.sessions.chats_mut().insert(active_id.clone(), active_chat);
 
     Ok(crate::agent_loop::AgentLoopResult {
         content: final_content,

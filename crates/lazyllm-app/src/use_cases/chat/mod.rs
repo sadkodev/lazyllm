@@ -7,6 +7,7 @@
 
 pub mod agent_manager;
 pub mod background_adapter;
+pub mod chat_session;
 pub mod error;
 pub mod llm_coordinator;
 pub mod prompt_builder;
