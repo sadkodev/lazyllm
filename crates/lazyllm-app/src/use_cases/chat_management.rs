@@ -538,10 +538,12 @@ End with 1-2 bullets: what you did, what changed.
 
 ");
             // Small models still get ground truth -- they need PWD
+            // Read PWD fresh on every call (not cached from session init)
             let env_state = crate::security::system_info::SystemInfo::get_full_environment();
-            system_content.push_str(&format!("\n## ENV\nPWD: {}\n{}\n",
-                self.root_path.to_string_lossy(),
-                &env_state));
+            let pwd = std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| self.root_path.to_string_lossy().to_string());
+            system_content.push_str(&format!("\n## ENV\nPWD: {}\n{}\n", pwd, &env_state));
         } else {
             system_content.push_str("# Identity
 You are lazyllm, an autonomous coding agent. You execute tasks end-to-end without asking for confirmation at every step.

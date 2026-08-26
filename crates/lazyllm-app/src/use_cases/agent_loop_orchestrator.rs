@@ -71,7 +71,11 @@ pub async fn run_agent_loop(
 
     let agent_loop = AgentLoop::new()
         .with_max_tokens(max_tokens)
-        .with_critic(2)
+        // CriticAgent disabled temporarily: produces empty output on this prompt
+        // (the new agent prompt is more verbose than the old assistant prompt,
+        // and the critic was tuned for shorter responses). Re-enable with
+        // .with_critic(2) once CriticAgent is updated to handle the new prompt style.
+        // .with_critic(2)
         .with_token_budget(100_000);
     let mut work: Vec<LlmMessage> = Vec::new();
 

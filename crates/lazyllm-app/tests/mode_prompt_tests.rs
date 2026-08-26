@@ -100,3 +100,43 @@ fn test_system_prompt_contains_agent_identity() {
     assert!(mode_buf.contains("tasks"), "Build mode should list 'tasks' in Available");
     assert!(mode_buf.contains("write_file"), "Build mode should list 'write_file'");
 }
+
+// ---------------------------------------------------------------------------
+// Test 14: EXPLORE prompt is differentiated from PLAN (Sub-fix 2)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_explore_prompt_differentiated_from_plan() {
+    let plan_prompt = build_mode_prompt(AgentMode::Plan);
+    let explore_prompt = build_mode_prompt(AgentMode::Explore);
+
+    // EXPLORE should NOT have "(READ-ONLY)" in header (PLAN keeps it)
+    assert!(plan_prompt.contains("READ-ONLY"), "PLAN should still have READ-ONLY");
+    assert!(!explore_prompt.contains("(READ-ONLY)"), "EXPLORE should differentiate from PLAN");
+
+    // EXPLORE should explicitly say "DEEP INVESTIGATION"
+    assert!(explore_prompt.contains("DEEP INVESTIGATION"), "EXPLORE should say DEEP INVESTIGATION");
+
+    // EXPLORE should have explicit "do not ask what next" rule
+    assert!(explore_prompt.contains("do NOT ask") || explore_prompt.contains("Do NOT ask"), "EXPLORE should tell model to finish, not ask");
+
+    // EXPLORE should mention "build a mental model" or "understand the codebase"
+    assert!(
+        explore_prompt.contains("understand the codebase") || explore_prompt.contains("build a mental model"),
+        "EXPLORE should focus on understanding"
+    );
+
+    // EXPLORE should have a rule that distinguishes it from PLAN
+    assert!(
+        explore_prompt.contains("EXPLORE is for understanding"),
+        "EXPLORE should have an explicit 'EXPLORE is for understanding' rule"
+    );
+}
+
+#[test]
+fn test_explore_prompt_has_concise_summary_rule() {
+    let prompt = build_mode_prompt(AgentMode::Explore);
+    assert!(prompt.contains("CONCISE summary"), "EXPLORE should require concise summary");
+    assert!(prompt.contains("Bullet points"), "EXPLORE should require bullet points");
+    assert!(prompt.contains("file:line") || prompt.contains("file paths"), "EXPLORE should reference files with paths");
+}

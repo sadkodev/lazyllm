@@ -39,10 +39,15 @@ impl PromptBlocks {
     }
 
     pub fn ground_truth(&self, buf: &mut String) {
+        // Read ENV fresh on every call. PWD comes from current working directory,
+        // not the captured root_path, so it reflects where the process actually is.
         let env_state = crate::security::system_info::SystemInfo::get_full_environment();
+        let pwd = std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| self.root_path.to_string_lossy().to_string());
         buf.push_str("## ENV\n");
         buf.push_str("PWD: ");
-        buf.push_str(&self.root_path.to_string_lossy());
+        buf.push_str(&pwd);
         buf.push_str("\n");
         buf.push_str(&env_state);
         buf.push_str("\n\n");
@@ -110,16 +115,19 @@ impl PromptBlocks {
                 buf.push_str("5. Never say 'Press Tab to switch' — you ARE already in right mode.\n");
             },
             AgentMode::Explore => {
-                buf.push_str("\n## MODE: EXPLORE (READ-ONLY)\n");
-                buf.push_str("CURRENT MODE: EXPLORE — deep search and investigation. CANNOT edit.\n");
+                buf.push_str("\n## MODE: EXPLORE (DEEP INVESTIGATION)\n");
+                buf.push_str("CURRENT MODE: EXPLORE — your job is to deeply understand the codebase.\n");
+                buf.push_str("You can READ, SEARCH, and RUN analysis commands. You cannot edit files.\n");
                 buf.push_str("Available: read_file, shell_command, research, skill, tasks\n");
                 buf.push_str("Forbidden: write_file, replace_in_file\n");
                 buf.push_str("Use the skill tool to load skill templates. Use skill=\"list\" to see available skills.\n");
                 buf.push_str("Rules:\n");
-                buf.push_str("1. Search broadly: grep, find, tree -L 4.\n");
-                buf.push_str("2. Read files systematically, not randomly.\n");
-                buf.push_str("3. Report findings with file paths.\n");
-                buf.push_str("4. Suggest next steps based on findings.\n");
+                buf.push_str("1. Search broadly: rg/grep -r, find, tree -L 4.\n");
+                buf.push_str("2. Read files systematically, not randomly. Use file:line references.\n");
+                buf.push_str("3. Build a mental model: what is this code, how does it fit together, what are the key files?\n");
+                buf.push_str("4. When done, give a CONCISE summary with file:line references. Bullet points.\n");
+                buf.push_str("5. Do NOT ask \"what next?\" — finish with your findings. The user will decide.\n");
+                buf.push_str("6. EXPLORE is for understanding. PLAN is for designing. BUILD is for editing.\n");
             },
         }
     }
