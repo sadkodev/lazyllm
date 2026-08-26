@@ -26,6 +26,7 @@ rand.workspace = true
 sha2 = "0.10"
 shlex = "1"
 rmcp.workspace = true
+tokio-util.workspace = true
 
 
 [dev-dependencies]

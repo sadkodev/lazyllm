@@ -15,9 +15,13 @@ use crate::agent_hook::{AgentHook, HookAction, ChunkHookAction, ToolHookAction, 
 use crate::agents::critic::CriticAgent;
 use crate::loop_guard::{LoopGuard, LoopCheck};
 use std::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 const MAX_TOOL_ITERATIONS: usize = 10;
-const TOOL_RESULT_MAX_CHARS: usize = 50000;
+/// Maximum size of a tool result before we truncate it. Defaults to 8KB which
+/// is enough for most shell/file output while preventing context window bloat
+/// from a single tool call.
+const TOOL_RESULT_MAX_CHARS: usize = 8 * 1024;
 const MAX_IDENTICAL_CALLS: usize = 3;
 
 pub struct AgentLoop {
@@ -28,6 +32,9 @@ pub struct AgentLoop {
     max_critic_retries: u32,
     max_total_tokens: Option<u64>,
     loop_guard: Mutex<LoopGuard>,
+    /// Optional cancellation token. If set, the loop checks it between iterations
+    /// and terminates early when cancelled. (Riesgo #1)
+    cancel_token: Option<CancellationToken>,
 }
 
 impl AgentLoop {
@@ -40,6 +47,7 @@ impl AgentLoop {
             max_critic_retries: 0,
             max_total_tokens: None,
             loop_guard: Mutex::new(LoopGuard::default_config()),
+            cancel_token: None,
         }
     }
 
@@ -72,14 +80,27 @@ impl AgentLoop {
         self
     }
 
+    /// Wire a CancellationToken so the loop can be aborted externally
+    /// (e.g. user closes the app, presses Esc, or a parent task is cancelled).
+    /// The token is checked at the start of each iteration.
+    pub fn with_cancel_token(mut self, token: CancellationToken) -> Self {
+        self.cancel_token = Some(token);
+        self
+    }
+
     fn truncate_tool_result(content: &str) -> String {
         if content.len() <= TOOL_RESULT_MAX_CHARS {
             content.to_string()
         } else {
+            // Keep the first MAX_TOOL_RESULT_MAX_CHARS bytes (rounded down to a
+            // char boundary to avoid splitting UTF-8 sequences) and append a
+            // clear marker so the model knows the output was truncated.
+            let boundary = content.ceil_char_boundary(TOOL_RESULT_MAX_CHARS);
             format!(
-                "{}\n[...truncated {} chars]",
-                &content[..content.ceil_char_boundary(TOOL_RESULT_MAX_CHARS)],
-                content.len().saturating_sub(TOOL_RESULT_MAX_CHARS)
+                "{}\n\n[TRUNCATED: showing first {} of {} bytes.                  Use a more specific tool/query to see the rest if needed.]",
+                &content[..boundary],
+                boundary,
+                content.len()
             )
         }
     }
@@ -115,6 +136,14 @@ impl AgentLoop {
         let mut read_cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
         for iteration in 0..self.max_iterations {
+            // Check cancellation token at the start of each iteration (Riesgo #1)
+            if let Some(ref token) = self.cancel_token {
+                if token.is_cancelled() {
+                    info!("AGENT_LOOP | cancelled at iter={}, accepting current content", iteration);
+                    break;
+                }
+            }
+
             if let Some(ref hook) = self.hook {
                 if let HookAction::Terminate { reason } = hook.on_start_iteration(iteration, &final_content, &[]) {
                     warn!("AGENT_LOOP | hook terminated at iteration={}: {}", iteration, reason);
@@ -445,7 +474,8 @@ impl AgentLoop {
                         }).await;
                         work.push(LlmMessage {
                             role: MessageRole::Tool,
-                            content: if !is_error { full.clone() } else { result.output.clone() },
+                            // Truncate before adding to LLM context (Riesgo #5)
+                            content: if !is_error { Self::truncate_tool_result(&full) } else { Self::truncate_tool_result(&result.output) },
                             tool_call_id: Some(real_call_id),
                             tool_name: Some(name.clone()),
                             tool_calls: None,
@@ -486,7 +516,7 @@ impl AgentLoop {
                     let call_id = format!("call_{}", call_history.len());
                     work.push(LlmMessage {
                         role: MessageRole::Tool,
-                        content: content.clone(),
+                        content: Self::truncate_tool_result(&content),
                         tool_call_id: Some(call_id),
                         tool_name: Some(name),
                         tool_calls: None,
@@ -683,7 +713,9 @@ impl AgentLoop {
                     diff,
                 }).await;
 
-                let agent_content = if !is_error { full_output } else { output };
+                // Truncate agent_content for LLM context (Riesgo #5).
+// The full output is still available in the event_tx send above for UI display.
+let agent_content = if !is_error { Self::truncate_tool_result(&full_output) } else { output };
 
                 // ── LoopGuard: register write-tool execution ──
                 {
@@ -721,7 +753,7 @@ impl AgentLoop {
                             let call_id = format!("call_{}", call_history.len());
                             work.push(LlmMessage {
                                 role: MessageRole::Tool,
-                                content: agent_content,
+                                content: Self::truncate_tool_result(&agent_content),
                                 tool_call_id: Some(call_id),
                                 tool_name: Some(call.name.clone()),
                                 tool_calls: None,
@@ -732,13 +764,16 @@ impl AgentLoop {
                     let call_id = format!("call_{}", call_history.len());
                     work.push(LlmMessage {
                         role: MessageRole::Tool,
-                        content: agent_content,
+                        content: Self::truncate_tool_result(&agent_content),
                         tool_call_id: Some(call_id),
                         tool_name: Some(call.name.clone()),
                         tool_calls: None,
                     });
                 }
             }
+
+            // Compact history if it has grown too large (Riesgo #6).
+            self.compact_history_if_needed(work, provider, event_tx).await;
 
             // If this was the last iteration and we still have tool calls,
             // force one final LLM call without tools to get a summary.
@@ -861,6 +896,109 @@ impl AgentLoop {
                 terminated_reason: None,
             })
         }
+    }
+
+    /// Compact the work history if it grows beyond COMPACT_THRESHOLD.
+    /// Keeps the first KEEP_RECENT messages and replaces the older ones
+    /// with a single summary message generated by the LLM. (Riesgo #6)
+    async fn compact_history_if_needed(
+        &self,
+        work: &mut Vec<LlmMessage>,
+        provider: &dyn LlmProvider,
+        _event_tx: &mpsc::Sender<AppEvent>,
+    ) {
+        const COMPACT_THRESHOLD: usize = 20;
+        const KEEP_RECENT: usize = 8;
+
+        if work.len() <= COMPACT_THRESHOLD {
+            return;
+        }
+
+        let to_compact = work[..work.len() - KEEP_RECENT].to_vec();
+        if to_compact.is_empty() {
+            return;
+        }
+
+        // Build a summary request
+        let mut summary_messages: Vec<LlmMessage> = Vec::new();
+        summary_messages.push(LlmMessage {
+            role: MessageRole::System,
+            content: "Summarize the following conversation in 3-5 terse bullet points.                       Focus on what the user asked and what tools were called.                       Skip any preamble.".to_string(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_calls: None,
+        });
+        let formatted: String = to_compact.iter()
+            .filter_map(|m| {
+                let role = match m.role {
+                    MessageRole::User => "U",
+                    MessageRole::Assistant => "A",
+                    MessageRole::Tool => "T",
+                    _ => return None,
+                };
+                let content_preview = if m.content.len() > 200 {
+                    format!("{}...", &m.content[..m.content.ceil_char_boundary(200)])
+                } else {
+                    m.content.clone()
+                };
+                Some(format!("{}: {}", role, content_preview))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        summary_messages.push(LlmMessage {
+            role: MessageRole::User,
+            content: format!("Conversation to summarize:\n\n{}", formatted),
+            tool_call_id: None,
+            tool_name: None,
+            tool_calls: None,
+        });
+
+        let request = LlmRequest {
+            messages: summary_messages,
+            max_tokens: 512,
+            temperature: 0.0,
+            tools: None,
+            tool_choice: None,
+            thinking: false,
+        };
+
+        let summary_content = match provider.generate_response_stream(&request).await {
+            Ok(stream) => {
+                use futures::StreamExt;
+                let mut stream = Box::pin(stream);
+                let mut buf = String::new();
+                while let Some(chunk_result) = stream.next().await {
+                    if let Ok(chunk) = chunk_result {
+                        if !chunk.content.is_empty() {
+                            buf.push_str(&chunk.content);
+                        }
+                    }
+                }
+                buf
+            }
+            Err(e) => {
+                warn!("AGENT_LOOP_COMPACT_ERR | {}", e);
+                return;
+            }
+        };
+
+        if summary_content.trim().is_empty() {
+            warn!("AGENT_LOOP_COMPACT_EMPTY | skipping compaction");
+            return;
+        }
+
+        // Drain the to_compact slice and insert the summary at the front
+        let drain_end = work.len() - KEEP_RECENT;
+        work.drain(0..drain_end);
+        work.insert(0, LlmMessage {
+            role: MessageRole::System,
+            content: format!("[Conversation summary so far]\n\n{}", summary_content.trim()),
+            tool_call_id: None,
+            tool_name: None,
+            tool_calls: None,
+        });
+        info!("AGENT_LOOP_COMPACTED | new_len={} | summary_chars={}",
+              work.len(), summary_content.len());
     }
 
     async fn force_summary(

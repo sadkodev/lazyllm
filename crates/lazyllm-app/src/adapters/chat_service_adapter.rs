@@ -164,12 +164,13 @@ impl ChatPort for ChatServiceAdapter {
         prompt: &str,
         sender: mpsc::Sender<AppEvent>,
         mode: AgentMode,
+        cancel_token: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<(), String> {
         let prompt = prompt.to_string();
         let svc = Arc::clone(&self.svc);
         tokio::spawn(async move {
             let mut guard = svc.lock().await;
-            let _ = guard.run_agent_loop(&prompt, sender, mode).await;
+            let _ = guard.run_agent_loop(&prompt, sender, mode, cancel_token).await;
         });
         Ok(())
     }

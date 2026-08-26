@@ -872,8 +872,9 @@ End your response with a short bullet-point summary of what you did. Be direct a
         user_content: &str,
         event_tx: tokio::sync::mpsc::Sender<AppEvent>,
         agent_mode: AgentMode,
+        cancel_token: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<crate::agent_loop::AgentLoopResult, ChatServiceError> {
-        crate::use_cases::agent_loop_orchestrator::run_agent_loop(self, user_content, event_tx, agent_mode).await
+        crate::use_cases::agent_loop_orchestrator::run_agent_loop(self, user_content, event_tx, agent_mode, cancel_token).await
     }
 
 

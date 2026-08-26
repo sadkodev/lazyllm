@@ -252,7 +252,7 @@ Available models:");
 
         tokio::spawn(async move {
             let mut guard = cs.lock().await;
-            match guard.run_agent_loop(&input, tx, current_mode).await {
+            match guard.run_agent_loop(&input, tx, current_mode, None).await {
                 Ok(_) => {}
                 Err(e) => {
                     eprintln!("\n[FATAL] agent-loop error: {}", e);

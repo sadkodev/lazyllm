@@ -222,7 +222,7 @@ async fn spawn_llm_request(tui: &mut Tui, clean_text: String, role_label: &str) 
                 let result = if agent_mode.is_chat() {
                     chat_port_clone.run_chat_request(&prompt_to_send, event_sender_clone.clone()).await
                 } else {
-                    chat_port_clone.run_agent_request(&prompt_to_send, event_sender_clone.clone(), agent_mode).await
+                    chat_port_clone.run_agent_request(&prompt_to_send, event_sender_clone.clone(), agent_mode, Some(task_token.clone())).await
                 };
                 match result {
                     Ok(_result) => {}
