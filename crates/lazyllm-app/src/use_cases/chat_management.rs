@@ -44,9 +44,7 @@ pub struct ChatService {
     pub(crate) multi_agent: crate::use_cases::chat::multi_agent::MultiAgentCoordinator,
     pub(crate) plans: crate::use_cases::chat::plan_manager::PlanManager,
     pub(crate) last_system_prompt_tokens: usize,
-    pub(crate) rag_retriever: Option<RagRetriever>,
-    vector_store: Option<Arc<tokio::sync::Mutex<dyn lazyllm_storage::types::VectorStore>>>,
-    embedder: OllamaEmbedder,
+    pub(crate) rag: crate::use_cases::chat::rag_service::RagService,
 }
 
 impl ChatService {
@@ -70,9 +68,7 @@ impl ChatService {
             multi_agent: crate::use_cases::chat::multi_agent::MultiAgentCoordinator::new(),
             plans: crate::use_cases::chat::plan_manager::PlanManager::new(),
             last_system_prompt_tokens: 0,
-            rag_retriever: Some(RagRetriever::new()),
-            vector_store: None,
-            embedder: OllamaEmbedder::new(),
+            rag: crate::use_cases::chat::rag_service::RagService::new(),
         }
     }
 
@@ -82,12 +78,7 @@ impl ChatService {
 
     pub fn set_user_profile_ctx(&mut self, ctx: String) { self.background.set_user_profile_ctx(ctx); }
 
-    pub fn attach_vector_store(
-        &mut self,
-        store: Arc<tokio::sync::Mutex<dyn lazyllm_storage::types::VectorStore>>,
-    ) {
-        self.vector_store = Some(store);
-    }
+    pub fn attach_vector_store(&mut self, store: Arc<tokio::sync::Mutex<dyn lazyllm_storage::types::VectorStore>>) { self.rag.attach_vector_store(store); }
 
     pub fn set_tool_permissions(&mut self, perms: std::sync::Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>) { self.permissions.set(perms); }
 
@@ -269,9 +260,9 @@ impl ChatService {
             active_agent: self.agents.active_agent(),
             user_profile_ctx: self.background.user_profile_ctx(),
             root_path: &self.root_path,
-            rag_retriever: self.rag_retriever.as_ref(),
-            vector_store: self.vector_store.as_ref(),
-            embedder: &self.embedder,
+            rag_retriever: Some(self.rag.retriever()),
+            vector_store: self.rag.vector_store(),
+            embedder: self.rag.embedder(),
         };
         self.prompt_builder.build(chat, agent_mode, deps).await
     }
@@ -308,7 +299,7 @@ impl ChatService {
         self.index_message(&active_id, role.clone(), &original_content, &active_chat);
 
         if role == MessageRole::User {
-            if self.rag_retriever.is_some() {
+            if self.rag.is_enabled() {
                 tracing::info!("RAG_RETRIEVE | user_message_chars={}", original_content.len());
             }
         }

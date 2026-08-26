@@ -31,7 +31,7 @@ pub async fn run_agent_loop(
 
     svc.index_message(&active_id, MessageRole::User, user_content, &active_chat);
 
-    if svc.rag_retriever.is_some() {
+    if svc.rag.is_enabled() {
         tracing::info!("RAG_RETRIEVE | user_message_chars={}", user_content.len());
     }
 
