@@ -102,7 +102,7 @@ pub async fn run_agent_loop(
     let result = agent_loop
         .run(
             svc.llm.provider(),
-            &svc.tool_executor,
+            &svc.tools.executor(),
             &chat_history,
             &mut work,
             &tool_definitions,

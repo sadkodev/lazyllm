@@ -10,9 +10,11 @@ pub mod background_adapter;
 pub mod chat_session;
 pub mod error;
 pub mod llm_coordinator;
+pub mod mcp_coordinator;
 pub mod prompt_builder;
 pub mod service;
 pub mod skill_registry;
+pub mod tool_registry;
 
 pub use error::ChatServiceError;
 pub use service::ChatService;

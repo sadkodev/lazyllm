@@ -37,10 +37,8 @@ pub struct ChatService {
     #[allow(dead_code)]
     master_prompt: Option<String>,
     prompt_blocks: PromptBlocks,
-    pub(crate) tool_executor: ToolExecutor,
-    tool_server: ToolServerHandle,
-    mcp_tool_names: std::sync::Arc<tokio::sync::RwLock<Vec<String>>>,
-    mcp_configs: std::sync::Arc<tokio::sync::RwLock<Vec<crate::config::mcp_config::McpServerConfig>>>,
+    pub(crate) tools: crate::use_cases::chat::tool_registry::ToolRegistry,
+    pub(crate) mcp: crate::use_cases::chat::mcp_coordinator::McpCoordinator,
     agents: crate::use_cases::chat::agent_manager::AgentManager,
     skills: crate::use_cases::chat::skill_registry::SkillRegistryWrapper,
     current_plan: Option<Plan>,
@@ -69,10 +67,8 @@ impl ChatService {
             root_path: root_path.clone(),
             master_prompt: None,
             prompt_blocks: PromptBlocks::new(None, root_path.clone()),
-            tool_executor: ToolExecutor::new(root_path.clone()),
-            tool_server: ToolServerHandle::empty(),
-            mcp_tool_names: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
-            mcp_configs: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
+            tools: crate::use_cases::chat::tool_registry::ToolRegistry::new(root_path.clone()),
+            mcp: crate::use_cases::chat::mcp_coordinator::McpCoordinator::new(lazyllm_tools::tool_server::ToolServerHandle::empty()),
             agents: crate::use_cases::chat::agent_manager::AgentManager::new(),
             skills: crate::use_cases::chat::skill_registry::SkillRegistryWrapper::new(),
             current_plan: None,
@@ -113,7 +109,7 @@ impl ChatService {
     pub fn enable_multi_agent(&mut self, experimental: bool) {
         self.experimental_multi_agent = experimental;
         if experimental {
-            let tool_exec = Arc::new(self.tool_executor.clone());
+            let tool_exec = self.tools.clone_executor();
             let pipeline_exec = PipelineExecutor::new(tool_exec);
             self.pipeline_executor = Some(pipeline_exec);
             tracing::info!("MULTI_AGENT | enabled with PipelineExecutor");
@@ -148,68 +144,22 @@ impl ChatService {
         }
     }
 
-    pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { self.tool_executor.tools() }
-    pub fn tool_server(&self) -> &ToolServerHandle { &self.tool_server }
+    pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { self.tools.tools() }
+    pub fn tool_server(&self) -> &ToolServerHandle { self.tools.server() }
 
-    pub fn mcp_tool_names_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<Vec<String>>> {
-        self.mcp_tool_names.clone()
-    }
+    pub fn mcp_tool_names_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<Vec<String>>> { self.mcp.tool_names_handle() }
 
-    pub fn mcp_servers_info(&self) -> Vec<lazyllm_core::events::McpServerItem> {
-        let configs = self.mcp_configs.try_read().map(|g| g.clone()).unwrap_or_default();
-        let tools = self.mcp_tool_names.try_read().map(|n| n.clone()).unwrap_or_default();
-        if configs.is_empty() {
-            return vec![];
-        }
-        configs.into_iter().map(|cfg| {
-            lazyllm_core::events::McpServerItem {
-                name: cfg.name.clone(),
-                transport: cfg.transport.clone(),
-                url: cfg.url.clone(),
-                connected: !tools.is_empty(),
-                tool_count: tools.len(),
-            }
-        }).collect()
-    }
+    pub fn mcp_servers_info(&self) -> Vec<lazyllm_core::events::McpServerItem> { self.mcp.servers_info() }
 
-    pub fn mcp_tool_names_list(&self) -> Vec<String> {
-        self.mcp_tool_names.try_read().map(|n| n.clone()).unwrap_or_default()
-    }
+    pub fn mcp_tool_names_list(&self) -> Vec<String> { self.mcp.tool_names_list() }
 
-    pub fn mcp_tool_count(&self) -> usize {
-        self.mcp_tool_names.try_read().map(|n| n.len()).unwrap_or(0)
-    }
+    pub fn mcp_tool_count(&self) -> usize { self.mcp.tool_count() }
 
-    pub fn set_mcp_configs(&self, configs: Vec<crate::config::mcp_config::McpServerConfig>) {
-        if let Ok(mut guard) = self.mcp_configs.try_write() {
-            *guard = configs;
-        }
-    }
+    pub fn set_mcp_configs(&self, configs: Vec<crate::config::mcp_config::McpServerConfig>) { self.mcp.set_configs(configs); }
 
-    pub async fn reconnect_mcp(&self) -> Vec<String> {
-        let configs = self.mcp_configs.read().await.clone();
-        if configs.is_empty() {
-            return vec![];
-        }
-        {
-            let mut names = self.mcp_tool_names.write().await;
-            names.clear();
-        }
-        let manager = crate::mcp_client::McpClientManager::new(
-            self.tool_server.clone(),
-            self.mcp_tool_names.clone(),
-        );
-        manager.connect_all_now(&configs).await;
-        self.mcp_tool_names.read().await.clone()
-    }
+    pub async fn reconnect_mcp(&self) -> Vec<String> { self.mcp.reconnect().await }
 
-    pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
-        self.tool_executor.register_tool(tool.clone());
-        // Queue the async add — will complete on next yield point
-        // (tokio::spawn is fine here since register_tool is called during init, not hot path)
-        let handle = self.tool_server.clone();
-        tokio::spawn(async move { handle.add_tool(tool).await });
-    }
+    pub fn register_tool(&mut self, tool: Arc<dyn Tool>) { self.tools.register_tool(tool); }
 
     pub fn load_agents(&mut self, agents_dir: &std::path::Path) -> Result<(), String> {
         self.agents.load_agents(agents_dir)
@@ -755,22 +705,9 @@ When done, give a concise summary. Bullet points. What changed, where, why.
     }
 
     /// Execute a tool by name directly (for manual/user-approved actions).
-    pub async fn execute_tool_by_name(&self, tool_name: &str, input: &str) -> Option<lazyllm_tools::tool_trait::ToolResult> {
-        let parsed_input: serde_json::Value = serde_json::from_str(input)
-            .unwrap_or(serde_json::json!({}));
-        self.tool_executor.execute_single(tool_name, parsed_input, None).await
-    }
+    pub async fn execute_tool_by_name(&self, tool_name: &str, input: &str) -> Option<lazyllm_tools::tool_trait::ToolResult> { self.tools.execute_by_name(tool_name, input).await }
 
-    /// Get tool definitions for the Ollama native tool calling API.
-    pub fn get_tool_definitions(&self) -> Vec<ToolDefinition> {
-        // Use tool_server for definitions — it's the shared source of truth
-        // Fall back to tool_executor for synchronous reads during init
-        self.tool_executor.tools().iter().map(|t| ToolDefinition {
-            name: t.name().to_string(),
-            description: t.description().to_string(),
-            parameters: t.input_schema(),
-        }).collect()
-    }
+    pub fn get_tool_definitions(&self) -> Vec<ToolDefinition> { self.tools.definitions() }
 
     /// Finalize AI response — strips thinking blocks, persists to chat.
     pub async fn finalize_ai_response(
@@ -833,7 +770,7 @@ When done, give a concise summary. Bullet points. What changed, where, why.
     pub async fn get_available_models(&self) -> Vec<String> { self.llm.list_models().await }
 
     pub async fn plan(&self, goal: &str) -> Result<Plan, ChatServiceError> {
-        let tool_names: Vec<String> = self.tool_executor.tool_names();
+        let tool_names: Vec<String> = self.tools.executor().tool_names();
         let tools_desc = tool_names.join("\n- ");
         let planning_prompt = format!(
             r#"You are an AI orchestrator. The user wants to achieve this goal:
@@ -918,7 +855,7 @@ Rules:
         for step in steps_to_run {
             let step_id = step.id.clone();
             if let Some(tool_name) = &step.tool {
-                if let Some(result) = self.tool_executor.execute_single(tool_name, serde_json::json!({"file": step.description.clone()}), None).await {
+                if let Some(result) = self.tools.executor().execute_single(tool_name, serde_json::json!({"file": step.description.clone()}), None).await {
                     let outcome = if result.is_error {
                         format!("✗ {}: {}", tool_name, result.output)
                     } else {
