@@ -17,7 +17,10 @@ use crate::loop_guard::{LoopGuard, LoopCheck};
 use std::sync::Mutex;
 
 const MAX_TOOL_ITERATIONS: usize = 10;
-const TOOL_RESULT_MAX_CHARS: usize = 50000;
+/// Maximum size of a tool result before we truncate it. Defaults to 8KB which
+/// is enough for most shell/file output while preventing context window bloat
+/// from a single tool call.
+const TOOL_RESULT_MAX_CHARS: usize = 8 * 1024;
 const MAX_IDENTICAL_CALLS: usize = 3;
 
 pub struct AgentLoop {
@@ -76,10 +79,15 @@ impl AgentLoop {
         if content.len() <= TOOL_RESULT_MAX_CHARS {
             content.to_string()
         } else {
+            // Keep the first MAX_TOOL_RESULT_MAX_CHARS bytes (rounded down to a
+            // char boundary to avoid splitting UTF-8 sequences) and append a
+            // clear marker so the model knows the output was truncated.
+            let boundary = content.ceil_char_boundary(TOOL_RESULT_MAX_CHARS);
             format!(
-                "{}\n[...truncated {} chars]",
-                &content[..content.ceil_char_boundary(TOOL_RESULT_MAX_CHARS)],
-                content.len().saturating_sub(TOOL_RESULT_MAX_CHARS)
+                "{}\n\n[TRUNCATED: showing first {} of {} bytes.                  Use a more specific tool/query to see the rest if needed.]",
+                &content[..boundary],
+                boundary,
+                content.len()
             )
         }
     }
@@ -445,7 +453,8 @@ impl AgentLoop {
                         }).await;
                         work.push(LlmMessage {
                             role: MessageRole::Tool,
-                            content: if !is_error { full.clone() } else { result.output.clone() },
+                            // Truncate before adding to LLM context (Riesgo #5)
+                            content: if !is_error { Self::truncate_tool_result(&full) } else { Self::truncate_tool_result(&result.output) },
                             tool_call_id: Some(real_call_id),
                             tool_name: Some(name.clone()),
                             tool_calls: None,
@@ -486,7 +495,7 @@ impl AgentLoop {
                     let call_id = format!("call_{}", call_history.len());
                     work.push(LlmMessage {
                         role: MessageRole::Tool,
-                        content: content.clone(),
+                        content: Self::truncate_tool_result(&content),
                         tool_call_id: Some(call_id),
                         tool_name: Some(name),
                         tool_calls: None,
@@ -683,7 +692,9 @@ impl AgentLoop {
                     diff,
                 }).await;
 
-                let agent_content = if !is_error { full_output } else { output };
+                // Truncate agent_content for LLM context (Riesgo #5).
+// The full output is still available in the event_tx send above for UI display.
+let agent_content = if !is_error { Self::truncate_tool_result(&full_output) } else { output };
 
                 // ── LoopGuard: register write-tool execution ──
                 {
@@ -721,7 +732,7 @@ impl AgentLoop {
                             let call_id = format!("call_{}", call_history.len());
                             work.push(LlmMessage {
                                 role: MessageRole::Tool,
-                                content: agent_content,
+                                content: Self::truncate_tool_result(&agent_content),
                                 tool_call_id: Some(call_id),
                                 tool_name: Some(call.name.clone()),
                                 tool_calls: None,
@@ -732,7 +743,7 @@ impl AgentLoop {
                     let call_id = format!("call_{}", call_history.len());
                     work.push(LlmMessage {
                         role: MessageRole::Tool,
-                        content: agent_content,
+                        content: Self::truncate_tool_result(&agent_content),
                         tool_call_id: Some(call_id),
                         tool_name: Some(call.name.clone()),
                         tool_calls: None,

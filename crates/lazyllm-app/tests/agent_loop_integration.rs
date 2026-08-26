@@ -529,3 +529,64 @@ async fn test_write_file_still_in_writes_partition() {
     assert!(result.content.contains("File written"), "result should contain success message");
     assert_eq!(provider.call_count(), 2, "provider should be called twice");
 }
+
+// ---------------------------------------------------------------------------
+// Test 16: Tool result truncation (Riesgo #5)
+//
+// When a tool returns more than TOOL_RESULT_MAX_CHARS (8KB), the agent loop
+// must truncate the message before pushing to history. This prevents
+// context bloat from a single huge output.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_truncate_tool_output() {
+    use lazyllm_app::agent_loop::AgentLoop;
+    
+    // Create a 20KB output (2x the 8KB threshold)
+    let huge_output: String = "x".repeat(20_000);
+    let provider = MockProvider::new(vec![
+        response_with_tool("Reading huge file", "read_file", json!({"file": "huge.txt"})),
+        response_text_only("Done reading."),
+    ]);
+
+    let executor = make_executor(vec![Arc::new(MockTool::new("read_file", &huge_output))]);
+    let tool_defs = vec![make_tool_def("read_file")];
+    let allowed = Some(vec!["read_file".to_string()]);
+    let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
+
+    let chat_history = vec![system_msg("System"), user_msg("Read huge.txt")];
+    let mut work: Vec<LlmMessage> = Vec::new();
+
+    let result = AgentLoop::new()
+        .with_max_iterations(5)
+        .run(
+            &provider,
+            &executor,
+            &chat_history,
+            &mut work,
+            &tool_defs,
+            &allowed,
+            &tx,
+            None,
+            AgentMode::Build,
+        )
+        .await
+        .expect("agent loop should succeed");
+
+    // The tool result message in history should be truncated
+    let tool_msg = result.messages.iter().find(|m| m.role == MessageRole::Tool);
+    assert!(tool_msg.is_some(), "should have a tool message in history");
+    let tool_msg = tool_msg.unwrap();
+    
+    // 8KB threshold + truncation marker should be << 20KB
+    assert!(
+        tool_msg.content.len() < 15_000,
+        "Tool result should be truncated to ~8KB, got {} bytes",
+        tool_msg.content.len()
+    );
+    assert!(
+        tool_msg.content.contains("[TRUNCATED"),
+        "Truncation should include a clear marker, got: {}",
+        &tool_msg.content[..tool_msg.content.len().min(200)]
+    );
+}
