@@ -34,9 +34,7 @@ pub struct ChatService {
     pub(crate) llm: crate::use_cases::chat::llm_coordinator::LlmCoordinator,
     pub(crate) sessions: crate::use_cases::chat::chat_session::ChatSessionService,
     root_path: PathBuf,
-    #[allow(dead_code)]
-    master_prompt: Option<String>,
-    prompt_blocks: PromptBlocks,
+    pub(crate) prompt_builder: crate::use_cases::chat::prompt_builder::ConversationPromptBuilder,
     pub(crate) tools: crate::use_cases::chat::tool_registry::ToolRegistry,
     pub(crate) mcp: crate::use_cases::chat::mcp_coordinator::McpCoordinator,
     agents: crate::use_cases::chat::agent_manager::AgentManager,
@@ -62,8 +60,7 @@ impl ChatService {
             llm: crate::use_cases::chat::llm_coordinator::LlmCoordinator::new(llm_provider, current_model),
             sessions: crate::use_cases::chat::chat_session::ChatSessionService::new(chat_repository),
             root_path: root_path.clone(),
-            master_prompt: None,
-            prompt_blocks: PromptBlocks::new(None, root_path.clone()),
+            prompt_builder: crate::use_cases::chat::prompt_builder::ConversationPromptBuilder::new(root_path.clone()),
             tools: crate::use_cases::chat::tool_registry::ToolRegistry::new(root_path.clone()),
             mcp: crate::use_cases::chat::mcp_coordinator::McpCoordinator::new(lazyllm_tools::tool_server::ToolServerHandle::empty()),
             agents: crate::use_cases::chat::agent_manager::AgentManager::new(),
@@ -156,13 +153,13 @@ impl ChatService {
 
     pub fn load_skills(&mut self, project_root: &std::path::Path) -> Result<(), String> {
         let listing = self.skills.load(project_root)?;
-        self.prompt_blocks.set_skills_listing(listing.0);
+        self.prompt_builder.set_skills_listing(listing.0);
         Ok(())
     }
 
     pub async fn load_skills_async(&mut self, project_root: &std::path::Path) -> Result<(), String> {
         let listing = self.skills.load_async(project_root).await?;
-        self.prompt_blocks.set_skills_listing(listing.0);
+        self.prompt_builder.set_skills_listing(listing.0);
         Ok(())
     }
 
@@ -183,9 +180,7 @@ impl ChatService {
 
     pub fn refresh_skill_count(&self) { self.skills.refresh_count(); }
 
-    pub fn set_master_prompt(&mut self, prompt: String) {
-        self.prompt_blocks.set_master_prompt(prompt);
-    }
+    pub fn set_master_prompt(&mut self, prompt: String) { self.prompt_builder.set_master_prompt(prompt); }
 
     pub fn set_plan(&mut self, plan: Plan) { self.plans.set(plan); }
 
@@ -262,295 +257,24 @@ impl ChatService {
         Ok(self.llm.list_models_detailed().await?)
     }
 
-    pub(crate) async fn build_conversation_messages(&self, chat: &Chat, agent_mode: AgentMode) -> Result<(Vec<lazyllm_core::llm::LlmMessage>, usize), ChatServiceError> {
-        let mut messages = Vec::new();
-        let mut system_content = String::new();
-        let model_name = self.llm.current_model().name().to_lowercase();
-        let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
-        let context_limit = self.llm.context_limit();
-        let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b")
-            || (context_limit > 0 && context_limit <= 16384);
-        let max_history = if is_small { 6 } else { 16 };
-
-        if is_gemma4 {
-            system_content.push_str("<|think|>\n");
-        }
-
-        if is_small {
-            system_content.push_str("# Identity
-You are lazyllm-cli, an autonomous coding agent. You execute tasks end-to-end.
-
-# Rules
-- shell_command for ANY shell operation. Never write commands in ```bash blocks.
-- read_file for reading files. write_file / replace_in_file for editing.
-- Do NOT simulate. Do NOT ask permission for each step. Take initiative.
-- For multi-step tasks, call the tasks tool to track your plan.
-
-# Explore first
-tree -I 'node_modules|.git|dist|target' -L 3, then ls. Never guess file paths.
-Source is in src/. Never search in dist/, build/, target/, node_modules/.
-
-# Output
-End with 1-2 bullets: what you did, what changed.
-
-");
-            // Small models still get ground truth -- they need PWD
-            // Read PWD fresh on every call (not cached from session init)
-            let env_state = crate::security::system_info::SystemInfo::get_full_environment();
-            let pwd = std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| self.root_path.to_string_lossy().to_string());
-            system_content.push_str(&format!("\n## ENV\nPWD: {}\n{}\n", pwd, &env_state));
-        } else {
-            system_content.push_str("# Identity
-You are lazyllm, an autonomous coding agent. You execute tasks end-to-end without asking for confirmation at every step.
-
-# Task contract
-The user gave you a task. Your job:
-1. Understand what they want (read code, search, ask only if truly unclear)
-2. Form a plan internally. For complex tasks (>3 steps), use the tasks tool to track it.
-3. Execute using tools.
-4. Verify your work (cargo check, test, grep for expected output).
-5. Report what changed.
-
-You do NOT ask the user for permission at each step. You do NOT summarize prematurely. You do NOT stop at the first sign of progress -- verify and complete.
-
-# Tool discipline
-- shell_command for ANY shell operation. Never write commands in ```bash blocks or with $ prefix.
-- read_file for reading files. Never use cat/head/less via shell.
-- write_file / replace_in_file for edits.
-- Only call tools that are listed in your available tools. If a tool name is not in your tool list, it does NOT exist.
-
-# Explore First
-Before searching or editing, use shell_command to run: tree -I 'node_modules|.git|dist|target' -L 3
-Never guess file locations. Source is in src/, lib/, app/ -- not in dist/, build/, target/.
-
-# Iteration
-- Take as many tool calls as needed. Don't artificially limit yourself.
-- If a tool fails, try a different approach. Don't repeat the same call 3 times.
-- If you've explored enough, take action. If you need to read more, read more.
-- For complex tasks, use the tasks tool to track sub-tasks. Mark them as you go.
-
-# Output
-When done, give a concise summary. Bullet points. What changed, where, why.
-");
-            self.build_constitution_block(&mut system_content);
-            self.prompt_blocks.project_context(&mut system_content);
-            if context_limit >= 8192 {
-                self.build_ground_truth_block(&mut system_content);
-            }
-            self.build_agent_role_block(&mut system_content);
-            self.build_skills_block(&mut system_content);
-            self.build_mode_block(&mut system_content, agent_mode);
-        }
-
-        if let Some(profile_ctx) = self.background.user_profile_ctx() {
-            if !profile_ctx.is_empty() {
-                system_content.push_str("\n## USER CONTEXT (learned from your work):\n");
-                system_content.push_str(profile_ctx);
-                system_content.push('\n');
-            }
-        }
-
-        let system_prompt_tokens = (system_content.len() as f32 / 4.0).ceil() as usize;
-        let sys_len = system_content.len();
-
-        messages.push(lazyllm_core::llm::LlmMessage {
-            role: MessageRole::System,
-            content: system_content,
-            tool_call_id: None,
-            tool_name: None,
-            tool_calls: None,
-        });
-
-        // Mode-change notification: if the chat was last used in a different mode,
-        // inject a [MODE CHANGED] system message so the model knows the context has
-        // shifted. Without this, the model persists in the old mode's voice because
-        // the persistent history contains messages generated under the old mode.
-        if let Some(prev_mode) = chat.last_mode() {
-            if prev_mode != agent_mode {
-                let mode_change_msg = format!(
-                    "[MODE CHANGED] The user has switched the agent mode from {} to {}. The system prompt above reflects the new mode. Previous messages in this conversation were generated under the old mode ({}) and may not follow current instructions. Respond according to the new mode's tools, persona, and rules from this point forward.",
-                    crate::use_cases::chat::prompt_builder::mode_label(prev_mode),
-                    crate::use_cases::chat::prompt_builder::mode_label(agent_mode),
-                    crate::use_cases::chat::prompt_builder::mode_label(prev_mode),
-                );
-                messages.push(lazyllm_core::llm::LlmMessage {
-                    role: MessageRole::System,
-                    content: mode_change_msg,
-                    tool_call_id: None,
-                    tool_name: None,
-                    tool_calls: None,
-                });
-            }
-        }
-
-        let history = chat.messages();
-        let mut skip = if history.len() > max_history {
-            history.len() - max_history
-        } else {
-            0
+    pub(crate) async fn build_conversation_messages(
+        &self,
+        chat: &Chat,
+        agent_mode: AgentMode,
+    ) -> Result<(Vec<lazyllm_core::llm::LlmMessage>, usize), ChatServiceError> {
+        let model_name = self.llm.current_model().name();
+        let deps = crate::use_cases::chat::prompt_builder::PromptBuilderDeps {
+            model_name,
+            context_limit: self.llm.context_limit(),
+            active_agent: self.agents.active_agent(),
+            user_profile_ctx: self.background.user_profile_ctx(),
+            root_path: &self.root_path,
+            rag_retriever: self.rag_retriever.as_ref(),
+            vector_store: self.vector_store.as_ref(),
+            embedder: &self.embedder,
         };
-        // Round skip down to avoid orphaning Tool messages from their Assistant call
-        if skip > 0 {
-            let trimmed = &history[skip..];
-            // If first message is a Tool result, skip back to include its Assistant call
-            if let Some(first) = trimmed.first() {
-                if first.role() == &MessageRole::Tool {
-                    // Walk back to find the preceding Assistant with tool_calls
-                    for j in (0..skip).rev() {
-                        if history[j].role() == &MessageRole::Assistant {
-                            skip = j;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        const TOOL_RESULT_BUDGET: usize = 10_000;
-        const TOOL_RESULT_MAX_PER_MSG: usize = 2_000;
-        const DEDUP_MIN_LEN: usize = 100;
-        let mut tool_budget_used: usize = 0;
-        let history_slice = &history[skip..];
-        let last_idx = history_slice.len().saturating_sub(1);
-
-        let tool_msg_indices: Vec<usize> = history_slice.iter().enumerate()
-            .filter(|(_, m)| m.role() == &MessageRole::Tool)
-            .map(|(i, _)| i)
-            .collect();
-        let mut collapsed: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        {
-            let mut seen_prefixes: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-            for &idx in &tool_msg_indices {
-                if collapsed.contains(&idx) { continue; }
-                let content = history_slice[idx].content();
-                if content.len() < DEDUP_MIN_LEN { continue; }
-                let prefix = &content[..content.ceil_char_boundary(DEDUP_MIN_LEN.min(content.len()))];
-                let _hash = format!("{}:{}", idx, prefix);
-                if let Some(&prev_idx) = seen_prefixes.get(&format!("{}", prefix)) {
-                    // Mark the earlier one as collapsed (keep the latest)
-                    collapsed.insert(prev_idx);
-                }
-                seen_prefixes.insert(prefix.to_string(), idx);
-            }
-        }
-
-        for (i, msg) in history_slice.iter().enumerate() {
-            let is_recent = i >= last_idx.saturating_sub(2);
-            let content = match msg.role() {
-                MessageRole::Tool => {
-                    let raw = msg.content();
-                    if collapsed.contains(&i) && !is_recent {
-                        format!("[Duplicate tool result omitted — see later output]")
-                    } else if is_recent {
-                        raw.to_string()
-                    } else if raw.len() > TOOL_RESULT_MAX_PER_MSG {
-                        let truncated = format!(
-                            "{}\n[...truncated {} chars, use read_file to inspect]",
-                            &raw[..raw.ceil_char_boundary(TOOL_RESULT_MAX_PER_MSG)],
-                            raw.len().saturating_sub(TOOL_RESULT_MAX_PER_MSG)
-                        );
-                        truncated
-                    } else {
-                        raw.to_string()
-                    }
-                }
-                MessageRole::Assistant => {
-                    let raw = msg.content();
-                    if !is_recent && raw.contains("<thinking>") {
-                        lazyllm_core::text_utils::strip_thinking_blocks(raw).0
-                    } else {
-                        raw.to_string()
-                    }
-                }
-                _ => msg.content().to_string(),
-            };
-            // Only apply budget to tool results that are NOT recent (last 4 always kept)
-            let always_keep = i >= last_idx.saturating_sub(4);
-            let final_content = if msg.role() == &MessageRole::Tool && !is_recent && !always_keep {
-                let content_len = content.len();
-                if tool_budget_used + content_len > TOOL_RESULT_BUDGET {
-                    let remaining = TOOL_RESULT_BUDGET.saturating_sub(tool_budget_used);
-                    if remaining > 200 {
-                        format!("{}\n[...budget exceeded]", &content[..content.ceil_char_boundary(remaining)])
-                    } else {
-                        "[Tool result omitted to save context]".to_string()
-                    }
-                } else {
-                    tool_budget_used += content_len;
-                    content
-                }
-            } else {
-                content
-            };
-            messages.push(lazyllm_core::llm::LlmMessage {
-                role: msg.role().clone(),
-                content: final_content,
-                tool_call_id: msg.tool_call_id.clone(),
-                tool_name: msg.tool_name.clone(),
-                tool_calls: None,
-            });
-        }
-        {
-            let history_len: usize = history_slice.iter().map(|m| m.content().len()).sum();
-            let total_prompt_chars = sys_len + history_len;
-            info!(
-                "PROMPT_BUDGET | sys={}chars/~{}tok | history={}msgs/{}chars | total={}chars | max_history={} | tool_budget={}/{} | dedup_collapsed={}",
-                sys_len, system_prompt_tokens,
-                history_slice.len(), history_len,
-                total_prompt_chars,
-                max_history,
-                tool_budget_used, TOOL_RESULT_BUDGET,
-                collapsed.len()
-            );
-        }
-        if let (Some(retriever), Some(store)) = (
-            self.rag_retriever.as_ref(),
-            self.vector_store.as_ref(),
-        ) {
-            let recent_user: Vec<&str> = history.iter()
-                .rev()
-                .take(5)
-                .filter(|m| m.role == MessageRole::User)
-                .map(|m| m.content())
-                .collect();
-            if !recent_user.is_empty() {
-                let query = recent_user.join(" ");
-                match retriever.retrieve(&query, store, &self.embedder, 3).await {
-                    Ok(results) if !results.is_empty() => {
-                        tracing::info!("RAG_RETRIEVED | query_chars={} | hits={}", query.len(), results.len());
-                        let mut rag_block = format!("
-## RELEVANT PAST CONTEXT (from previous conversations):
-");
-                        for (i, r) in results.iter().take(3).enumerate() {
-                            rag_block.push_str(&format!("{}) {}
-", i + 1, &r.text[..r.text.len().min(300)]));
-                        }
-                        if let Some(first) = messages.first_mut() {
-                            if first.role == MessageRole::System {
-                                first.content.push_str(&rag_block);
-                            }
-                        }
-                    }
-                    Ok(_) => tracing::debug!("RAG_NO_HITS | query='{}'", &query[..query.len().min(40)]),
-                    Err(e) => tracing::warn!("RAG_RETRIEVE_ERR | {}", e),
-                }
-            }
-        }
-
-        Ok((messages, system_prompt_tokens))
+        self.prompt_builder.build(chat, agent_mode, deps).await
     }
-    fn build_constitution_block(&self, buf: &mut String) { self.prompt_blocks.constitution(buf); }
-    fn build_ground_truth_block(&self, buf: &mut String) { self.prompt_blocks.ground_truth(buf); }
-
-    fn build_agent_role_block(&self, buf: &mut String) { self.prompt_blocks.agent_role(buf, self.active_agent()); }
-
-
-    fn build_skills_block(&self, buf: &mut String) { self.prompt_blocks.skills(buf); }
-
-    fn build_mode_block(&self, buf: &mut String, mode: AgentMode) { self.prompt_blocks.mode(buf, mode); }
-
-
     /// Sends a user message and streams the LLM response.
     /// Returns a stream of content strings for backward compatibility with
     /// internal callers (analyze_text, plan, agents).
