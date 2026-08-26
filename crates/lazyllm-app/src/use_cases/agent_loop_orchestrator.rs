@@ -108,7 +108,7 @@ pub async fn run_agent_loop(
             &tool_definitions,
             &allowed_tool_names,
             &event_tx,
-            Some(svc.tool_permissions.clone()),
+            Some(svc.permissions.handle()),
             agent_mode,
         )
         .await

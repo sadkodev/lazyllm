@@ -6,11 +6,15 @@
 //! is collapsed to a re-export shim in Phase 9.
 
 pub mod agent_manager;
+pub mod background;
 pub mod background_adapter;
 pub mod chat_session;
 pub mod error;
 pub mod llm_coordinator;
 pub mod mcp_coordinator;
+pub mod multi_agent;
+pub mod permissions;
+pub mod plan_manager;
 pub mod prompt_builder;
 pub mod service;
 pub mod skill_registry;

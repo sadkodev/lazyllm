@@ -41,17 +41,14 @@ pub struct ChatService {
     pub(crate) mcp: crate::use_cases::chat::mcp_coordinator::McpCoordinator,
     agents: crate::use_cases::chat::agent_manager::AgentManager,
     skills: crate::use_cases::chat::skill_registry::SkillRegistryWrapper,
-    current_plan: Option<Plan>,
+    pub(crate) background: crate::use_cases::chat::background::BackgroundTaskQueue,
+    pub(crate) permissions: crate::use_cases::chat::permissions::PermissionsHolder,
+    pub(crate) multi_agent: crate::use_cases::chat::multi_agent::MultiAgentCoordinator,
+    pub(crate) plans: crate::use_cases::chat::plan_manager::PlanManager,
     pub(crate) last_system_prompt_tokens: usize,
-    bg_tx: Option<tokio::sync::mpsc::Sender<BgTask>>,
     pub(crate) rag_retriever: Option<RagRetriever>,
     vector_store: Option<Arc<tokio::sync::Mutex<dyn lazyllm_storage::types::VectorStore>>>,
     embedder: OllamaEmbedder,
-    user_profile_ctx: Option<String>,
-    agent_router: AgentRouter,
-    pipeline_executor: Option<PipelineExecutor>,
-    experimental_multi_agent: bool,
-    pub(crate) tool_permissions: std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>,
 }
 
 impl ChatService {
@@ -71,29 +68,22 @@ impl ChatService {
             mcp: crate::use_cases::chat::mcp_coordinator::McpCoordinator::new(lazyllm_tools::tool_server::ToolServerHandle::empty()),
             agents: crate::use_cases::chat::agent_manager::AgentManager::new(),
             skills: crate::use_cases::chat::skill_registry::SkillRegistryWrapper::new(),
-            current_plan: None,
+            background: crate::use_cases::chat::background::BackgroundTaskQueue::new(),
+            permissions: crate::use_cases::chat::permissions::PermissionsHolder::new(),
+            multi_agent: crate::use_cases::chat::multi_agent::MultiAgentCoordinator::new(),
+            plans: crate::use_cases::chat::plan_manager::PlanManager::new(),
             last_system_prompt_tokens: 0,
-            bg_tx: None,
             rag_retriever: Some(RagRetriever::new()),
             vector_store: None,
             embedder: OllamaEmbedder::new(),
-            user_profile_ctx: None,
-            agent_router: AgentRouter::new(),
-            pipeline_executor: None,
-            experimental_multi_agent: false,
-            tool_permissions: std::sync::Arc::new(tokio::sync::Mutex::new(ToolPermissions::new())),
         }
     }
 
     pub fn set_secondary_model(&mut self, model: Model) { self.llm.set_secondary_model(model); }
 
-    pub fn attach_background(&mut self, tx: tokio::sync::mpsc::Sender<BgTask>) {
-        self.bg_tx = Some(tx);
-    }
+    pub fn attach_background(&mut self, tx: tokio::sync::mpsc::Sender<BgTask>) { self.background.attach(tx); }
 
-    pub fn set_user_profile_ctx(&mut self, ctx: String) {
-        self.user_profile_ctx = Some(ctx);
-    }
+    pub fn set_user_profile_ctx(&mut self, ctx: String) { self.background.set_user_profile_ctx(ctx); }
 
     pub fn attach_vector_store(
         &mut self,
@@ -102,32 +92,19 @@ impl ChatService {
         self.vector_store = Some(store);
     }
 
-    pub fn set_tool_permissions(&mut self, perms: std::sync::Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>) {
-        self.tool_permissions = perms;
-    }
+    pub fn set_tool_permissions(&mut self, perms: std::sync::Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>) { self.permissions.set(perms); }
 
     pub fn enable_multi_agent(&mut self, experimental: bool) {
-        self.experimental_multi_agent = experimental;
-        if experimental {
-            let tool_exec = self.tools.clone_executor();
-            let pipeline_exec = PipelineExecutor::new(tool_exec);
-            self.pipeline_executor = Some(pipeline_exec);
-            tracing::info!("MULTI_AGENT | enabled with PipelineExecutor");
-        } else {
-            self.pipeline_executor = None;
-        }
+        let tool_exec = self.tools.clone_executor();
+        self.multi_agent.enable(experimental, tool_exec);
     }
 
-    pub fn is_multi_agent_enabled(&self) -> bool {
-        self.experimental_multi_agent
-    }
+    pub fn is_multi_agent_enabled(&self) -> bool { self.multi_agent.is_enabled() }
 
-    pub fn route_message(&self, user_message: &str) -> PipelineType {
-        self.agent_router.route(user_message, "")
-    }
+    pub fn route_message(&self, user_message: &str) -> PipelineType { self.multi_agent.route_message(user_message) }
 
     pub(crate) fn index_message(&self, session_id: &str, role: MessageRole, content: &str, chat: &Chat) {
-        if let Some(ref tx) = self.bg_tx {
+        if let Some(tx) = self.background.tx() {
             let _ = tx.try_send(BgTask::IndexMessage {
                 session_id: session_id.to_string(),
                 workspace: String::new(),
@@ -138,11 +115,7 @@ impl ChatService {
         }
     }
 
-    pub fn enqueue_index(&self, task: BgTask) {
-        if let Some(ref tx) = self.bg_tx {
-            let _ = tx.try_send(task);
-        }
-    }
+    pub fn enqueue_index(&self, task: BgTask) { self.background.enqueue(task); }
 
     pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { self.tools.tools() }
     pub fn tool_server(&self) -> &ToolServerHandle { self.tools.server() }
@@ -214,17 +187,11 @@ impl ChatService {
         self.prompt_blocks.set_master_prompt(prompt);
     }
 
-    pub fn set_plan(&mut self, plan: Plan) {
-        self.current_plan = Some(plan);
-    }
+    pub fn set_plan(&mut self, plan: Plan) { self.plans.set(plan); }
 
-    pub fn get_plan(&self) -> Option<&Plan> {
-        self.current_plan.as_ref()
-    }
+    pub fn get_plan(&self) -> Option<&Plan> { self.plans.get() }
 
-    pub fn clear_plan(&mut self) {
-        self.current_plan = None;
-    }
+    pub fn clear_plan(&mut self) { self.plans.clear(); }
 
     pub fn set_provider(&mut self, provider: Box<dyn LlmProvider + Send + Sync>) { self.llm.set_provider(provider); }
 
@@ -377,7 +344,7 @@ When done, give a concise summary. Bullet points. What changed, where, why.
             self.build_mode_block(&mut system_content, agent_mode);
         }
 
-        if let Some(ref profile_ctx) = self.user_profile_ctx {
+        if let Some(profile_ctx) = self.background.user_profile_ctx() {
             if !profile_ctx.is_empty() {
                 system_content.push_str("\n## USER CONTEXT (learned from your work):\n");
                 system_content.push_str(profile_ctx);
@@ -714,7 +681,7 @@ When done, give a concise summary. Bullet points. What changed, where, why.
         &mut self,
         full_response: String,
     ) -> Result<(), ChatServiceError> {
-        self.sessions.finalize_ai_response(full_response, self.bg_tx.as_ref()).await
+        self.sessions.finalize_ai_response(full_response, self.background.tx()).await
     }
 
     pub async fn clear_chat(&mut self) -> Result<(), ChatServiceError> {
@@ -770,6 +737,7 @@ When done, give a concise summary. Bullet points. What changed, where, why.
     pub async fn get_available_models(&self) -> Vec<String> { self.llm.list_models().await }
 
     pub async fn plan(&self, goal: &str) -> Result<Plan, ChatServiceError> {
+        return self.plans.generate(&self.llm, self.tools.executor(), goal).await;
         let tool_names: Vec<String> = self.tools.executor().tool_names();
         let tools_desc = tool_names.join("\n- ");
         let planning_prompt = format!(
@@ -845,58 +813,7 @@ Rules:
     }
 
     pub async fn execute_plan(&self) -> Result<Vec<(String, String)>, ChatServiceError> {
-        let mut results = Vec::new();
-
-        let plan = self.current_plan.as_ref()
-            .ok_or_else(|| ChatServiceError::DomainError("No active plan".to_string()))?;
-
-        let steps_to_run: Vec<lazyllm_core::plan::PlanStep> = plan.steps.clone();
-
-        for step in steps_to_run {
-            let step_id = step.id.clone();
-            if let Some(tool_name) = &step.tool {
-                if let Some(result) = self.tools.executor().execute_single(tool_name, serde_json::json!({"file": step.description.clone()}), None).await {
-                    let outcome = if result.is_error {
-                        format!("✗ {}: {}", tool_name, result.output)
-                    } else {
-                        format!("✓ {}: {}", tool_name, result.output)
-                    };
-                    results.push((step_id, outcome));
-                } else {
-                    results.push((step_id, format!("✗ Tool '{}' not found", tool_name)));
-                }
-            } else {
-                let sub_prompt = format!(
-                    "Sub-task: {}\nReasoning: {}\n\nComplete this sub-task concisely.",
-                    step.description, step.reasoning
-                );
-                let sub_request = lazyllm_core::llm::LlmRequest {
-                    messages: vec![lazyllm_core::llm::LlmMessage {
-                        role: MessageRole::System,
-                        content: sub_prompt,
-                        tool_call_id: None,
-                        tool_name: None,
-                        tool_calls: None,
-                    }],
-                    max_tokens: 1024,
-                    temperature: 0.3,
-                    tools: None,
-                    tool_choice: None,
-                thinking: true,
-                };
-                let mut sub_stream = self.llm.provider().generate_response_stream(&sub_request).await
-                    .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
-                let mut sub_output = String::new();
-                while let Some(chunk_res) = sub_stream.next().await {
-                    if let Ok(chunk) = chunk_res {
-                        sub_output.push_str(&chunk.content);
-                    }
-                }
-                results.push((step_id, format!("✓ {}", sub_output)));
-            }
-        }
-
-        Ok(results)
+        self.plans.execute(&self.llm, self.tools.executor()).await
     }
 }
 
