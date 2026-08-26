@@ -11,6 +11,7 @@ pub async fn run_agent_loop(
     user_content: &str,
     event_tx: tokio::sync::mpsc::Sender<lazyllm_core::events::AppEvent>,
     agent_mode: AgentMode,
+    cancel_token: Option<tokio_util::sync::CancellationToken>,
 ) -> Result<crate::agent_loop::AgentLoopResult, ChatServiceError> {
     let active_id = svc
         .active_chat_id
@@ -69,10 +70,13 @@ pub async fn run_agent_loop(
         model_name, messages.len(), max_tokens, tool_definitions.len(), agent_mode, allowed_tool_names
     );
 
-    let agent_loop = AgentLoop::new()
+    let mut agent_loop = AgentLoop::new()
         .with_max_tokens(max_tokens)
         .with_critic(2)
         .with_token_budget(100_000);
+    if let Some(token) = cancel_token {
+        agent_loop = agent_loop.with_cancel_token(token);
+    }
     let mut work: Vec<LlmMessage> = Vec::new();
 
     if agent_mode == AgentMode::Build {

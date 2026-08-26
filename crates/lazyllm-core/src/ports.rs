@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::agent::Agent;
 use crate::events::{AppEvent, McpServerItem};
@@ -52,6 +53,7 @@ pub trait ChatPort: Send + Sync {
         prompt: &str,
         sender: mpsc::Sender<AppEvent>,
         mode: AgentMode,
+        cancel_token: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<(), String>;
     /// Check if multi-agent mode is enabled
     async fn is_multi_agent_enabled(&self) -> bool;

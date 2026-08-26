@@ -15,6 +15,7 @@ use crate::agent_hook::{AgentHook, HookAction, ChunkHookAction, ToolHookAction, 
 use crate::agents::critic::CriticAgent;
 use crate::loop_guard::{LoopGuard, LoopCheck};
 use std::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 const MAX_TOOL_ITERATIONS: usize = 10;
 /// Maximum size of a tool result before we truncate it. Defaults to 8KB which
@@ -31,6 +32,9 @@ pub struct AgentLoop {
     max_critic_retries: u32,
     max_total_tokens: Option<u64>,
     loop_guard: Mutex<LoopGuard>,
+    /// Optional cancellation token. If set, the loop checks it between iterations
+    /// and terminates early when cancelled. (Riesgo #1)
+    cancel_token: Option<CancellationToken>,
 }
 
 impl AgentLoop {
@@ -43,6 +47,7 @@ impl AgentLoop {
             max_critic_retries: 0,
             max_total_tokens: None,
             loop_guard: Mutex::new(LoopGuard::default_config()),
+            cancel_token: None,
         }
     }
 
@@ -72,6 +77,14 @@ impl AgentLoop {
     /// If exceeded, the loop terminates with `terminated_reason: "BudgetExceeded"`.
     pub fn with_token_budget(mut self, max_tokens: u64) -> Self {
         self.max_total_tokens = Some(max_tokens);
+        self
+    }
+
+    /// Wire a CancellationToken so the loop can be aborted externally
+    /// (e.g. user closes the app, presses Esc, or a parent task is cancelled).
+    /// The token is checked at the start of each iteration.
+    pub fn with_cancel_token(mut self, token: CancellationToken) -> Self {
+        self.cancel_token = Some(token);
         self
     }
 
@@ -123,6 +136,14 @@ impl AgentLoop {
         let mut read_cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
         for iteration in 0..self.max_iterations {
+            // Check cancellation token at the start of each iteration (Riesgo #1)
+            if let Some(ref token) = self.cancel_token {
+                if token.is_cancelled() {
+                    info!("AGENT_LOOP | cancelled at iter={}, accepting current content", iteration);
+                    break;
+                }
+            }
+
             if let Some(ref hook) = self.hook {
                 if let HookAction::Terminate { reason } = hook.on_start_iteration(iteration, &final_content, &[]) {
                     warn!("AGENT_LOOP | hook terminated at iteration={}: {}", iteration, reason);
