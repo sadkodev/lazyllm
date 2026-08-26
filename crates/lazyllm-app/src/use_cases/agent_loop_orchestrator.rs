@@ -128,6 +128,10 @@ pub async fn run_agent_loop(
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
     }
 
+    // Record which mode generated the most recent assistant message so future
+    // calls can detect a mode change and inject a [MODE CHANGED] notification.
+    active_chat.set_last_mode(agent_mode);
+
     if !final_content.trim().is_empty() {
         svc.index_message(&active_id, MessageRole::Assistant, &final_content, &active_chat);
     }
