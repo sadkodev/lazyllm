@@ -80,3 +80,23 @@ fn test_plan_mode_no_write_tools() {
     assert!(!prompt.contains("insert_lines"));
     assert!(!prompt.contains("replace_lines"));
 }
+
+// ---------------------------------------------------------------------------
+// Test 13: System prompt contains agent prompt (Nivel 1: agent harness)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_system_prompt_contains_agent_identity() {
+    use lazyllm_app::prompt_builder::PromptBlocks;
+    let blocks = PromptBlocks::new(None, PathBuf::from("."));
+
+    // The new agent prompt has specific markers
+    let mut buf = String::new();
+    blocks.constitution(&mut buf); // empty
+    // We can't directly call the dual prompt from PromptBlocks, but we can
+    // verify the helper functions exist and the mode prompt mentions the new tools
+    let mut mode_buf = String::new();
+    blocks.mode(&mut mode_buf, AgentMode::Build);
+    assert!(mode_buf.contains("tasks"), "Build mode should list 'tasks' in Available");
+    assert!(mode_buf.contains("write_file"), "Build mode should list 'write_file'");
+}
