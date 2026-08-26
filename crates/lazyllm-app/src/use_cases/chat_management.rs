@@ -42,20 +42,20 @@ pub enum ChatServiceError {
 }
 
 pub struct ChatService {
-    llm_provider: Box<dyn LlmProvider + Send + Sync>,
+    pub(crate) llm_provider: Box<dyn LlmProvider + Send + Sync>,
     secondary_providers: std::collections::HashMap<String, Box<dyn LlmProvider + Send + Sync>>,
     chat_repository: Box<dyn lazyllm_storage::types::ChatRepository + Send + Sync>,
-    current_model: Model,
+    pub(crate) current_model: Model,
     secondary_model: Option<Model>,
-    active_chat_id: Option<String>,
-    chats: HashMap<String, Chat>,
+    pub(crate) active_chat_id: Option<String>,
+    pub(crate) chats: HashMap<String, Chat>,
     root_path: PathBuf,
     #[allow(dead_code)]
     master_prompt: Option<String>,
     prompt_blocks: PromptBlocks,
     agent_registry: AgentRegistry,
     active_agent: Option<String>,
-    tool_executor: ToolExecutor,
+    pub(crate) tool_executor: ToolExecutor,
     tool_server: ToolServerHandle,
     mcp_tool_names: std::sync::Arc<tokio::sync::RwLock<Vec<String>>>,
     mcp_configs: std::sync::Arc<tokio::sync::RwLock<Vec<crate::config::mcp_config::McpServerConfig>>>,
@@ -63,16 +63,16 @@ pub struct ChatService {
     skill_registry: std::sync::Arc<tokio::sync::RwLock<SkillRegistry>>,
     skill_count_cache: std::sync::Arc<tokio::sync::RwLock<usize>>,
     current_plan: Option<Plan>,
-    last_system_prompt_tokens: usize,
+    pub(crate) last_system_prompt_tokens: usize,
     bg_tx: Option<tokio::sync::mpsc::Sender<BgTask>>,
-    rag_retriever: Option<RagRetriever>,
+    pub(crate) rag_retriever: Option<RagRetriever>,
     vector_store: Option<Arc<tokio::sync::Mutex<dyn lazyllm_storage::types::VectorStore>>>,
     embedder: OllamaEmbedder,
     user_profile_ctx: Option<String>,
     agent_router: AgentRouter,
     pipeline_executor: Option<PipelineExecutor>,
     experimental_multi_agent: bool,
-    tool_permissions: std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>,
+    pub(crate) tool_permissions: std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>,
 }
 
 impl ChatService {
@@ -159,7 +159,7 @@ impl ChatService {
         self.agent_router.route(user_message, "")
     }
 
-    fn index_message(&self, session_id: &str, role: MessageRole, content: &str, chat: &Chat) {
+    pub(crate) fn index_message(&self, session_id: &str, role: MessageRole, content: &str, chat: &Chat) {
         if let Some(ref tx) = self.bg_tx {
             let _ = tx.try_send(BgTask::IndexMessage {
                 session_id: session_id.to_string(),
@@ -422,7 +422,7 @@ impl ChatService {
         Ok(())
     }
 
-    async fn process_mentions(&self, content: &str) -> String {
+    pub(crate) async fn process_mentions(&self, content: &str) -> String {
         let mut enriched_content = content.to_string();
         let mut attachments = String::new();
 
@@ -505,7 +505,7 @@ impl ChatService {
             .map_err(|e| ChatServiceError::ProviderError(e.to_string()))
     }
 
-    async fn build_conversation_messages(&self, chat: &Chat, agent_mode: AgentMode) -> Result<(Vec<lazyllm_core::llm::LlmMessage>, usize), ChatServiceError> {
+    pub(crate) async fn build_conversation_messages(&self, chat: &Chat, agent_mode: AgentMode) -> Result<(Vec<lazyllm_core::llm::LlmMessage>, usize), ChatServiceError> {
         let mut messages = Vec::new();
         let mut system_content = String::new();
         let model_name = self.current_model.name().to_lowercase();
@@ -582,6 +582,29 @@ End your response with a short bullet-point summary of what you did. Be direct a
             tool_name: None,
             tool_calls: None,
         });
+
+        // Mode-change notification: if the chat was last used in a different mode,
+        // inject a [MODE CHANGED] system message so the model knows the context has
+        // shifted. Without this, the model persists in the old mode's voice because
+        // the persistent history contains messages generated under the old mode.
+        if let Some(prev_mode) = chat.last_mode() {
+            if prev_mode != agent_mode {
+                let mode_change_msg = format!(
+                    "[MODE CHANGED] The user has switched the agent mode from {} to {}. The system prompt above reflects the new mode. Previous messages in this conversation were generated under the old mode ({}) and may not follow current instructions. Respond according to the new mode's tools, persona, and rules from this point forward.",
+                    mode_label(prev_mode),
+                    mode_label(agent_mode),
+                    mode_label(prev_mode),
+                );
+                messages.push(lazyllm_core::llm::LlmMessage {
+                    role: MessageRole::System,
+                    content: mode_change_msg,
+                    tool_call_id: None,
+                    tool_name: None,
+                    tool_calls: None,
+                });
+            }
+        }
+
         let history = chat.messages();
         let mut skip = if history.len() > max_history {
             history.len() - max_history
@@ -850,257 +873,19 @@ End your response with a short bullet-point summary of what you did. Be direct a
         event_tx: tokio::sync::mpsc::Sender<AppEvent>,
         agent_mode: AgentMode,
     ) -> Result<crate::agent_loop::AgentLoopResult, ChatServiceError> {
-        let active_id = self
-            .active_chat_id
-            .as_ref()
-            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
-            .clone();
-
-        let mut active_chat = self
-            .chats
-            .get(&active_id)
-            .cloned()
-            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
-
-        active_chat
-            .add_message(MessageRole::User, user_content)
-            .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
-
-        self.index_message(&active_id, MessageRole::User, user_content, &active_chat);
-
-        if self.rag_retriever.is_some() {
-            tracing::info!("RAG_RETRIEVE | user_message_chars={}", user_content.len());
-        }
-
-        let (mut messages, system_tokens) = self.build_conversation_messages(&active_chat, agent_mode).await?;
-        self.last_system_prompt_tokens = system_tokens;
-
-        let processed_content = self.process_mentions(user_content).await;
-        if let Some(last) = messages.last_mut() {
-            if last.role == MessageRole::User {
-                last.content = processed_content;
-            }
-        }
-
-        let model_name = self.current_model.name().to_string();
-        let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
-        let context_limit = self.llm_provider.get_context_limit();
-        let max_tokens = compute_max_tokens(&messages, context_limit);
-
-        // Tools are always sent to the model — filtering is done by allowed_tools.
-        // Removing the is_small gate lets qwen3:4b and other small models use
-        // native tool calling instead of simulating commands in text.
-        let all_defs = self.get_tool_definitions();
-        tracing::info!("TOOL_DEFS | all_defs={}" , all_defs.len());
-        let tool_definitions = match agent_mode.allowed_tools() {
-            None => all_defs,
-            Some(allowed) if allowed.is_empty() => Vec::new(),
-            Some(allowed) => all_defs.into_iter()
-                .filter(|d| allowed.contains(&d.name.as_str()))
-                .collect(),
-        };
-
-        let allowed_tool_names: Option<Vec<String>> = match agent_mode.allowed_tools() {
-            None => None,
-            Some(allowed) if allowed.is_empty() => Some(Vec::new()),
-            Some(allowed) => Some(allowed.iter().map(|s| s.to_string()).collect()),
-        };
-
-        info!(
-            "AGENT_LOOP_REQ | model={} | msgs={} | max_tok={} | tools={} | mode={:?} | allowed={:?}",
-            model_name, messages.len(), max_tokens, tool_definitions.len(), agent_mode, allowed_tool_names
-        );
-
-        let agent_loop = AgentLoop::new().with_max_tokens(max_tokens).with_critic(2).with_token_budget(100_000);
-        let mut work: Vec<LlmMessage> = Vec::new();
-
-        // Fix 6: Inject transition message when switching from Plan to Build.
-        // If the chat history contains read_file tool results (indicating Plan
-        // happened), and we're now in Build mode, inject a bridge message so
-        // the model knows files were already explored and should not re-read.
-        if agent_mode == AgentMode::Build {
-            let has_plan_context = messages.iter()
-                .any(|m| m.role == MessageRole::Tool
-                    && m.tool_name.as_deref() == Some("read_file"));
-            if has_plan_context {
-                work.push(LlmMessage {
-                    role: MessageRole::System,
-                    content: "You are transitioning from PLAN to BUILD mode. Files were already explored in previous turns. Do NOT re-read files or run tree/ls again. Start implementing changes directly using write_file/replace_in_file based on what was found in Plan.".to_string(),
-                    tool_call_id: None,
-                    tool_name: None,
-                    tool_calls: None,
-                });
-            }
-        }
-
-        let chat_history = messages.clone();
-        let result = agent_loop
-            .run(
-                self.llm_provider.as_ref(),
-                &self.tool_executor,
-                &chat_history,
-                &mut work,
-                &tool_definitions,
-                &allowed_tool_names,
-                &event_tx,
-                Some(self.tool_permissions.clone()),
-                agent_mode,
-            )
-            .await
-            .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
-
-        let (cleaned, stripped_chars) = lazyllm_core::text_utils::strip_thinking_blocks(&result.content);
-        let final_content = if cleaned.is_empty() && stripped_chars > 0 {
-            info!("AGENT_LOOP_FINALIZE | EMPTY after stripping — using raw response");
-            result.content.clone()
-        } else {
-            cleaned
-        };
-
-        // Persist ALL turn messages (assistant + tool results) to chat history
-        // so the agent remembers what tools were called and what was read/executed
-        let cleaned_messages: Vec<(MessageRole, String)> = result.messages
-            .iter()
-            .filter(|m| !m.content.trim().is_empty())
-            .map(|m| {
-                let (clean_content, _) = lazyllm_core::text_utils::strip_thinking_blocks(&m.content);
-                (m.role.clone(), if clean_content.is_empty() { m.content.clone() } else { clean_content })
-            })
-            .collect();
-
-        for (role, content) in &cleaned_messages {
-            active_chat.add_message(role.clone(), content)
-                .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
-        }
-
-        if !final_content.trim().is_empty() {
-            self.index_message(&active_id, MessageRole::Assistant, &final_content, &active_chat);
-        }
-
-        self.chats.insert(active_id, active_chat);
-
-        Ok(crate::agent_loop::AgentLoopResult {
-            content: final_content,
-            messages: result.messages,
-            input_tokens: result.input_tokens,
-            output_tokens: result.output_tokens,
-            terminated_reason: result.terminated_reason,
-        })
+        crate::use_cases::agent_loop_orchestrator::run_agent_loop(self, user_content, event_tx, agent_mode).await
     }
 
 
+
     /// Run a simple chat completion — no tools, no agent_loop.
-    /// Used for CHAT mode (AgentMode::None) where the model answers conversationally.
+    /// Delegates to chat_session_orchestrator — logic lives there.
     pub async fn run_chat(
         &mut self,
         user_content: &str,
         event_tx: tokio::sync::mpsc::Sender<AppEvent>,
     ) -> Result<crate::agent_loop::AgentLoopResult, ChatServiceError> {
-        let active_id = self
-            .active_chat_id
-            .as_ref()
-            .ok_or_else(|| ChatServiceError::DomainError("No active chat session".to_string()))?
-            .clone();
-
-        let mut active_chat = self
-            .chats
-            .get(&active_id)
-            .cloned()
-            .ok_or_else(|| ChatServiceError::ChatNotFound(active_id.clone()))?;
-
-        active_chat
-            .add_message(MessageRole::User, user_content)
-            .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
-
-        self.index_message(&active_id, MessageRole::User, user_content, &active_chat);
-
-        let (messages, system_tokens) = self.build_conversation_messages(&active_chat, AgentMode::None).await?;
-        self.last_system_prompt_tokens = system_tokens;
-
-        let model_name = self.current_model.name().to_string();
-        let context_limit = self.llm_provider.get_context_limit();
-        let max_tokens = compute_max_tokens(&messages, context_limit);
-
-        info!(
-            "CHAT_STREAM | model={} | msgs={} | max_tok={} | tools=0 | mode=CHAT",
-            model_name, messages.len(), max_tokens
-        );
-
-        let request = lazyllm_core::llm::LlmRequest {
-            messages,
-            max_tokens,
-            temperature: 0.7,
-            tools: None,
-            tool_choice: None,
-        thinking: true,
-        };
-
-        let stream = self.llm_provider
-            .generate_response_stream(&request)
-            .await
-            .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
-
-        let mut final_content = String::new();
-        let mut total_input_tokens: u64 = 0;
-        let mut total_output_tokens: u64 = 0;
-
-        use futures::StreamExt;
-        let mut stream = Box::pin(stream);
-        while let Some(chunk_result) = stream.next().await {
-            match chunk_result {
-                Ok(chunk) => {
-                    if !chunk.content.is_empty() {
-                        final_content.push_str(&chunk.content);
-                        let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content)).await;
-                    }
-                    if let Some(inp) = chunk.input_tokens {
-                        total_input_tokens += inp;
-                    }
-                    if let Some(out) = chunk.output_tokens {
-                        total_output_tokens += out;
-                    }
-                }
-                Err(e) => {
-                    if final_content.is_empty() {
-                        return Err(ChatServiceError::ProviderError(e.to_string()));
-                    }
-                    break;
-                }
-            }
-        }
-
-        let (cleaned, stripped_chars) = lazyllm_core::text_utils::strip_thinking_blocks(&final_content);
-        let final_response = if cleaned.is_empty() && stripped_chars > 0 {
-            info!("CHAT_STREAM | EMPTY after stripping — using raw response");
-            final_content.clone()
-        } else {
-            cleaned
-        };
-
-        if !final_response.trim().is_empty() {
-            active_chat.add_message(MessageRole::Assistant, &final_response)
-                .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
-        }
-
-        self.index_message(&active_id, MessageRole::Assistant, &final_response, &active_chat);
-
-        self.chats.insert(active_id, active_chat);
-
-        // Signal end-of-stream so thinking_bar stops
-        let _ = event_tx
-            .send(AppEvent::LlmResponseEnd {
-                input_tokens: total_input_tokens as u32,
-                output_tokens: total_output_tokens as u32,
-            })
-            .await;
-
-        Ok(crate::agent_loop::AgentLoopResult {
-            content: final_response,
-            messages: vec![],
-            input_tokens: total_input_tokens,
-            output_tokens: total_output_tokens,
-            terminated_reason: None,
-        })
+        crate::use_cases::chat_session_orchestrator::run_chat(self, user_content, event_tx).await
     }
 
     /// Execute a tool by name directly (for manual/user-approved actions).
@@ -1400,5 +1185,217 @@ impl lazyllm_tools::tool_trait::BackgroundClient for BackgroundClientAdapter {
         self.chat_service.lock().await.analyze_text(text, instruction)
             .await
             .map_err(|e| e.to_string())
+    }
+}
+
+
+/// Human-readable label for an AgentMode, used in [MODE CHANGED] notifications.
+fn mode_label(mode: AgentMode) -> &'static str {
+    match mode {
+        AgentMode::None => "CHAT",
+        AgentMode::Plan => "PLAN",
+        AgentMode::Build => "BUILD",
+        AgentMode::Explore => "EXPLORE",
+    }
+}
+
+
+#[cfg(test)]
+mod mode_change_tests {
+    //! Tests for the [MODE CHANGED] notification injected into conversation
+    //! history when the user switches between Plan/Build/Explore.
+
+    use super::*;
+    use lazyllm_core::chat::Chat;
+    use lazyllm_llm::provider::LlmProvider;
+    use lazyllm_core::message::MessageRole;
+    use lazyllm_core::mode::AgentMode;
+    use lazyllm_storage::in_memory::InMemoryChatRepository;
+    use lazyllm_storage::types::ChatRepository;
+    use lazyllm_core::model::Model;
+
+    fn build_test_service() -> ChatService {
+        // Use a stub LLM provider - it won't actually be called in these tests.
+        // We just need build_conversation_messages which doesn't hit the network.
+        struct StubProvider;
+        #[async_trait::async_trait]
+        impl lazyllm_llm::provider::LlmProvider for StubProvider {
+            async fn generate_response_stream(
+                &self,
+                _request: &lazyllm_core::llm::LlmRequest,
+            ) -> Result<
+                std::pin::Pin<Box<dyn futures::Stream<Item = Result<lazyllm_core::llm::StreamChunk, lazyllm_core::llm::LlmError>> + Send>>,
+                lazyllm_core::llm::LlmError,
+            > {
+                unimplemented!()
+            }
+            async fn generate_status(&self) -> Result<lazyllm_llm::provider::StatusLLM, lazyllm_core::llm::LlmError> {
+                unimplemented!()
+            }
+            async fn list_models(&self) -> Result<Vec<String>, lazyllm_core::llm::LlmError> {
+                unimplemented!()
+            }
+            async fn list_models_detailed(&self) -> Result<Vec<lazyllm_core::events::ModelInfo>, lazyllm_core::llm::LlmError> {
+                unimplemented!()
+            }
+        }
+
+        let provider: Box<dyn lazyllm_llm::provider::LlmProvider + Send + Sync> = Box::new(StubProvider);
+        let repo: Box<dyn ChatRepository + Send + Sync> = Box::new(InMemoryChatRepository::new());
+        let model = Model::new("test", lazyllm_core::model::ModelProvider::Ollama).unwrap();
+
+        ChatService::new(provider, repo, model, std::path::PathBuf::from("."))
+    }
+
+    #[tokio::test]
+    async fn mode_change_injects_system_notification() {
+        let svc = build_test_service();
+        let mut chat = Chat::new("test-1");
+
+        // Simulate: previous run was in PLAN mode
+        chat.add_message(MessageRole::User, "Find auth function").unwrap();
+        chat.add_message(MessageRole::Assistant, "Searching...").unwrap();
+        chat.set_last_mode(AgentMode::Plan);
+
+        // Now user switches to BUILD mode
+        chat.add_message(MessageRole::User, "Add /logout").unwrap();
+
+        let (messages, _tokens) = svc
+            .build_conversation_messages(&chat, AgentMode::Build)
+            .await
+            .unwrap();
+
+        // Find [MODE CHANGED] message
+        let mode_change = messages.iter().find(|m| {
+            m.role == MessageRole::System
+                && m.content.contains("[MODE CHANGED]")
+                && m.content.contains("PLAN")
+                && m.content.contains("BUILD")
+        });
+
+        assert!(
+            mode_change.is_some(),
+            "Expected [MODE CHANGED] system message after Plan -> Build switch. \
+             Got {} system messages: {:?}",
+            messages.iter().filter(|m| m.role == MessageRole::System).count(),
+            messages
+                .iter()
+                .filter(|m| m.role == MessageRole::System)
+                .map(|m| &m.content[..m.content.len().min(100)])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn same_mode_does_not_inject() {
+        let svc = build_test_service();
+        let mut chat = Chat::new("test-2");
+
+        // All CHAT mode
+        chat.add_message(MessageRole::User, "Hi").unwrap();
+        chat.add_message(MessageRole::Assistant, "Hello!").unwrap();
+        chat.set_last_mode(AgentMode::None);
+        chat.add_message(MessageRole::User, "How are you?").unwrap();
+
+        let (messages, _tokens) = svc
+            .build_conversation_messages(&chat, AgentMode::None)
+            .await
+            .unwrap();
+
+        let has_mode_change = messages
+            .iter()
+            .any(|m| m.role == MessageRole::System && m.content.contains("[MODE CHANGED]"));
+        assert!(!has_mode_change, "Same mode should NOT inject [MODE CHANGED]");
+    }
+
+    #[tokio::test]
+    async fn first_run_does_not_inject() {
+        let svc = build_test_service();
+        let mut chat = Chat::new("test-3");
+        // last_mode is None
+        chat.add_message(MessageRole::User, "Hello").unwrap();
+
+        let (messages, _tokens) = svc
+            .build_conversation_messages(&chat, AgentMode::Plan)
+            .await
+            .unwrap();
+
+        let has_mode_change = messages
+            .iter()
+            .any(|m| m.role == MessageRole::System && m.content.contains("[MODE CHANGED]"));
+        assert!(!has_mode_change, "First run (last_mode=None) should NOT inject [MODE CHANGED]");
+    }
+
+
+    /// Reproduces the exact bug scenario: Plan -> Build -> Explore transitions.
+    /// Before the fix, the model would continue in the old mode's voice because
+    /// the chat history was not modified when switching between coding modes
+    /// (all share `session_type() == "coding"`).
+    #[tokio::test]
+    async fn mode_cycle_in_plan_build_explore() {
+        let svc = build_test_service();
+        let mut chat = Chat::new("scenario");
+
+        // 1. First message in PLAN mode
+        chat.add_message(MessageRole::User, "Search for auth code").unwrap();
+        chat.add_message(MessageRole::Assistant, "Searching the codebase...").unwrap();
+        chat.set_last_mode(AgentMode::Plan);
+
+        // 2. Switch to BUILD mode
+        let (messages, _) = svc
+            .build_conversation_messages(&chat, AgentMode::Build)
+            .await
+            .unwrap();
+        let has_plan_to_build = messages.iter().any(|m| {
+            m.role == MessageRole::System
+                && m.content.contains("[MODE CHANGED]")
+                && m.content.contains("PLAN")
+                && m.content.contains("BUILD")
+        });
+        assert!(has_plan_to_build, "Plan -> Build should inject [MODE CHANGED]");
+
+        // Simulate that the build turn completed
+        chat.add_message(MessageRole::User, "Now add the /logout endpoint").unwrap();
+        chat.add_message(MessageRole::Assistant, "Adding the endpoint...").unwrap();
+        chat.set_last_mode(AgentMode::Build);
+
+        // 3. Switch to EXPLORE mode (this is the bug case from the screenshot)
+        let (messages, _) = svc
+            .build_conversation_messages(&chat, AgentMode::Explore)
+            .await
+            .unwrap();
+        let has_build_to_explore = messages.iter().any(|m| {
+            m.role == MessageRole::System
+                && m.content.contains("[MODE CHANGED]")
+                && m.content.contains("BUILD")
+                && m.content.contains("EXPLORE")
+        });
+        assert!(has_build_to_explore, "Build -> Explore should inject [MODE CHANGED]");
+
+        // Simulate explore turn
+        chat.add_message(MessageRole::User, "Find usages of logout").unwrap();
+        chat.add_message(MessageRole::Assistant, "Searching...").unwrap();
+        chat.set_last_mode(AgentMode::Explore);
+
+        // 4. Switch back to CHAT (None)
+        let (messages, _) = svc
+            .build_conversation_messages(&chat, AgentMode::None)
+            .await
+            .unwrap();
+        let has_explore_to_chat = messages.iter().any(|m| {
+            m.role == MessageRole::System
+                && m.content.contains("[MODE CHANGED]")
+                && m.content.contains("EXPLORE")
+                && m.content.contains("CHAT")
+        });
+        assert!(has_explore_to_chat, "Explore -> Chat should inject [MODE CHANGED]");
+    }
+
+    #[test]
+    fn mode_label_returns_correct_strings() {
+        assert_eq!(mode_label(AgentMode::None), "CHAT");
+        assert_eq!(mode_label(AgentMode::Plan), "PLAN");
+        assert_eq!(mode_label(AgentMode::Build), "BUILD");
+        assert_eq!(mode_label(AgentMode::Explore), "EXPLORE");
     }
 }

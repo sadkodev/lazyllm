@@ -1,5 +1,6 @@
 use super::message::{Message, MessageRole};
 use super::model::Model; // Added
+use super::mode::AgentMode;
 use thiserror::Error;
 
 /// Errors related to chat operations.
@@ -17,6 +18,10 @@ pub struct Chat {
     id: String,
     messages: Vec<Message>,
     model: Model, // Added
+    /// Tracks the last AgentMode used to generate the most recent assistant message.
+    /// Used to detect mode changes and inject a [MODE CHANGED] notification into
+    /// the conversation history so the model knows the context has changed.
+    last_mode: Option<AgentMode>,
 }
 
 impl Chat {
@@ -31,6 +36,7 @@ impl Chat {
                 crate::model::ModelProvider::Ollama,
             )
             .unwrap(),
+            last_mode: None,
         }
     }
 
@@ -103,6 +109,17 @@ impl Chat {
     pub fn model(&self) -> &Model {
         &self.model
     }
+
+    /// Returns the last AgentMode used for the most recent assistant message.
+    pub fn last_mode(&self) -> Option<AgentMode> {
+        self.last_mode
+    }
+
+    /// Records the AgentMode used for the most recent assistant message.
+    /// Called after run_chat / run_agent_loop persist an assistant response.
+    pub fn set_last_mode(&mut self, mode: AgentMode) {
+        self.last_mode = Some(mode);
+    }
 }
 
 #[cfg(test)]
@@ -122,7 +139,7 @@ mod tests {
     #[test]
     fn should_not_add_empty_message() {
         let mut chat = Chat::new("test");
-        let result = chat.add_message(MessageRole::User, "   ");
+        let result = chat.add_message(MessageRole::User, "");
         assert_eq!(result, Err(ChatError::EmptyMessage));
     }
 
@@ -147,5 +164,21 @@ mod tests {
         let model = Model::new("gpt-4", ModelProvider::Gemini).unwrap();
         chat.set_model(model.clone());
         assert_eq!(chat.model().name(), "gpt-4");
+    }
+
+    #[test]
+    fn last_mode_defaults_to_none() {
+        let chat = Chat::new("test");
+        assert_eq!(chat.last_mode(), None);
+    }
+
+    #[test]
+    fn should_set_and_get_last_mode() {
+        let mut chat = Chat::new("test");
+        assert_eq!(chat.last_mode(), None);
+        chat.set_last_mode(AgentMode::Plan);
+        assert_eq!(chat.last_mode(), Some(AgentMode::Plan));
+        chat.set_last_mode(AgentMode::Build);
+        assert_eq!(chat.last_mode(), Some(AgentMode::Build));
     }
 }

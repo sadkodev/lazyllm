@@ -40,7 +40,6 @@ impl Guardian {
 
         if cmd.contains(" -delete") || cmd.contains(" -exec") || cmd.contains(" -execdir") {
             return RiskLevel::High;
-            return RiskLevel::Medium;
         }
 
         let low_risk_prefixes = [
