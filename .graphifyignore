@@ -14,3 +14,11 @@ target/
 
 # Nvim plugin (separate project)
 lazyllm.nvim/
+
+# Design docs contain TypeScript/JS snippets that pollute the Rust graph
+docs/design.md/
+docs/design.md/*
+
+# Generated module tree HTML files
+docs/**/00Tree.html
+crates/**/00Tree.html
