@@ -73,7 +73,51 @@ pub async fn run_headless(
                 AppEvent::StopSignal => {
                     println!("\n[stopped by signal]");
                 }
-                _ => {}
+                _ => {
+                // Diagnostic: show events we don't render. Comment out for
+                // production; keep on for harness smoke tests so silent drops
+                // are visible in the log.
+                let name = match event {
+                    AppEvent::Input(_) => "Input",
+                    AppEvent::Paste(_) => "Paste",
+                    AppEvent::Mouse(_) => "Mouse",
+                    AppEvent::SendMessage(_) => "SendMessage",
+                    AppEvent::OpenModelPicker => "OpenModelPicker",
+                    AppEvent::OpenSessions => "OpenSessions",
+                    AppEvent::NewSession => "NewSession",
+                    AppEvent::DeleteSession => "DeleteSession",
+                    AppEvent::ParallelActionRequest { .. } => "ParallelActionRequest",
+                    AppEvent::ParallelActionUpdate(_) => "ParallelActionUpdate",
+                    AppEvent::ParallelActionEnd => "ParallelActionEnd",
+                    AppEvent::OpenShellPopup(_) => "OpenShellPopup",
+                    AppEvent::ConfirmToolAction { .. } => "ConfirmToolAction",
+                    AppEvent::ToolActionConfirmed => "ToolActionConfirmed",
+                    AppEvent::ModelsLoaded(_) => "ModelsLoaded",
+                    AppEvent::AgentChanged(_) => "AgentChanged",
+                    AppEvent::AgentModeChanged(_) => "AgentModeChanged",
+                    AppEvent::AgentPipelineStarted { .. } => "AgentPipelineStarted",
+                    AppEvent::AgentPipelineStep { .. } => "AgentPipelineStep",
+                    AppEvent::AgentPipelineEnded => "AgentPipelineEnded",
+                    AppEvent::Tick => "Tick",
+                    AppEvent::OpenMcpList(_) => "OpenMcpList",
+                    AppEvent::SkillsLoaded(_) => "SkillsLoaded",
+                    AppEvent::Quit => "Quit",
+                    AppEvent::ShowHelp => "ShowHelp",
+                    AppEvent::ClearChat => "ClearChat",
+                    AppEvent::OpenSearch => "OpenSearch",
+                    AppEvent::OpenActionMenu => "OpenActionMenu",
+                    AppEvent::OpenShortcutEditor => "OpenShortcutEditor",
+                    AppEvent::LspContext { .. } => "LspContext",
+                    AppEvent::GitContext { .. } => "GitContext",
+                    AppEvent::DebugContext { .. } => "DebugContext",
+                    AppEvent::EditorEvent(_) => "EditorEvent",
+                    AppEvent::StartWatchMode => "StartWatchMode",
+                    AppEvent::StopWatchMode => "StopWatchMode",
+                    AppEvent::ShortcutRebound { .. } => "ShortcutRebound",
+                    _ => "Other",
+                };
+                eprintln!("[event] {}", name);
+            }
             }
         }
     });
@@ -250,6 +294,8 @@ Available models:");
         let tx = event_tx.clone();
         let current_mode = mode;
 
+        eprintln!("[spawn] agent_loop start | mode={:?} | input={}chars", current_mode, input.len());
+        let spawn_start = std::time::Instant::now();
         tokio::spawn(async move {
             let mut guard = cs.lock().await;
             match guard.run_agent_loop(&input, tx, current_mode, None).await {
@@ -260,6 +306,7 @@ Available models:");
             }
         })
         .await?;
+        eprintln!("[spawn] agent_loop done | elapsed={}ms", spawn_start.elapsed().as_millis());
     }
 
     println!("\n[goodbye]");

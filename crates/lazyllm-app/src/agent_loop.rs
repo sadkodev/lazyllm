@@ -631,9 +631,21 @@ impl AgentLoop {
                             risk_level: tool_risk,
                             response_tx: tx,
                         }).await;
+                        // Diagnostic: surface the silent 120s wait that was the root
+                        // cause of the original "todo-rs" hang. Without this log, the
+                        // TUI/log panel appears idle while the agent waits on the
+                        // user's permission response.
+                        info!(
+                            "AGENT_PERMISSION_WAIT | tool={} | risk={:?} | waiting_for_user (max 120s)",
+                            call.name, tool_risk
+                        );
 
                         match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
                             Ok(Ok(response)) => {
+                                info!(
+                                    "AGENT_PERMISSION_RESOLVED | tool={} | allowed={} | remember={}",
+                                    call.name, response.allowed, response.remember
+                                );
                                 if response.remember {
                                     if let Some(ref perms) = tool_permissions {
                                         let mut guard = perms.lock().await;
