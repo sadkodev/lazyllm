@@ -78,3 +78,21 @@ strip = true
 panic = "abort"
 codegen-units = 1
 
+
+# ── Workspace lints (conservative — warn, not deny) ──────────────────────────
+# After we clean up the existing 200+ warnings, we'll bump these to deny.
+# See docs/plans/rust-qa-improvements.md for the rollout plan.
+[workspace.lints.rust]
+nonstandard_style = "warn"
+future_incompatible = "warn"
+unused = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = 10 }
+pedantic = { level = "warn", priority = 3 }
+# High-signal lints that catch real bugs — keep at warn for now, promote to
+# deny once the codebase is clean.
+redundant_clone = { level = "warn", priority = 9 }
+large_enum_variant = { level = "warn", priority = 5 }
+needless_pass_by_value = { level = "warn", priority = 4 }
+manual_while_let_some = { level = "warn", priority = 4 }
