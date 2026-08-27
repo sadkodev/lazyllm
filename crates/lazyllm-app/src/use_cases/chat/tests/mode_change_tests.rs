@@ -7,7 +7,7 @@ use lazyllm_core::message::MessageRole;
 use lazyllm_core::mode::AgentMode;
 
 #[tokio::test]
-async fn mode_change_injects_system_notification() {
+async fn mode_change_should_inject_system_notification_when_mode_switches() {
     let svc = build_test_service();
     let mut chat = Chat::new("test-1");
 
@@ -46,7 +46,7 @@ async fn mode_change_injects_system_notification() {
 }
 
 #[tokio::test]
-async fn same_mode_does_not_inject() {
+async fn mode_change_should_not_inject_when_mode_is_unchanged() {
     let svc = build_test_service();
     let mut chat = Chat::new("test-2");
 
@@ -68,7 +68,7 @@ async fn same_mode_does_not_inject() {
 }
 
 #[tokio::test]
-async fn first_run_does_not_inject() {
+async fn mode_change_should_not_inject_on_first_run_when_last_mode_is_none() {
     let svc = build_test_service();
     let mut chat = Chat::new("test-3");
     // last_mode is None
@@ -90,7 +90,7 @@ async fn first_run_does_not_inject() {
 /// the chat history was not modified when switching between coding modes
 /// (all share `session_type() == "coding"`).
 #[tokio::test]
-async fn mode_cycle_in_plan_build_explore() {
+async fn mode_change_should_inject_on_every_transition_in_plan_build_explore_cycle() {
     let svc = build_test_service();
     let mut chat = Chat::new("scenario");
 
@@ -150,7 +150,7 @@ async fn mode_cycle_in_plan_build_explore() {
 }
 
 #[test]
-fn mode_label_returns_correct_strings() {
+fn mode_label_should_return_canonical_string_for_each_agent_mode() {
     use crate::use_cases::chat::prompt_builder::mode_label;
     assert_eq!(mode_label(AgentMode::None), "CHAT");
     assert_eq!(mode_label(AgentMode::Plan), "PLAN");

@@ -9,21 +9,21 @@ use crate::use_cases::chat::plan_manager::PlanManager;
 use crate::use_cases::chat::rag_service::RagService;
 
 #[test]
-fn agent_manager_starts_empty() {
+fn agent_manager_should_start_empty_when_constructed() {
     let m = AgentManager::new();
     assert_eq!(m.list_agents().len(), 0);
     assert!(m.active_agent().is_none());
 }
 
 #[test]
-fn agent_manager_active_set_unknown_returns_error() {
+fn agent_manager_should_return_error_when_activating_unknown_agent() {
     let mut m = AgentManager::new();
     let res = m.set_active_agent("nonexistent");
     assert!(res.is_err(), "set_active_agent with unknown id should fail");
 }
 
 #[test]
-fn background_queue_noop_without_tx() {
+fn background_queue_should_silently_drop_task_when_no_tx_attached() {
     let q = BackgroundTaskQueue::new();
     // Should not panic — just silently drops the task.
     use crate::background::task::BgTask;
@@ -39,7 +39,7 @@ fn background_queue_noop_without_tx() {
 }
 
 #[test]
-fn background_user_profile_ctx_set_and_get() {
+fn background_queue_should_roundtrip_user_profile_ctx() {
     let mut q = BackgroundTaskQueue::new();
     assert!(q.user_profile_ctx().is_none());
     q.set_user_profile_ctx("test context".to_string());
@@ -47,7 +47,7 @@ fn background_user_profile_ctx_set_and_get() {
 }
 
 #[test]
-fn permissions_holder_returns_arc() {
+fn permissions_holder_should_return_clones_of_same_arc() {
     let p = PermissionsHolder::new();
     let h1 = p.handle();
     let h2 = p.handle();
@@ -56,7 +56,7 @@ fn permissions_holder_returns_arc() {
 }
 
 #[test]
-fn plan_manager_starts_with_no_plan() {
+fn plan_manager_should_have_no_plan_when_constructed() {
     let mut m = PlanManager::new();
     assert!(m.get().is_none());
     m.clear(); // should be no-op
@@ -64,13 +64,13 @@ fn plan_manager_starts_with_no_plan() {
 }
 
 #[test]
-fn rag_service_starts_disabled() {
+fn rag_service_should_be_disabled_when_constructed() {
     let r = RagService::new();
     assert!(!r.is_enabled());
 }
 
 #[test]
-fn mode_label_still_works() {
+fn mode_label_should_return_canonical_strings_when_queried() {
     use crate::use_cases::chat::prompt_builder::mode_label;
     use lazyllm_core::mode::AgentMode;
     assert_eq!(mode_label(AgentMode::None), "CHAT");

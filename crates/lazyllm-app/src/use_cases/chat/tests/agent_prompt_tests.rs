@@ -54,7 +54,7 @@ fn build_test_service(model_name: &str) -> (ChatService, Chat) {
 }
 
 #[tokio::test]
-async fn small_model_prompt_is_compact() {
+async fn prompt_should_be_compact_when_model_is_small() {
     let (svc, chat) = build_test_service("qwen3:4b");
     let (messages, _tokens) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
     let system = &messages[0].content;
@@ -65,7 +65,7 @@ async fn small_model_prompt_is_compact() {
 }
 
 #[tokio::test]
-async fn large_model_prompt_has_task_contract() {
+async fn prompt_should_have_task_contract_when_model_is_large() {
     let (svc, chat) = build_test_service("llama-70b-cloud");
     let (messages, _tokens) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
     let system = &messages[0].content;
@@ -77,7 +77,7 @@ async fn large_model_prompt_has_task_contract() {
 }
 
 #[tokio::test]
-async fn both_prompts_forbid_simulation() {
+async fn prompt_should_forbid_simulation_for_small_and_large_models() {
     for model in &["qwen3:4b", "kimi-k2-thinking:cloud"] {
         let (svc, chat) = build_test_service(model);
         let (messages, _) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
@@ -90,7 +90,7 @@ async fn both_prompts_forbid_simulation() {
 }
 
 #[tokio::test]
-async fn both_prompts_mention_tasks_tool() {
+async fn prompt_should_mention_tasks_tool_for_small_and_large_models() {
     for model in &["qwen3:4b", "kimi-k2-thinking:cloud"] {
         let (svc, chat) = build_test_service(model);
         let (messages, _) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
