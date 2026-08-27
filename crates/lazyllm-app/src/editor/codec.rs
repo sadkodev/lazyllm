@@ -4,7 +4,7 @@ use tokio_util::codec::{Decoder, Encoder};
 
 use lazyllm_core::editor::{AgentCommand, AgentResponse, EditorEvent};
 
-/// MessagePack codec with 4-byte big-endian length prefix framing.
+/// `MessagePack` codec with 4-byte big-endian length prefix framing.
 pub struct MessagePackCodec;
 
 impl Decoder for MessagePackCodec {
@@ -34,7 +34,7 @@ impl Decoder for MessagePackCodec {
                 tracing::error!("MessagePack decode error: {}", e);
                 Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("msgpack decode error: {}", e),
+                    format!("msgpack decode error: {e}"),
                 ))
             }
         }
@@ -46,7 +46,7 @@ impl Encoder<AgentCommand> for MessagePackCodec {
 
     fn encode(&mut self, item: AgentCommand, dst: &mut BytesMut) -> Result<(), Self::Error> {
         let bytes = rmp_serde::to_vec_named(&item).map_err(|e| {
-            io::Error::new(io::ErrorKind::InvalidData, format!("msgpack encode error: {}", e))
+            io::Error::new(io::ErrorKind::InvalidData, format!("msgpack encode error: {e}"))
         })?;
         dst.put_u32(bytes.len() as u32);
         dst.extend_from_slice(&bytes);
@@ -54,7 +54,7 @@ impl Encoder<AgentCommand> for MessagePackCodec {
     }
 }
 
-/// Response codec (AgentResponse from Neovim)
+/// Response codec (`AgentResponse` from Neovim)
 pub struct MessagePackResponseCodec;
 
 impl Decoder for MessagePackResponseCodec {
@@ -82,7 +82,7 @@ impl Decoder for MessagePackResponseCodec {
             Ok(resp) => Ok(Some(resp)),
             Err(e) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("msgpack response decode error: {}", e),
+                format!("msgpack response decode error: {e}"),
             )),
         }
     }

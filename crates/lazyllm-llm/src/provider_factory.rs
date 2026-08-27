@@ -35,7 +35,14 @@ pub trait LlmProviderFactory: Send + Sync {
 /// Concrete implementation of `LlmProviderFactory`.
 pub struct DefaultLlmProviderFactory;
 
+impl Default for DefaultLlmProviderFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DefaultLlmProviderFactory {
+    #[must_use]
     pub fn new() -> Self {
         DefaultLlmProviderFactory {}
     }

@@ -19,11 +19,11 @@ pub struct FileReplaceInput {
 
 #[async_trait]
 impl Tool for FileReplaceTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "replace_in_file"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Surgically replaces a specific string or block of code within a file. This is safer than writing the whole file. Ensure old_string matches EXACTLY including indentation."
     }
 
@@ -46,7 +46,7 @@ impl Tool for FileReplaceTool {
     async fn execute(&self, input: Value, root_path: &Path) -> ToolResult {
         let input: FileReplaceInput = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(_) => return ToolResult::error(format!("ERROR: Invalid input. HINT: Use format: {{\"name\": \"file_replace\", \"input\": {{\"path\": \"...\", \"old_string\": \"...\", \"new_string\": \"...\"}}}}")),
+            Err(_) => return ToolResult::error("ERROR: Invalid input. HINT: Use format: {\"name\": \"file_replace\", \"input\": {\"path\": \"...\", \"old_string\": \"...\", \"new_string\": \"...\"}}".to_string()),
         };
 
         let safe_path = match lazyllm_core::sandbox::Sandbox::resolve_safe_path(root_path, &input.path) {
@@ -72,7 +72,7 @@ impl Tool for FileReplaceTool {
         let new_content = content.replace(&input.old_string, &input.new_string);
         
         match fs::write(&safe_path, new_content).await {
-            Ok(_) => ToolResult::success(format!("Successfully replaced text in {}. 1 occurrence updated.", input.path)),
+            Ok(()) => ToolResult::success(format!("Successfully replaced text in {}. 1 occurrence updated.", input.path)),
             Err(e) => ToolResult::error(format!("ERROR: Could not write '{}'. Reason: {}. HINT: Check if the file exists and is writable.", input.path, e)),
         }
     }
@@ -92,19 +92,19 @@ impl TypedTool for FileReplaceTool {
     type Output = FileReplaceOutput;
     type Error = ToolResult;
 
-    fn description(&self) -> &str { "Surgically replaces a specific string in a file." }
+    fn description(&self) -> &'static str { "Surgically replaces a specific string in a file." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::Medium }
     fn input_schema(&self) -> Value {
         json!({ "type": "object", "properties": {} })
     }
 
     async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
-                let content = std::fs::read_to_string(&args.path).map_err(|e| ToolResult::error(format!("Read error: {}", e)))?;
+                let content = std::fs::read_to_string(&args.path).map_err(|e| ToolResult::error(format!("Read error: {e}")))?;
         if !content.contains(&args.old_string) {
             return Err(ToolResult::error("old_string not found in file"));
         }
         let new_content = content.replace(&args.old_string, &args.new_string);
-        tokio::fs::write(&args.path, new_content).await.map_err(|e| ToolResult::error(format!("Write error: {}", e)))?;
+        tokio::fs::write(&args.path, new_content).await.map_err(|e| ToolResult::error(format!("Write error: {e}")))?;
         Ok(FileReplaceOutput { path: args.path.clone(), success: true, message: "Replaced text".into() })
     }
 }

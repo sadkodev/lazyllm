@@ -1,6 +1,6 @@
-//! Mock LlmProvider for integration tests.
+//! Mock `LlmProvider` for integration tests.
 //!
-//! Returns pre-programmed StreamChunk sequences to simulate LLM responses
+//! Returns pre-programmed `StreamChunk` sequences to simulate LLM responses
 //! without requiring a real model or network connection.
 
 use std::pin::Pin;
@@ -29,6 +29,7 @@ pub struct MockProvider {
 }
 
 impl MockProvider {
+    #[must_use]
     pub fn new(responses: Vec<MockResponse>) -> Self {
         Self {
             responses,
@@ -99,6 +100,7 @@ impl LlmProvider for MockProvider {
 // ---------------------------------------------------------------------------
 
 /// Create a text-only stream chunk (no tool calls).
+#[must_use]
 pub fn text_chunk(content: &str) -> StreamChunk {
     StreamChunk {
         content: content.to_string(),
@@ -110,6 +112,7 @@ pub fn text_chunk(content: &str) -> StreamChunk {
 }
 
 /// Create a stream chunk with a single tool call.
+#[must_use]
 pub fn tool_call_chunk(tool_name: &str, args: Value) -> StreamChunk {
     StreamChunk {
         content: String::new(),
@@ -125,6 +128,7 @@ pub fn tool_call_chunk(tool_name: &str, args: Value) -> StreamChunk {
 }
 
 /// Create a combined chunk with both text and a tool call.
+#[must_use]
 pub fn text_and_tool_chunk(text: &str, tool_name: &str, args: Value) -> StreamChunk {
     StreamChunk {
         content: text.to_string(),
@@ -140,6 +144,7 @@ pub fn text_and_tool_chunk(text: &str, tool_name: &str, args: Value) -> StreamCh
 }
 
 /// Create a final chunk with token counts.
+#[must_use]
 pub fn final_chunk(input_tokens: u64, output_tokens: u64) -> StreamChunk {
     StreamChunk {
         content: String::new(),
@@ -151,6 +156,7 @@ pub fn final_chunk(input_tokens: u64, output_tokens: u64) -> StreamChunk {
 }
 
 /// Build a mock response that includes a tool call followed by a final chunk.
+#[must_use]
 pub fn response_with_tool(text: &str, tool_name: &str, args: Value) -> MockResponse {
     vec![
         text_and_tool_chunk(text, tool_name, args),
@@ -159,11 +165,13 @@ pub fn response_with_tool(text: &str, tool_name: &str, args: Value) -> MockRespo
 }
 
 /// Build a mock response that is text-only (no tool calls) — ends the loop.
+#[must_use]
 pub fn response_text_only(text: &str) -> MockResponse {
     vec![text_chunk(text), final_chunk(100, 50)]
 }
 
 /// Build a mock response that simulates a bash code block (simulation detection).
+#[must_use]
 pub fn response_simulation(text: &str) -> MockResponse {
     vec![text_chunk(text), final_chunk(100, 50)]
 }

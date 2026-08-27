@@ -1,5 +1,5 @@
 use tracing::info;
-use lazyllm_core::llm::{LlmMessage, ToolDefinition};
+use lazyllm_core::llm::LlmMessage;
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::mode::AgentMode;
 use crate::agent_loop::AgentLoop;
@@ -39,11 +39,10 @@ pub async fn run_agent_loop(
     svc.last_system_prompt_tokens = system_tokens;
 
     let processed_content = svc.process_mentions(user_content).await;
-    if let Some(last) = messages.last_mut() {
-        if last.role == MessageRole::User {
+    if let Some(last) = messages.last_mut()
+        && last.role == MessageRole::User {
             last.content = processed_content;
         }
-    }
 
     let model_name = svc.llm.current_model().name().to_string();
     let context_limit = svc.llm.provider().get_context_limit();
@@ -62,7 +61,7 @@ pub async fn run_agent_loop(
     let allowed_tool_names: Option<Vec<String>> = match agent_mode.allowed_tools() {
         None => None,
         Some(allowed) if allowed.is_empty() => Some(Vec::new()),
-        Some(allowed) => Some(allowed.iter().map(|s| s.to_string()).collect()),
+        Some(allowed) => Some(allowed.iter().map(std::string::ToString::to_string).collect()),
     };
 
     info!(
@@ -102,7 +101,7 @@ pub async fn run_agent_loop(
     let result = agent_loop
         .run(
             svc.llm.provider(),
-            &svc.tools.executor(),
+            svc.tools.executor(),
             &chat_history,
             &mut work,
             &tool_definitions,

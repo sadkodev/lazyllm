@@ -26,15 +26,15 @@ impl ReplannerAgent {
         let prompt = format!(
             r#"You are an AI orchestrator. The plan hit an issue and needs adjustment.
 
-Original Goal: {}
-Failed Step: {}
-Failure Reason: {}
+Original Goal: {goal}
+Failed Step: {failed_step_id}
+Failure Reason: {failed_reason}
 
 Remaining steps:
-{}
+{remaining_desc}
 
 Available tools:
-- {}
+- {tools_desc}
 
 Create a REPLANNED execution plan. Output ONLY a JSON object:
 {{"thought_process": "reasoning", "steps": [{{"id": "1", "description": "...", "tool": "tool_name or null", "reasoning": "...", "depends_on": []}}]}}
@@ -43,8 +43,7 @@ Rules:
 - Avoid the approach that caused the failure.
 - Adjust dependencies accordingly.
 - Keep concise (3-7 steps).
-"#,
-            goal, failed_step_id, failed_reason, remaining_desc, tools_desc
+"#
         );
 
         let request = LlmRequest {
@@ -63,7 +62,7 @@ Rules:
         };
 
         let mut stream = provider.lock().await.generate_response_stream(&request).await
-            .map_err(|e| format!("Provider error: {}", e))?;
+            .map_err(|e| format!("Provider error: {e}"))?;
 
         let mut output = String::new();
         use futures::StreamExt;
@@ -83,7 +82,7 @@ Rules:
         struct RawStep { id: String, description: String, #[serde(default)] tool: Option<String>, reasoning: String, #[serde(default)] depends_on: Vec<String> }
 
         let raw: RawPlan = serde_json::from_str(clean_json)
-            .map_err(|e| format!("Replan parse error: {}", e))?;
+            .map_err(|e| format!("Replan parse error: {e}"))?;
 
         let mut plan = Plan::new(goal.to_string(), raw.thought_process);
         for s in raw.steps {

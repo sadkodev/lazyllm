@@ -28,9 +28,9 @@ pub struct BackgroundResearchInput {
 
 #[async_trait]
 impl Tool for BackgroundResearchTool {
-    fn name(&self) -> &str { "research" }
+    fn name(&self) -> &'static str { "research" }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Runs a command and uses a background agent to analyze the output based on a goal."
     }
 
@@ -51,7 +51,7 @@ impl Tool for BackgroundResearchTool {
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
         let input: BackgroundResearchInput = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
         let output = match std::process::Command::new(&input.command)
@@ -59,12 +59,12 @@ impl Tool for BackgroundResearchTool {
             .output()
         {
             Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
-            Err(e) => return ToolResult::error(format!("Command failed: {}", e)),
+            Err(e) => return ToolResult::error(format!("Command failed: {e}")),
         };
 
         match self.client.analyze_text(&output, &input.goal).await {
-            Ok(analysis) => ToolResult::success(format!("Research result:\n{}", analysis)),
-            Err(e) => ToolResult::error(format!("Analysis failed: {}", e)),
+            Ok(analysis) => ToolResult::success(format!("Research result:\n{analysis}")),
+            Err(e) => ToolResult::error(format!("Analysis failed: {e}")),
         }
     }
 }
@@ -83,7 +83,7 @@ impl TypedTool for BackgroundResearchTool {
     type Output = BackgroundResearchOutput;
     type Error = ToolResult;
 
-    fn description(&self) -> &str { "Runs a command and analyzes the output." }
+    fn description(&self) -> &'static str { "Runs a command and analyzes the output." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::Low }
     fn input_schema(&self) -> Value {
         json!({ "type": "object", "properties": {} })
@@ -91,7 +91,7 @@ impl TypedTool for BackgroundResearchTool {
 
     async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
         let _output = std::process::Command::new(&args.command).args(&args.args).output()
-            .map_err(|e| ToolResult::error(format!("Command failed: {}", e)))?;
-        Ok(BackgroundResearchOutput { command: args.command.clone(), goal: args.goal.clone(), success: true })
+            .map_err(|e| ToolResult::error(format!("Command failed: {e}")))?;
+        Ok(BackgroundResearchOutput { command: args.command.clone(), goal: args.goal, success: true })
     }
 }

@@ -24,11 +24,11 @@ impl NvimReplaceLinesTool {
 
 #[async_trait]
 impl Tool for NvimReplaceLinesTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "replace_lines"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Replace lines in a Neovim buffer via IPC. Waits for user idle (CursorHold) before writing. Requires lazyllm.nvim plugin connected."
     }
 
@@ -56,8 +56,8 @@ impl Tool for NvimReplaceLinesTool {
 
     fn normalize_input(&self, mut input: Value) -> Value {
         normalize_field_aliases(&mut input, &[("startLine", "start_line"), ("endLine", "end_line"), ("lines", "new_lines")]);
-        if let Some(map) = input.as_object_mut() {
-            if !map.contains_key("new_lines") {
+        if let Some(map) = input.as_object_mut()
+            && !map.contains_key("new_lines") {
                 let text_value = map.remove("new_text").or_else(|| map.remove("text"));
                 if let Some(text) = text_value {
                     map.insert("new_lines".to_string(), Value::Array(
@@ -65,7 +65,6 @@ impl Tool for NvimReplaceLinesTool {
                     ));
                 }
             }
-        }
         input
     }
 
@@ -80,7 +79,7 @@ impl Tool for NvimReplaceLinesTool {
             .unwrap_or_default();
         
         let buffer_nr = input.get("buffer_nr")
-            .and_then(|v| v.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .map(|v| v as u32)
             .or_else(|| current_pos.as_ref().map(|p| p.buffer_nr))
             .unwrap_or(0);
@@ -120,7 +119,7 @@ impl Tool for NvimReplaceLinesTool {
                         new_lines.len(),
                         buffer_nr,
                     )),
-                    Err(e) => ToolResult::error(format!("ERROR: Failed to send replace-lines command to Neovim: {}. HINT: Ensure the Neovim plugin is connected and the buffer is valid.", e)),
+                    Err(e) => ToolResult::error(format!("ERROR: Failed to send replace-lines command to Neovim: {e}. HINT: Ensure the Neovim plugin is connected and the buffer is valid.")),
                 }
             }
         }
@@ -150,7 +149,7 @@ impl TypedTool for NvimReplaceLinesTool {
     type Output = NvimReplaceLinesOutput;
     type Error = ToolResult;
 
-    fn description(&self) -> &str { "Replaces lines in a Neovim buffer via IPC." }
+    fn description(&self) -> &'static str { "Replaces lines in a Neovim buffer via IPC." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::Medium }
     fn input_schema(&self) -> Value {
         json!({ "type": "object", "properties": {} })

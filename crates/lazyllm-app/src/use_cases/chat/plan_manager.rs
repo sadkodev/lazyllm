@@ -18,6 +18,7 @@ pub struct PlanManager {
 }
 
 impl PlanManager {
+    #[must_use]
     pub fn new() -> Self {
         Self { current_plan: None }
     }
@@ -26,6 +27,7 @@ impl PlanManager {
         self.current_plan = Some(plan);
     }
 
+    #[must_use]
     pub fn get(&self) -> Option<&Plan> {
         self.current_plan.as_ref()
     }
@@ -51,7 +53,7 @@ impl PlanManager {
 "{goal}"
 
 Available tools:
-- {tools}
+- {tools_desc}
 
 Create a concrete execution plan. Output ONLY a JSON object in this exact format (no markdown, no explanation):
 
@@ -64,9 +66,7 @@ Rules:
 - "depends_on" is an array of step IDs that must finish before this step runs. Use [] if independent.
 - Keep the plan to 3-7 steps.
 - thought_process must explain the strategy.
-"#,
-            goal = goal,
-            tools = tools_desc
+"#
         );
 
         let request = lazyllm_core::llm::LlmRequest {
@@ -123,7 +123,7 @@ Rules:
         }
 
         let raw: RawPlan = serde_json::from_str(clean_json)
-            .map_err(|e| ChatServiceError::DomainError(format!("Plan parse error: {}", e)))?;
+            .map_err(|e| ChatServiceError::DomainError(format!("Plan parse error: {e}")))?;
 
         let mut plan = Plan::new(goal.to_string(), raw.thought_process);
         for s in raw.steps {
@@ -171,7 +171,7 @@ Rules:
                     };
                     results.push((step_id, outcome));
                 } else {
-                    results.push((step_id, format!("✗ Tool '{}' not found", tool_name)));
+                    results.push((step_id, format!("✗ Tool '{tool_name}' not found")));
                 }
             } else {
                 let sub_prompt = format!(
@@ -203,7 +203,7 @@ Rules:
                         sub_output.push_str(&chunk.content);
                     }
                 }
-                results.push((step_id, format!("✓ {}", sub_output)));
+                results.push((step_id, format!("✓ {sub_output}")));
             }
         }
 

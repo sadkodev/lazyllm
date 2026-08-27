@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use futures::future::join_all;
 use lazyllm_core::llm::LlmMessage;
 use lazyllm_core::message::MessageRole;
@@ -101,11 +100,13 @@ pub trait PipelineExt: PipelineOp + Sized {
 impl<T: PipelineOp> PipelineExt for T {}
 
 /// Combine multiple ops into a parallel stage.
+#[must_use]
 pub fn parallel(ops: Vec<Box<dyn PipelineOp>>) -> Parallel {
     Parallel { ops }
 }
 
 /// Extract the last user message from the pipeline messages.
+#[must_use]
 pub fn last_user_message(messages: &[LlmMessage]) -> Option<&str> {
     messages.iter()
         .rev()
@@ -114,6 +115,7 @@ pub fn last_user_message(messages: &[LlmMessage]) -> Option<&str> {
 }
 
 /// Extract the last assistant message.
+#[must_use]
 pub fn last_assistant_message(messages: &[LlmMessage]) -> Option<&str> {
     messages.iter()
         .rev()

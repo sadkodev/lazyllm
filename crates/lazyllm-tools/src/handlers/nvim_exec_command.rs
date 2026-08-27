@@ -22,11 +22,11 @@ impl NvimExecCommandTool {
 
 #[async_trait]
 impl Tool for NvimExecCommandTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "vim_command"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Execute an arbitrary Neovim command via IPC (e.g. ':w', ':LspRestart', ':Format'). Useful for interacting with the editor directly."
     }
 
@@ -63,7 +63,7 @@ impl Tool for NvimExecCommandTool {
             None => ToolResult::error("ERROR: Neovim is not connected. HINT: Open Neovim with the lazyllm.nvim plugin attached and try again."),
             Some(sender) => {
                 let full_cmd = if mode == "lua" {
-                    format!("lua {}", command)
+                    format!("lua {command}")
                 } else {
                     command
                 };
@@ -71,8 +71,8 @@ impl Tool for NvimExecCommandTool {
                     command: full_cmd.clone(),
                 };
                 match sender.send(cmd).await {
-                    Ok(()) => { let msg = format!("Executed '{}' in Neovim", &full_cmd); ToolResult::success(msg) }
-                    Err(e) => ToolResult::error(format!("ERROR: Failed to send command to Neovim: {}. HINT: Ensure the Neovim plugin is connected and try again.", e)),
+                    Ok(()) => { let msg = format!("Executed '{full_cmd}' in Neovim"); ToolResult::success(msg) }
+                    Err(e) => ToolResult::error(format!("ERROR: Failed to send command to Neovim: {e}. HINT: Ensure the Neovim plugin is connected and try again.")),
                 }
             }
         }
@@ -100,7 +100,7 @@ impl TypedTool for NvimExecCommandTool {
     type Output = NvimExecCommandOutput;
     type Error = ToolResult;
 
-    fn description(&self) -> &str { "Executes a Neovim command via IPC." }
+    fn description(&self) -> &'static str { "Executes a Neovim command via IPC." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::Medium }
     fn input_schema(&self) -> Value {
         json!({ "type": "object", "properties": {} })

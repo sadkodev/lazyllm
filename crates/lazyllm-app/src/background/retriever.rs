@@ -4,7 +4,14 @@ use tokio::sync::Mutex;
 
 pub struct RagRetriever;
 
+impl Default for RagRetriever {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RagRetriever {
+    #[must_use]
     pub fn new() -> Self {
         Self
     }

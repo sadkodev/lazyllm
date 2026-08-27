@@ -41,7 +41,7 @@ impl SqliteSessionStorage {
         // We now index into FTS manually in save_session() with error recovery.
         for trigger in &["fts_insert", "fts_update", "fts_delete"] {
             let _ = conn.execute(
-                &format!("DROP TRIGGER IF EXISTS {}", trigger),
+                &format!("DROP TRIGGER IF EXISTS {trigger}"),
                 [],
             );
         }
@@ -171,9 +171,9 @@ impl StorageBackend for SqliteSessionStorage {
             let tx = conn.unchecked_transaction().map_err(SessionError::from)?;
 
             tx.execute(
-                r#"INSERT OR REPLACE INTO sessions
+                r"INSERT OR REPLACE INTO sessions
                  (id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"#,
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     session.id,
                     session.title,
@@ -181,7 +181,7 @@ impl StorageBackend for SqliteSessionStorage {
                     session.updated_at.to_rfc3339(),
                     status_to_string(&session.status),
                     session.token_count as i64,
-                    session.compaction_count as i64,
+                    i64::from(session.compaction_count),
                     session.model_name,
                     session.model_provider.clone(),
                     session.total_messages as i64,
@@ -193,9 +193,9 @@ impl StorageBackend for SqliteSessionStorage {
 
             let messages_json = serde_json::to_string(&context.messages).map_err(SessionError::from)?;
             tx.execute(
-                r#"INSERT OR REPLACE INTO session_contexts
+                r"INSERT OR REPLACE INTO session_contexts
                  (session_id, system_prompt, messages, token_count, compression_ratio)
-                 VALUES (?1, ?2, ?3, ?4, ?5)"#,
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     context.session_id,
                     context.system_prompt,
@@ -217,7 +217,7 @@ impl StorageBackend for SqliteSessionStorage {
                 );
                 // Truncate content to 10K chars for FTS — enough for search, avoids FTS errors on huge docs
                 let fts_content: String = context.messages.iter()
-                    .map(|m| m.content())
+                    .map(lazyllm_core::Message::content)
                     .collect::<Vec<_>>()
                     .join(" ");
                 let truncated = if fts_content.len() > 10_000 {
@@ -247,8 +247,8 @@ impl StorageBackend for SqliteSessionStorage {
 
             let session: Option<Session> = {
                 let mut stmt = conn.prepare(
-                    r#"SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint, session_type
-                     FROM sessions WHERE id = ?1"#,
+                    r"SELECT id, title, created_at, updated_at, status, token_count, compaction_count, model_name, model_provider, total_messages, workspace_path, checkpoint_interval, messages_since_checkpoint, session_type
+                     FROM sessions WHERE id = ?1",
                 ).map_err(SessionError::from)?;
 
                 stmt.query_row(params![&id], |row| {
@@ -256,18 +256,14 @@ impl StorageBackend for SqliteSessionStorage {
                     Ok(Session {
                         id: row.get(0)?,
                         title: row.get(1)?,
-                        created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(2)?)
-                            .map(|dt| dt.with_timezone(&chrono::Utc))
-                            .unwrap_or_else(|_| chrono::Utc::now()),
-                        updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(3)?)
-                            .map(|dt| dt.with_timezone(&chrono::Utc))
-                            .unwrap_or_else(|_| chrono::Utc::now()),
+                        created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(2)?).map_or_else(|_| chrono::Utc::now(), |dt| dt.with_timezone(&chrono::Utc)),
+                        updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(3)?).map_or_else(|_| chrono::Utc::now(), |dt| dt.with_timezone(&chrono::Utc)),
 
                         status: string_to_status(&status_str),
                         token_count: row.get::<_, i64>(5)? as usize,
                         compaction_count: row.get::<_, i64>(6)? as u32,
                         model_name: row.get(7)?,
-                        model_provider: row.get::<_, String>(8)?.to_string(),
+                        model_provider: row.get::<_, String>(8)?,
                         total_messages: row.get::<_, i64>(9)? as usize,
                         workspace_path: row.get::<_, String>(10)?,
                         checkpoint_interval: row.get::<_, i64>(11).unwrap_or(10) as usize,
@@ -279,8 +275,8 @@ impl StorageBackend for SqliteSessionStorage {
 
             let context: Option<SessionContext> = {
                 let mut stmt = conn.prepare(
-                    r#"SELECT session_id, system_prompt, messages, token_count, compression_ratio
-                     FROM session_contexts WHERE session_id = ?1"#,
+                    r"SELECT session_id, system_prompt, messages, token_count, compression_ratio
+                     FROM session_contexts WHERE session_id = ?1",
                 ).map_err(SessionError::from)?;
 
                 stmt.query_row(params![&id], |row| {
@@ -347,13 +343,13 @@ impl StorageBackend for SqliteSessionStorage {
                 stmt.query_map(params![ws], |row| {
                     row_to_session(row)
                 })?
-                .filter_map(|r| r.ok())
+                .filter_map(std::result::Result::ok)
                 .collect()
             } else {
                 stmt.query_map([], |row| {
                     row_to_session(row)
                 })?
-                .filter_map(|r| r.ok())
+                .filter_map(std::result::Result::ok)
                 .collect()
             };
 
@@ -368,15 +364,15 @@ impl StorageBackend for SqliteSessionStorage {
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().map_err(|_| SessionError::storage("Mutex poisoned".into()))?;
             conn.execute(
-                r#"UPDATE sessions SET title = ?1, updated_at = ?2, status = ?3,
+                r"UPDATE sessions SET title = ?1, updated_at = ?2, status = ?3,
                  token_count = ?4, compaction_count = ?5, model_name = ?6, model_provider = ?7, total_messages = ?8, checkpoint_interval = ?9, messages_since_checkpoint = ?10, session_type = ?11
-                 WHERE id = ?12"#,
+                 WHERE id = ?12",
                 params![
                     session.title,
                     session.updated_at.to_rfc3339(),
                     status_to_string(&session.status),
                     session.token_count as i64,
-                    session.compaction_count as i64,
+                    i64::from(session.compaction_count),
                     session.model_name,
                     session.model_provider.clone(),
                     session.total_messages as i64,
@@ -421,13 +417,13 @@ impl StorageBackend for SqliteSessionStorage {
                 stmt.query_map(rusqlite::params![params_list[0].clone(), limit as i64, offset as i64], |row| {
                     row_to_session(row)
                 })?
-                .filter_map(|r| r.ok())
+                .filter_map(std::result::Result::ok)
                 .collect()
             } else {
                 stmt.query_map(params![limit as i64, offset as i64], |row| {
                     row_to_session(row)
                 })?
-                .filter_map(|r| r.ok())
+                .filter_map(std::result::Result::ok)
                 .collect()
             };
 
@@ -451,12 +447,8 @@ fn row_to_session(row: &rusqlite::Row) -> Result<Session, rusqlite::Error> {
     Ok(Session {
         id: row.get(0)?,
         title: row.get(1)?,
-        created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(2)?)
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-            .unwrap_or_else(|_| chrono::Utc::now()),
-        updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(3)?)
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-            .unwrap_or_else(|_| chrono::Utc::now()),
+        created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(2)?).map_or_else(|_| chrono::Utc::now(), |dt| dt.with_timezone(&chrono::Utc)),
+        updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(3)?).map_or_else(|_| chrono::Utc::now(), |dt| dt.with_timezone(&chrono::Utc)),
 
         status: string_to_status(&status_str),
         token_count: row.get::<_, i64>(5)? as usize,

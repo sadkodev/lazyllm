@@ -12,6 +12,7 @@ pub struct PipelineExecutor {
 }
 
 impl PipelineExecutor {
+    #[must_use]
     pub fn new(tool_executor: Arc<ToolExecutor>) -> Self {
         Self {
             tool_executor,
@@ -19,6 +20,7 @@ impl PipelineExecutor {
         }
     }
 
+    #[must_use]
     pub fn with_loop_guard(mut self, guard: LoopGuard) -> Self {
         self.loop_guard = Arc::new(Mutex::new(guard));
         self

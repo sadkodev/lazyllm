@@ -7,7 +7,7 @@ use crate::security::RiskLevel;
 use crate::tool::ToolResult;
 use crate::typed_tool::TypedTool;
 
-/// Wraps an MCP server tool so it can be used as a LazyLLM Tool.
+/// Wraps an MCP server tool so it can be used as a `LazyLLM` Tool.
 /// Pattern inspired by Rig's `McpTool` (tool/rmcp.rs).
 pub struct McpTool {
     pub name: String,
@@ -18,6 +18,7 @@ pub struct McpTool {
 }
 
 impl McpTool {
+    #[must_use]
     pub fn from_mcp_server(
         definition: rmcp::model::Tool,
         client: rmcp::service::ServerSink,
@@ -27,7 +28,7 @@ impl McpTool {
             name: definition.name.to_string(),
             description_text: definition.description
                 .as_ref()
-                .map(|d| d.to_string())
+                .map(std::string::ToString::to_string)
                 .unwrap_or_default(),
             schema: schema.clone(),
             client,
@@ -49,22 +50,20 @@ impl crate::tool::Tool for McpTool {
     fn input_schema(&self) -> Value { self.input_schema_cache.clone() }
 
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
-        let args: Option<rmcp::model::JsonObject> = if input.is_null() || input.as_object().map(|o| o.is_empty()).unwrap_or(false) {
+        let args: Option<rmcp::model::JsonObject> = if input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty) {
             None
         } else {
             serde_json::from_value(input).ok()
         };
 
-        let request = args
-            .map(|arguments| {
+        let request = args.map_or_else(|| rmcp::model::CallToolRequestParams::new(self.name.clone()), |arguments| {
                 rmcp::model::CallToolRequestParams::new(self.name.clone())
                     .with_arguments(arguments)
-            })
-            .unwrap_or_else(|| rmcp::model::CallToolRequestParams::new(self.name.clone()));
+            });
 
         let result = match self.client.call_tool(request).await {
             Ok(r) => r,
-            Err(e) => return ToolResult::error(format!("MCP tool error: {}", e)),
+            Err(e) => return ToolResult::error(format!("MCP tool error: {e}")),
         };
 
         if let Some(true) = result.is_error {
@@ -141,21 +140,19 @@ impl TypedTool for McpTool {
 
     async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
         let request_args: Option<rmcp::model::JsonObject> =
-            if args.args.is_null() || args.args.as_object().map(|o| o.is_empty()).unwrap_or(false) {
+            if args.args.is_null() || args.args.as_object().is_some_and(serde_json::Map::is_empty) {
                 None
             } else {
                 serde_json::from_value(args.args).ok()
             };
 
-        let request = request_args
-            .map(|arguments| {
+        let request = request_args.map_or_else(|| rmcp::model::CallToolRequestParams::new(self.name.clone()), |arguments| {
                 rmcp::model::CallToolRequestParams::new(self.name.clone())
                     .with_arguments(arguments)
-            })
-            .unwrap_or_else(|| rmcp::model::CallToolRequestParams::new(self.name.clone()));
+            });
 
         let result = self.client.call_tool(request).await
-            .map_err(|e| McpToolError(format!("MCP call failed: {}", e)))?;
+            .map_err(|e| McpToolError(format!("MCP call failed: {e}")))?;
 
         if let Some(true) = result.is_error {
             let error_msg: String = result.content.iter()

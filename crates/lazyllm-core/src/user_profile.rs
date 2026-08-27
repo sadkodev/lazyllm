@@ -38,10 +38,11 @@ impl UserProfile {
         }
     }
 
+    #[must_use]
     pub fn to_context_summary(&self) -> String {
         let mut parts = Vec::new();
         if let Some(ref primary) = self.languages.primary {
-            parts.push(format!("Preferred language: {}", primary));
+            parts.push(format!("Preferred language: {primary}"));
         }
         if !self.languages.detected.is_empty() {
             let langs: Vec<String> = self.languages.detected.iter().take(3).cloned().collect();
@@ -77,11 +78,10 @@ impl UserProfile {
                 "elixir" | "phoenix" => Some("Elixir".to_string()),
                 _ => None,
             };
-            if let Some(l) = lang {
-                if !self.languages.detected.contains(&l) {
+            if let Some(l) = lang
+                && !self.languages.detected.contains(&l) {
                     self.languages.detected.push(l.clone());
                 }
-            }
         }
 
         if self.languages.primary.is_none() && !self.languages.detected.is_empty() {

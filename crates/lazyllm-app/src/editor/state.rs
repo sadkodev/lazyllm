@@ -28,6 +28,7 @@ pub struct AgentContext {
 }
 
 impl AgentContext {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             file_states: Arc::new(RwLock::new(HashMap::new())),
@@ -37,7 +38,7 @@ impl AgentContext {
         }
     }
 
-    /// Transition a file to UserActive (cursor moved / text changed)
+    /// Transition a file to `UserActive` (cursor moved / text changed)
     pub async fn user_active(&self, file: impl AsRef<Path>, line: usize) {
         tracing::info!("File {:?} -> UserActive (line {})", file.as_ref(), line);
         let mut states = self.file_states.write().await;
@@ -50,16 +51,16 @@ impl AgentContext {
         );
     }
 
-    /// Transition a file to Idle (CursorHold received)
+    /// Transition a file to Idle (`CursorHold` received)
     pub async fn set_idle(&self, file: impl AsRef<Path>) {
         let path = file.as_ref().to_path_buf();
         let mut states = self.file_states.write().await;
         let was_active = states
             .get(&path)
-            .map_or(false, |s| matches!(s, FileState::UserActive { .. }));
+            .is_some_and(|s| matches!(s, FileState::UserActive { .. }));
         let changed = states
             .get(&path)
-            .map_or(true, |s| !matches!(s, FileState::Idle { .. }));
+            .is_none_or(|s| !matches!(s, FileState::Idle { .. }));
         states.insert(
             path.clone(),
             FileState::Idle { since: Instant::now() },
@@ -76,18 +77,15 @@ impl AgentContext {
     pub async fn try_acquire(&self, file: impl AsRef<Path>, agent_id: &str) -> bool {
         let mut states = self.file_states.write().await;
         let path = file.as_ref().to_path_buf();
-        let acquired = match states.get(&path) {
-            Some(FileState::UserActive { .. }) => false,
-            _ => {
-                states.insert(
-                    path.clone(),
-                    FileState::AgentLocked {
-                        agent_id: agent_id.to_string(),
-                        since: Instant::now(),
-                    },
-                );
-                true
-            }
+        let acquired = if let Some(FileState::UserActive { .. }) = states.get(&path) { false } else {
+            states.insert(
+                path.clone(),
+                FileState::AgentLocked {
+                    agent_id: agent_id.to_string(),
+                    since: Instant::now(),
+                },
+            );
+            true
         };
         if acquired {
             tracing::info!("Agent {} acquired lock on {:?}", agent_id, path);
@@ -108,7 +106,7 @@ impl AgentContext {
         );
     }
 
-    /// Wait until a file is not UserActive.
+    /// Wait until a file is not `UserActive`.
     /// Blocks until the user goes idle OR a maximum of 30 seconds,
     /// after which the agent proceeds regardless.
     pub async fn wait_for_idle(&self, file: impl AsRef<Path>) {
@@ -126,17 +124,14 @@ impl AgentContext {
                 .await
                 .get(&path)
                 .cloned();
-            match state {
-                Some(FileState::UserActive { .. }) => {
-                    tokio::select! {
-                        _ = self.idle_notify.notified() => {}
-                        _ = tokio::time::sleep(tokio::time::Duration::from_millis(500)) => {}
-                    }
+            if let Some(FileState::UserActive { .. }) = state {
+                tokio::select! {
+                    () = self.idle_notify.notified() => {}
+                    () = tokio::time::sleep(tokio::time::Duration::from_millis(500)) => {}
                 }
-                _ => {
-                    tracing::debug!("Agent continuing on {:?} (idle)", path);
-                    break;
-                }
+            } else {
+                tracing::debug!("Agent continuing on {:?} (idle)", path);
+                break;
             }
         }
     }
@@ -175,13 +170,9 @@ impl lazyllm_core::editor::EditorClient for AgentContext {
                 let states = self.file_states.read().await;
                 states.get(&file).cloned()
             };
-            match state {
-                Some(crate::editor::state::FileState::Idle { .. }) => return,
-                _ => {
-                    if std::time::Instant::now() > deadline { return; }
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-            }
+            if let Some(crate::editor::state::FileState::Idle { .. }) = state { return }
+            if std::time::Instant::now() > deadline { return; }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
 }

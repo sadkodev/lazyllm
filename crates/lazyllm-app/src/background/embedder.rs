@@ -3,13 +3,21 @@
 /// without requiring the embedding model to be downloaded.
 pub struct OllamaEmbedder;
 
+impl Default for OllamaEmbedder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl OllamaEmbedder {
+    #[must_use]
     pub fn new() -> Self {
         Self
     }
 
     /// Placeholder: creates a deterministic 384-dim embedding from text hash.
     /// Replace with real nomic-embed-text call when available.
+    #[must_use]
     pub fn placeholder_embedding(&self, text: &str) -> Vec<f32> {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};

@@ -34,6 +34,7 @@ impl Clone for ToolExecutor {
 }
 
 impl ToolExecutor {
+    #[must_use]
     pub fn new(root_path: PathBuf) -> Self {
         Self {
             tools: Vec::new(),
@@ -43,11 +44,13 @@ impl ToolExecutor {
         }
     }
 
+    #[must_use]
     pub fn with_timeout(mut self, secs: u64) -> Self {
         self.timeout_secs = secs;
         self
     }
 
+    #[must_use]
     pub fn with_max_concurrent(mut self, max: usize) -> Self {
         self.max_concurrent = max;
         self
@@ -57,14 +60,17 @@ impl ToolExecutor {
         self.tools.push(tool);
     }
 
+    #[must_use]
     pub fn tools(&self) -> &Vec<Arc<dyn Tool>> {
         &self.tools
     }
 
+    #[must_use]
     pub fn find_tool(&self, name: &str) -> Option<&Arc<dyn Tool>> {
         self.tools.iter().find(|t| t.name() == name)
     }
 
+    #[must_use]
     pub fn tool_names(&self) -> Vec<String> {
         self.tools.iter().map(|t| t.name().to_string()).collect()
     }
@@ -79,7 +85,7 @@ impl ToolExecutor {
 
         if let Some(tool_lists) = allowed_tools {
             let mut authorized = false;
-            for allowed in tool_lists.iter() {
+            for allowed in tool_lists {
                 if allowed.contains(&name.to_string()) {
                     authorized = true;
                     break;
@@ -96,20 +102,17 @@ impl ToolExecutor {
             }
         }
 
-        let tool = match self.find_tool(name) {
-            Some(t) => {
-                info!("TOOL_FIND | name={} | found=true", name);
-                t
-            }
-            None => {
-                warn!("TOOL_NOT_FOUND | name={}", name);
-                return None;
-            }
+        let tool = if let Some(t) = self.find_tool(name) {
+            info!("TOOL_FIND | name={} | found=true", name);
+            t
+        } else {
+            warn!("TOOL_NOT_FOUND | name={}", name);
+            return None;
         };
 
         if let Err(reason) = tool.validate_input(&input) {
             warn!("TOOL_VALIDATE_FAIL | name={} | reason={}", name, reason);
-            return Some(ToolResult::error(format!("Invalid input: {}", reason)));
+            return Some(ToolResult::error(format!("Invalid input: {reason}")));
         }
         info!("TOOL_VALIDATE | name={} | input_valid=true", name);
 
@@ -130,24 +133,20 @@ impl ToolExecutor {
         .await;
         let exec_elapsed_ms = exec_start.elapsed().as_millis();
 
-        Some(match result {
-            Ok(tool_result) => {
-                info!(
-                    "TOOL_DONE | name={} | dur_ms={} | output={}bytes | is_error={}",
-                    name_owned, exec_elapsed_ms, tool_result.output.len(), tool_result.is_error
-                );
-                tool_result
-            }
-            Err(_) => {
-                warn!(
-                    "TOOL_TIMEOUT | name={} | exceeded_secs={} | elapsed_ms={}",
-                    name_owned, timeout_secs, exec_elapsed_ms
-                );
-                ToolResult::error(format!(
-                    "Tool '{}' timed out after {}s",
-                    name_owned, timeout_secs
-                ))
-            }
+        Some(if let Ok(tool_result) = result {
+            info!(
+                "TOOL_DONE | name={} | dur_ms={} | output={}bytes | is_error={}",
+                name_owned, exec_elapsed_ms, tool_result.output.len(), tool_result.is_error
+            );
+            tool_result
+        } else {
+            warn!(
+                "TOOL_TIMEOUT | name={} | exceeded_secs={} | elapsed_ms={}",
+                name_owned, timeout_secs, exec_elapsed_ms
+            );
+            ToolResult::error(format!(
+                "Tool '{name_owned}' timed out after {timeout_secs}s"
+            ))
         })
     }
 
@@ -169,7 +168,7 @@ impl ToolExecutor {
                 if let Some(tool) = self.find_tool(&req.tool_name) {
                     let allowed = allowed_tools.map(|lists| {
                         let mut combined = Vec::new();
-                        for list in lists.iter() { combined.extend(list.iter().cloned()); }
+                        for list in lists { combined.extend(list.iter().cloned()); }
                         combined
                     });
                     futures.push(Self::spawn_tool(tool, &self.root_path, self.timeout_secs, req, allowed));
@@ -190,7 +189,7 @@ impl ToolExecutor {
                 if let Some(tool) = self.find_tool(&req.tool_name) {
                     let allowed = allowed_tools.map(|lists| {
                         let mut combined = Vec::new();
-                        for list in lists.iter() { combined.extend(list.iter().cloned()); }
+                        for list in lists { combined.extend(list.iter().cloned()); }
                         combined
                     });
                     futures.push(Self::spawn_tool(tool, &self.root_path, self.timeout_secs, req, allowed));
@@ -230,8 +229,7 @@ impl ToolExecutor {
                 match result {
                     Ok(r) => r,
                     Err(_) => ToolResult::error(format!(
-                        "Tool '{}' timed out after {}s",
-                        tool_name, timeout_secs
+                        "Tool '{tool_name}' timed out after {timeout_secs}s"
                     )),
                 },
             )

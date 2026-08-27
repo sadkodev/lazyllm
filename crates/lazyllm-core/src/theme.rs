@@ -41,6 +41,7 @@ impl Default for Theme {
 }
 
 impl Theme {
+    #[must_use]
     pub fn to_ratatui_color(rgb: [u8; 3]) -> ratatui::style::Color {
         ratatui::style::Color::Rgb(rgb[0], rgb[1], rgb[2])
     }
@@ -48,14 +49,12 @@ impl Theme {
     pub fn get_inactive(&self) -> ratatui::style::Color {
         self.colors
             .inactive
-            .map(Self::to_ratatui_color)
-            .unwrap_or(ratatui::style::Color::DarkGray)
+            .map_or(ratatui::style::Color::DarkGray, Self::to_ratatui_color)
     }
 
     pub fn get_highlight(&self) -> ratatui::style::Color {
         self.colors
             .highlight
-            .map(Self::to_ratatui_color)
-            .unwrap_or(Self::to_ratatui_color(self.colors.accent_primary))
+            .map_or(Self::to_ratatui_color(self.colors.accent_primary), Self::to_ratatui_color)
     }
 }

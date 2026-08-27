@@ -21,6 +21,7 @@ pub struct RagService {
 }
 
 impl RagService {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             retriever: RagRetriever::new(),
@@ -33,18 +34,22 @@ impl RagService {
         self.vector_store = Some(store);
     }
 
+    #[must_use]
     pub fn is_enabled(&self) -> bool {
         self.vector_store.is_some()
     }
 
+    #[must_use]
     pub fn retriever(&self) -> &RagRetriever {
         &self.retriever
     }
 
+    #[must_use]
     pub fn embedder(&self) -> &OllamaEmbedder {
         &self.embedder
     }
 
+    #[must_use]
     pub fn vector_store(&self) -> Option<&Arc<Mutex<dyn VectorStore>>> {
         self.vector_store.as_ref()
     }

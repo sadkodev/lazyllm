@@ -6,7 +6,7 @@ use lazyllm_core::mode::AgentMode;
 use lazyllm_app::use_cases::chat_management::ChatService;
 use lazyllm_core::config::GlobalConfig;
 
-const BANNER: &str = r#"
+const BANNER: &str = r"
 ╔══════════════════════════════════════════════╗
 ║         LazyLLM — Headless Mode              ║
 ║   /exit      quit           /clear   wipe    ║
@@ -17,7 +17,7 @@ const BANNER: &str = r#"
 ║   /inspect   show context & system prompt    ║
 ║   /bench N   run N iterations of same prompt ║
 ╚══════════════════════════════════════════════╝
-"#;
+";
 
 fn mode_icon(mode: AgentMode) -> &'static str {
     match mode {
@@ -32,7 +32,7 @@ pub async fn run_headless(
     chat_service: Arc<tokio::sync::Mutex<ChatService>>,
     global_config: &GlobalConfig,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    println!("{}", BANNER);
+    println!("{BANNER}");
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<AppEvent>(256);
 
@@ -40,11 +40,11 @@ pub async fn run_headless(
         while let Some(event) = event_rx.recv().await {
             match event {
                 AppEvent::LlmResponseChunk(chunk) => {
-                    print!("{}", chunk);
+                    print!("{chunk}");
                     let _ = io::stdout().flush();
                 }
                 AppEvent::LlmResponseEnd { input_tokens, output_tokens } => {
-                    println!("\n─── [tokens: in={} out={}]", input_tokens, output_tokens);
+                    println!("\n─── [tokens: in={input_tokens} out={output_tokens}]");
                 }
                 AppEvent::SetToolActive(true) => {
                     print!("\n[thinking...] ");
@@ -57,7 +57,7 @@ pub async fn run_headless(
                     } else {
                         output
                     };
-                    println!("[{} {}] {}", icon, tool_name, short);
+                    println!("[{icon} {tool_name}] {short}");
                     let _ = io::stdout().flush();
                 }
                 AppEvent::RequestToolPermission { tool_name, args_preview, risk_level: _, response_tx } => {
@@ -65,10 +65,10 @@ pub async fn run_headless(
                     let _ = response_tx.send(PermissionResponse { allowed: true, remember: true });
                 }
                 AppEvent::ToolError { tool_name, message, elapsed: _ } => {
-                    eprintln!("[TOOL FAIL] {}: {}", tool_name, message);
+                    eprintln!("[TOOL FAIL] {tool_name}: {message}");
                 }
                 AppEvent::Error(e) => {
-                    eprintln!("\n[ERROR] {}", e);
+                    eprintln!("\n[ERROR] {e}");
                 }
                 AppEvent::StopSignal => {
                     println!("\n[stopped by signal]");
@@ -116,7 +116,7 @@ pub async fn run_headless(
                     AppEvent::ShortcutRebound { .. } => "ShortcutRebound",
                     _ => "Other",
                 };
-                eprintln!("[event] {}", name);
+                eprintln!("[event] {name}");
             }
             }
         }
@@ -167,8 +167,8 @@ Available models:");
                     }
                     println!();
                 }
-                Err(e) => println!("[error: {}]
-", e),
+                Err(e) => println!("[error: {e}]
+"),
             }
             continue;
         }
@@ -182,7 +182,7 @@ Available models:");
                 println!("[current model: {}]", guard.current_model().name());
                 continue;
             }
-            println!("[switching to {}...]", model_name);
+            println!("[switching to {model_name}...]");
             let mut guard = chat_service.lock().await;
             let provider = guard.current_model().provider().clone();
             let mut cfg = global_config.clone();
@@ -194,11 +194,11 @@ Available models:");
                 Ok((new_provider, new_model)) => {
                     guard.set_provider(new_provider);
                     guard.set_model(new_model);
-                    println!("[ok: {}]
-", model_name);
+                    println!("[ok: {model_name}]
+");
                 }
-                Err(e) => println!("[fail: {}]
-", e),
+                Err(e) => println!("[fail: {e}]
+"),
             }
             continue;
         }
@@ -211,7 +211,7 @@ Available models:");
                 "build" => { println!("[mode: build]"); AgentMode::Build }
                 "plan" => { println!("[mode: plan]"); AgentMode::Plan }
                 "explore" => { println!("[mode: explore]"); AgentMode::Explore }
-                other => { println!("[unknown mode: {}]", other); continue; }
+                other => { println!("[unknown mode: {other}]"); continue; }
             };
             continue;
         }
@@ -280,10 +280,10 @@ Available models:");
             println!("\n╔══ SYSTEM STATE ══╗");
             println!("  Model: {}", guard.current_model().name());
             println!("  Context limit: {}", guard.get_context_limit());
-            println!("  Agent mode: {:?}", mode);
+            println!("  Agent mode: {mode:?}");
             println!("  Tools defined: {}", guard.get_tool_definitions().len());
             println!("  Agents loaded: {}", guard.agent_registry().count());
-            println!("  Skills loaded: {}", guard.skill_registry().try_read().map(|r| r.count()).unwrap_or(0));
+            println!("  Skills loaded: {}", guard.skill_registry().try_read().map_or(0, |r| r.count()));
             println!("  Active chats: {}", guard.list_chat_sessions().len());
             println!("╚═════════════════════╝\n");
             continue;
@@ -301,7 +301,7 @@ Available models:");
             match guard.run_agent_loop(&input, tx, current_mode, None).await {
                 Ok(_) => {}
                 Err(e) => {
-                    eprintln!("\n[FATAL] agent-loop error: {}", e);
+                    eprintln!("\n[FATAL] agent-loop error: {e}");
                 }
             }
         })

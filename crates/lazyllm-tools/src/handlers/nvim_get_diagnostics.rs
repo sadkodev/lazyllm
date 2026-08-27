@@ -24,11 +24,11 @@ impl NvimGetDiagnosticsTool {
 
 #[async_trait]
 impl Tool for NvimGetDiagnosticsTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "diagnostics"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Get LSP diagnostics (errors, warnings, hints) from the current Neovim buffer. Returns formatted diagnostic messages with line and column numbers."
     }
 
@@ -56,7 +56,7 @@ impl Tool for NvimGetDiagnosticsTool {
         let current_pos = self.agent_ctx.current_position().await;
         
         let buffer_nr = input.get("buffer_nr")
-            .and_then(|v| v.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .map(|v| v as u32)
             .or_else(|| current_pos.as_ref().map(|p| p.buffer_nr))
             .unwrap_or(0);
@@ -66,14 +66,13 @@ impl Tool for NvimGetDiagnosticsTool {
             None => ToolResult::error("ERROR: Neovim is not connected. HINT: Open Neovim with the lazyllm.nvim plugin attached and try again."),
             Some(sender) => {
                 let cmd = AgentCommand::ExecCommand {
-                    command: format!("lua vim.diagnostic.get({})", buffer_nr),
+                    command: format!("lua vim.diagnostic.get({buffer_nr})"),
                 };
                 match sender.send(cmd).await {
                     Ok(()) => ToolResult::success(format!(
-                        "Diagnostics requested for buffer {}. The result will be in the next message.",
-                        buffer_nr
+                        "Diagnostics requested for buffer {buffer_nr}. The result will be in the next message."
                     )),
-                    Err(e) => ToolResult::error(format!("ERROR: Failed to request diagnostics from Neovim: {}. HINT: Ensure the Neovim plugin is connected and the buffer is valid.", e)),
+                    Err(e) => ToolResult::error(format!("ERROR: Failed to request diagnostics from Neovim: {e}. HINT: Ensure the Neovim plugin is connected and the buffer is valid.")),
                 }
             }
         }
@@ -102,7 +101,7 @@ impl TypedTool for NvimGetDiagnosticsTool {
     type Output = NvimGetDiagnosticsOutput;
     type Error = ToolResult;
 
-    fn description(&self) -> &str { "Gets LSP diagnostics from Neovim." }
+    fn description(&self) -> &'static str { "Gets LSP diagnostics from Neovim." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::Safe }
     fn input_schema(&self) -> Value {
         json!({ "type": "object", "properties": {} })

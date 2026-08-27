@@ -21,11 +21,11 @@ impl NvimReadFileTool {
 
 #[async_trait]
 impl Tool for NvimReadFileTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "nvim_read_file"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Read a file from disk. If the user is currently editing the file in Neovim, returns the file content with editor position context. Prefer this over shell_command (cat) when the user has Neovim connected."
     }
 
@@ -66,10 +66,10 @@ impl Tool for NvimReadFileTool {
 
         match tokio::fs::read_to_string(&file).await {
             Ok(content) => {
-                let result = format!("Content of {}:{}\n{}\n{}", file, editor_note, content, editor_note);
+                let result = format!("Content of {file}:{editor_note}\n{content}\n{editor_note}");
                 ToolResult::success(result)
             }
-            Err(e) => ToolResult::error(format!("ERROR: Failed to read {}: {}. HINT: Verify the file path exists and is accessible.", file, e)),
+            Err(e) => ToolResult::error(format!("ERROR: Failed to read {file}: {e}. HINT: Verify the file path exists and is accessible.")),
         }
     }
 }
@@ -93,14 +93,14 @@ impl TypedTool for NvimReadFileTool {
     type Output = NvimReadFileOutput;
     type Error = ToolResult;
 
-    fn description(&self) -> &str { "Reads a file from disk via Neovim editor context." }
+    fn description(&self) -> &'static str { "Reads a file from disk via Neovim editor context." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::Safe }
     fn input_schema(&self) -> Value {
         json!({ "type": "object", "properties": {} })
     }
 
     async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
-                let content = tokio::fs::read_to_string(&args.file).await.map_err(|e| ToolResult::error(format!("Read error: {}", e)))?;
+                let content = tokio::fs::read_to_string(&args.file).await.map_err(|e| ToolResult::error(format!("Read error: {e}")))?;
         Ok(NvimReadFileOutput { file: args.file.clone(), content, editor_note: args.file.clone() })
     }
 }

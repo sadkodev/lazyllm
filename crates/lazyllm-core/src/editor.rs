@@ -100,7 +100,7 @@ pub enum AgentResponse {
     Error {
         message: String,
     },
-    /// Lines returned from GetLines command
+    /// Lines returned from `GetLines` command
     Lines {
         lines: Vec<String>,
     },

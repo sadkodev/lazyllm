@@ -45,6 +45,7 @@ pub struct Argv {
 }
 
 impl Argv {
+    #[must_use]
     pub fn empty() -> Self { Self { tokens: Vec::new() } }
 }
 
@@ -150,6 +151,7 @@ impl UnwrapOrContinue for Option<u8> {
     fn unwrap_or_continue(self) -> Option<u8> { self }
 }
 
+#[must_use]
 pub fn unsafe_compound_indicator(command: &str) -> bool {
     if check_input(command).is_err() { return true; }
     let bytes = command.as_bytes();
@@ -177,6 +179,7 @@ pub fn unsafe_compound_indicator(command: &str) -> bool {
     scan.finish().is_err()
 }
 
+#[must_use]
 pub fn has_shell_metachar(value: &str) -> bool {
     for ch in value.bytes() {
         match ch {
@@ -205,6 +208,7 @@ fn redirection_operator_len(input: &[u8], start: usize) -> Option<usize> {
     None
 }
 
+#[must_use]
 pub fn redirection_kind(value: &str) -> Option<RedirectionKind> {
     match value {
         "<" => Some(RedirectionKind::ReadPath),
@@ -331,6 +335,7 @@ pub fn tokenize_argv(command: &str) -> Result<Argv, LexError> {
     Ok(Argv { tokens })
 }
 
+#[must_use]
 pub fn is_safe_env_assignment(token: &str) -> bool {
     if let Some(eq) = token.find('=') {
         if eq == 0 { return false; }
@@ -351,7 +356,7 @@ fn is_safe_env_name(name: &str) -> bool {
 
 fn is_signed_integer(value: &str) -> bool {
     if value.is_empty() { return false; }
-    let start = if value.starts_with('+') || value.starts_with('-') { 1 } else { 0 };
+    let start = usize::from(value.starts_with('+') || value.starts_with('-'));
     if start >= value.len() { return false; }
     value[start..].chars().all(|c| c.is_ascii_digit())
 }
@@ -371,9 +376,10 @@ fn is_duration(value: &str) -> bool {
 }
 
 fn is_signal(value: &str) -> bool {
-    !value.is_empty() && value.chars().all(|c| c.is_alphanumeric())
+    !value.is_empty() && value.chars().all(char::is_alphanumeric)
 }
 
+#[must_use]
 pub fn wrapper_strip_argv(argv: &[ArgvToken]) -> Option<&[ArgvToken]> {
     let mut rest = argv;
     loop {

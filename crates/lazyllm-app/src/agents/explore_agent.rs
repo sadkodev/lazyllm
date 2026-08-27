@@ -33,7 +33,7 @@ impl ExploreAgent {
         let keywords: Vec<String> = goal.split_whitespace()
             .filter(|w| w.len() > 3)
             .take(5)
-            .map(|w| w.to_string())
+            .map(std::string::ToString::to_string)
             .collect();
         
         for keyword in keywords {
@@ -41,14 +41,13 @@ impl ExploreAgent {
                 "shell_command",
                 serde_json::json!({"command": "rg", "args": [keyword.clone(), "--type-add", "rust:*.rs", "-l"]}),
                 None,
-            ).await {
-                if !result.is_error && !result.output.is_empty() {
+            ).await
+                && !result.is_error && !result.output.is_empty() {
                     output.content.push_str(&format!("## Search for '{}'\n{}...\n\n", 
                         keyword, 
                         result.output.chars().take(500).collect::<String>()));
-                    output.tool_results.push((format!("search_{}", keyword), result));
+                    output.tool_results.push((format!("search_{keyword}"), result));
                 }
-            }
         }
 
         output.context_updates.insert(

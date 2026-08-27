@@ -13,6 +13,7 @@ pub struct AdaptiveTokenCounter {
 }
 
 impl AdaptiveTokenCounter {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             chars_per_token: RwLock::new(4.0),
@@ -99,6 +100,7 @@ pub struct SimpleTokenCounter {
 }
 
 impl SimpleTokenCounter {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             chars_per_token: 3.0,
@@ -141,6 +143,7 @@ pub struct TruncateStrategy {
 }
 
 impl TruncateStrategy {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             preserve_system_prompt: true,
@@ -148,6 +151,7 @@ impl TruncateStrategy {
         }
     }
 
+    #[must_use]
     pub fn with_preserved_messages(n: usize) -> Self {
         Self {
             preserve_system_prompt: true,
@@ -187,15 +191,14 @@ impl TokenStrategy for TruncateStrategy {
 
         let mut preserved_indices: Vec<usize> = Vec::new();
 
-        if self.preserve_system_prompt {
-            if let Some(idx) = context
+        if self.preserve_system_prompt
+            && let Some(idx) = context
                 .messages
                 .iter()
                 .position(|m| m.role() == &MessageRole::System)
             {
                 preserved_indices.push(idx);
             }
-        }
 
         let last_n = context
             .messages
@@ -203,7 +206,7 @@ impl TokenStrategy for TruncateStrategy {
             .saturating_sub(self.preserve_last_n_messages);
         preserved_indices.extend((last_n..context.messages.len()).rev());
 
-        preserved_indices.sort();
+        preserved_indices.sort_unstable();
         preserved_indices.dedup();
 
         let mut temp_context = SessionContext::new(context.session_id.clone());
@@ -261,7 +264,14 @@ struct ScoredMessage {
     score: f32,
 }
 
+impl Default for RagCompactStrategy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RagCompactStrategy {
+    #[must_use]
     pub fn new() -> Self {
         let mut weights = HashMap::new();
         weights.insert(MessageRole::User, 1.5);
@@ -323,17 +333,15 @@ impl TokenStrategy for RagCompactStrategy {
             })
             .collect();
 
-        if self.preserve_first_user {
-            if let Some(pos) = scored.iter().position(|m| m.role == MessageRole::User) {
+        if self.preserve_first_user
+            && let Some(pos) = scored.iter().position(|m| m.role == MessageRole::User) {
                 scored[pos].score = f32::MAX;
             }
-        }
 
-        if self.preserve_system_prompt {
-            if let Some(pos) = scored.iter().position(|m| m.role == MessageRole::System) {
+        if self.preserve_system_prompt
+            && let Some(pos) = scored.iter().position(|m| m.role == MessageRole::System) {
                 scored[pos].score = f32::MAX;
             }
-        }
 
         scored.sort_by(|a, b| {
             b.score
@@ -363,7 +371,7 @@ impl TokenStrategy for RagCompactStrategy {
             }
         }
 
-        selected_indices.sort();
+        selected_indices.sort_unstable();
         let mut new_messages: Vec<lazyllm_core::Message> = Vec::new();
         for idx in &selected_indices {
             new_messages.push(context.messages[*idx].clone());
@@ -416,7 +424,7 @@ impl TokenStrategy for NoOpStrategy {
 
 /// Smart compression strategy that creates rule-based summaries of message pairs.
 /// When context exceeds threshold, it compresses "middle" messages (preserving system + last 2).
-/// Shows sync icon (ICON_SYNC = "󰄬") at 20% intervals during large model processing.
+/// Shows sync icon (`ICON_SYNC` = "󰄬") at 20% intervals during large model processing.
 pub struct SummarizeStrategy {
     preserve_system_prompt: bool,
     preserve_last_n: usize,
@@ -424,6 +432,7 @@ pub struct SummarizeStrategy {
 }
 
 impl SummarizeStrategy {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             preserve_system_prompt: true,
@@ -447,9 +456,9 @@ impl SummarizeStrategy {
             .join(" | ");
         let total_lines = lines.len();
         if total_lines > 5 {
-            format!("[{}: {}... ({}L)]", tool_name, output_preview, total_lines)
+            format!("[{tool_name}: {output_preview}... ({total_lines}L)]")
         } else {
-            format!("[{}: {}]", tool_name, output_preview)
+            format!("[{tool_name}: {output_preview}]")
         }
     }
 
@@ -457,7 +466,7 @@ impl SummarizeStrategy {
     fn summarize_pair(user: &str, assistant: &str) -> String {
         let user_key = user.split('.').next().unwrap_or(user).chars().take(80).collect::<String>();
         let assistant_key = assistant.split('.').next().unwrap_or(assistant).chars().take(80).collect::<String>();
-        format!("→{} ⇒ {}", user_key, assistant_key)
+        format!("→{user_key} ⇒ {assistant_key}")
     }
 
     /// Check if a message is a tool result.
@@ -517,7 +526,7 @@ impl TokenStrategy for SummarizeStrategy {
                 if let Some(user) = pending_user.take() {
                     compressed.push(lazyllm_core::Message::new(
                         MessageRole::System,
-                        format!("[COMPACT] {} (pair skipped during compact)", user),
+                        format!("[COMPACT] {user} (pair skipped during compact)"),
                     ));
                 }
                 compressed.push(msg.clone());
@@ -525,7 +534,7 @@ impl TokenStrategy for SummarizeStrategy {
                 let compressed_tool = Self::compress_tool_result(msg.content());
                 compressed.push(lazyllm_core::Message::new(
                     MessageRole::System,
-                    format!("[COMPACT] {}", compressed_tool),
+                    format!("[COMPACT] {compressed_tool}"),
                 ));
                 skipped_count += 1;
             } else if msg.role() == &MessageRole::User {
@@ -545,7 +554,7 @@ impl TokenStrategy for SummarizeStrategy {
                     );
                     compressed.push(lazyllm_core::Message::new(
                         MessageRole::System,
-                        format!("[COMPACT] {}", summary),
+                        format!("[COMPACT] {summary}"),
                     ));
                 } else {
                     compressed.push(lazyllm_core::Message::new(

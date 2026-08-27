@@ -48,7 +48,7 @@ fn file_type_label(path: &Path) -> &'static str {
 
 fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
-        format!("{} B", bytes)
+        format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
         format!("{:.1} KB", bytes as f64 / 1024.0)
     } else {
@@ -60,12 +60,13 @@ fn file_description(path: &Path) -> Option<String> {
     let type_label = file_type_label(path);
     let size = path.metadata().ok().map(|m| format_size(m.len()));
     match size {
-        Some(s) => Some(format!("{} · {}", type_label, s)),
+        Some(s) => Some(format!("{type_label} · {s}")),
         None => Some(type_label.to_string()),
     }
 }
 
 impl ContextAnalyzer {
+    #[must_use]
     pub fn find_match(text: &str, cursor_pos: usize) -> Option<ContextMatch> {
         if text.is_empty() || cursor_pos == 0 {
             return None;
@@ -79,8 +80,7 @@ impl ContextAnalyzer {
         let word_start = before_cursor
             .iter()
             .rposition(|c| c.is_whitespace())
-            .map(|i| i + 1)
-            .unwrap_or(0);
+            .map_or(0, |i| i + 1);
         let word_chars = &before_cursor[word_start..];
 
         if word_chars.is_empty() {
@@ -132,15 +132,14 @@ impl ContextAnalyzer {
             .take(100)
         {
             let path_str = entry.path().to_string_lossy();
-            if path_str.to_lowercase().contains(&query_lower) {
-                if let Ok(rel) = entry.path().strip_prefix(root) {
+            if path_str.to_lowercase().contains(&query_lower)
+                && let Ok(rel) = entry.path().strip_prefix(root) {
                     suggestions.push(Suggestion {
                         label: rel.display().to_string(),
                         description: file_description(entry.path()),
                         trigger: ContextTrigger::File,
                     });
                 }
-            }
             if suggestions.len() >= 15 {
                 break;
             }

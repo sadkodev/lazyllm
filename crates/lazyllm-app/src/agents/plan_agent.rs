@@ -18,10 +18,10 @@ impl PlanAgent {
         let planning_prompt = format!(
             r#"You are an AI orchestrator. The user wants to achieve this goal:
 
-"{}"
+"{goal}"
 
 Available tools:
-- {}
+- {tools_desc}
 
 Create a concrete execution plan. Output ONLY a JSON object in this exact format (no markdown, no explanation):
 
@@ -34,8 +34,7 @@ Rules:
 - "depends_on" is an array of step IDs that must finish before this step runs. Use [] if independent.
 - Keep the plan to 3-7 steps.
 - thought_process must explain the strategy.
-"#,
-            goal, tools_desc
+"#
         );
 
         let request = LlmRequest {
@@ -54,7 +53,7 @@ Rules:
         };
 
         let mut stream = provider.lock().await.generate_response_stream(&request).await
-            .map_err(|e| format!("Provider error: {}", e))?;
+            .map_err(|e| format!("Provider error: {e}"))?;
 
         let mut output = String::new();
         use futures::StreamExt;
@@ -77,7 +76,7 @@ Rules:
         struct RawStep { id: String, description: String, #[serde(default)] tool: Option<String>, reasoning: String, #[serde(default)] depends_on: Vec<String> }
 
         let raw: RawPlan = serde_json::from_str(clean_json)
-            .map_err(|e| format!("Plan parse error: {}", e))?;
+            .map_err(|e| format!("Plan parse error: {e}"))?;
 
         let mut plan = Plan::new(goal.to_string(), raw.thought_process);
         for s in raw.steps {

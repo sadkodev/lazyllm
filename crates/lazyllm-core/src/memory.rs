@@ -17,7 +17,7 @@ pub enum MemoryError {
 }
 
 /// Trait for persisting and loading agent conversation history.
-/// Inspired by Rig's ConversationMemory trait.
+/// Inspired by Rig's `ConversationMemory` trait.
 #[async_trait::async_trait]
 pub trait ConversationMemory: Send + Sync {
     /// Load all messages for a conversation ID.
@@ -34,13 +34,14 @@ pub trait ConversationMemory: Send + Sync {
     async fn clear(&self, conversation_id: &str) -> Result<(), MemoryError>;
 }
 
-/// In-memory implementation of ConversationMemory.
-/// Uses Arc<RwLock<HashMap<String, Vec<LlmMessage>>>> for thread-safe access.
+/// In-memory implementation of `ConversationMemory`.
+/// Uses Arc<`RwLock`<`HashMap`<String, Vec<LlmMessage>>>> for thread-safe access.
 pub struct InMemoryConversationMemory {
     conversations: Arc<RwLock<HashMap<String, Vec<LlmMessage>>>>,
 }
 
 impl InMemoryConversationMemory {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             conversations: Arc::new(RwLock::new(HashMap::new())),
@@ -82,6 +83,7 @@ impl ConversationMemory for InMemoryConversationMemory {
 }
 
 /// Helper: filter messages to only user and assistant roles (strip tool/system messages).
+#[must_use]
 pub fn filter_user_assistant(messages: Vec<LlmMessage>) -> Vec<LlmMessage> {
     messages
         .into_iter()
@@ -90,6 +92,7 @@ pub fn filter_user_assistant(messages: Vec<LlmMessage>) -> Vec<LlmMessage> {
 }
 
 /// Helper: estimate total token count from messages.
+#[must_use]
 pub fn estimate_tokens(messages: &[LlmMessage]) -> usize {
     messages.iter().map(|m| m.content.len() / 4).sum()
 }

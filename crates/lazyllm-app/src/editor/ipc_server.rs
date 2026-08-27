@@ -15,6 +15,7 @@ use lazyllm_core::events::AppEvent;
 
 pub type SharedCommandTx = Arc<tokio::sync::RwLock<Option<mpsc::Sender<AgentCommand>>>>;
 
+#[must_use]
 pub fn create_shared_tx() -> SharedCommandTx {
     Arc::new(tokio::sync::RwLock::new(None))
 }
@@ -67,7 +68,7 @@ fn encode_cmd(cmd: &AgentCommand) -> Vec<u8> {
     let mut buf = Vec::with_capacity(4 + bytes.len());
     buf.extend_from_slice(&len.to_be_bytes());
     buf.extend_from_slice(&bytes);
-    let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     tracing::debug!("encode_cmd {} bytes: {}", hex.len()/2, hex);
     buf
 }
@@ -83,7 +84,7 @@ async fn read_msg(stream: &mut tokio::net::UnixStream) -> io::Result<EditorEvent
     stream.read_exact(&mut payload).await?;
 
     rmp_serde::from_slice(&payload)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("decode: {}", e)))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("decode: {e}")))
 }
 
 async fn handle(
@@ -92,9 +93,7 @@ async fn handle(
     event_tx: mpsc::Sender<AppEvent>,
     shared_tx: SharedCommandTx,
 ) {
-    let our_cwd = std::env::current_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| "/".to_string());
+    let our_cwd = std::env::current_dir().map_or_else(|_| "/".to_string(), |p| p.to_string_lossy().to_string());
 
     // ---- Phase 1: Handshake ----
     let nvim_cwd = match read_msg(&mut stream).await {

@@ -40,7 +40,7 @@ impl ChatPort for ChatServiceAdapter {
             let guard = svc.lock().await;
             match guard.list_models_detailed().await {
                 Ok(models) => { let _ = sender.send(AppEvent::ModelsLoaded(models)).await; }
-                Err(e) => { let _ = sender.send(AppEvent::Error(format!("Failed to load models: {}", e))).await; }
+                Err(e) => { let _ = sender.send(AppEvent::Error(format!("Failed to load models: {e}"))).await; }
             }
         });
     }
@@ -96,9 +96,9 @@ impl ChatPort for ChatServiceAdapter {
         let mut guard = self.svc.lock().await;
         guard.create_new_chat_session(session_id.clone())
             .await
-            .map_err(|e| format!("Failed to create chat session: {}", e))?;
+            .map_err(|e| format!("Failed to create chat session: {e}"))?;
         guard.set_active_chat(session_id)
-            .map_err(|e| format!("Failed to set active chat: {}", e))?;
+            .map_err(|e| format!("Failed to set active chat: {e}"))?;
         if let Ok(chat) = guard.get_active_chat_mut() {
             chat.clear();
             for (role, content) in &messages {
@@ -110,7 +110,7 @@ impl ChatPort for ChatServiceAdapter {
 
     async fn clear_history(&self) -> Result<(), String> {
         let mut guard = self.svc.lock().await;
-        guard.clear_chat().await.map_err(|e| format!("{}", e))
+        guard.clear_chat().await.map_err(|e| format!("{e}"))
     }
 
     async fn update_model(
@@ -119,19 +119,19 @@ impl ChatPort for ChatServiceAdapter {
         model_name: &str,
     ) -> Result<(ModelProvider, String, usize), String> {
         let provider: ModelProvider = provider_name.parse()
-            .map_err(|_| format!("Invalid provider: {}", provider_name))?;
+            .map_err(|()| format!("Invalid provider: {provider_name}"))?;
 
         let prov_config = self.config.get_provider(provider_name)
-            .map_err(|e| format!("{}", e))?;
+            .map_err(|e| format!("{e}"))?;
         let mut temp_config = prov_config.clone();
         temp_config.default_model = model_name.to_string();
 
         let factory = DefaultLlmProviderFactory::new();
         let new_provider = factory.create_provider(&temp_config)
-            .map_err(|e| format!("Failed to create provider: {}", e))?;
+            .map_err(|e| format!("Failed to create provider: {e}"))?;
 
         let new_model = Model::new(model_name.to_string(), provider.clone())
-            .map_err(|e| format!("Invalid model: {}", e))?;
+            .map_err(|e| format!("Invalid model: {e}"))?;
 
         let mut guard = self.svc.lock().await;
         guard.set_provider(new_provider);

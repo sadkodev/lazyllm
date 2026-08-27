@@ -30,7 +30,7 @@ fn truncate_output(s: &mut String) {
 fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>, is_error: bool) -> String {
     let mut out = String::new();
     if let Some(code) = exit_code {
-        out.push_str(&format!("exit_code={}\n", code));
+        out.push_str(&format!("exit_code={code}\n"));
     }
     out.push_str(&format!("stdout_bytes={}\n", stdout.len()));
     out.push_str(&format!("stderr_bytes={}\n", stderr.len()));

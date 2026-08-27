@@ -7,6 +7,7 @@ pub struct Project {
 }
 
 impl Project {
+    #[must_use]
     pub fn new(name: &str) -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION").to_string(),

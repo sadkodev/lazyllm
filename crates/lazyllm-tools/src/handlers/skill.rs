@@ -20,11 +20,11 @@ impl SkillTool {
 
 #[async_trait]
 impl Tool for SkillTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "skill"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Load a skill's full prompt template by name. Use skill=\"list\" to enumerate available skills. \
          The expanded skill prompt is returned for you to act on. Supports $ARGUMENTS placeholder substitution."
     }
@@ -90,15 +90,13 @@ impl Tool for SkillTool {
                 let prompt = prompt.trim().to_string();
                 if prompt.is_empty() {
                     return ToolResult::error(format!(
-                        "Skill '{}' expanded to empty content.",
-                        skill_name
+                        "Skill '{skill_name}' expanded to empty content."
                     ));
                 }
                 ToolResult::success(prompt)
             }
             None => ToolResult::error(format!(
-                "Skill '{}' not found. Use skill=\"list\" to see available skills.",
-                skill_name
+                "Skill '{skill_name}' not found. Use skill=\"list\" to see available skills."
             )),
         }
     }

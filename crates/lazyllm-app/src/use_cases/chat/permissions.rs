@@ -15,10 +15,12 @@ pub struct PermissionsHolder {
 }
 
 impl PermissionsHolder {
+    #[must_use]
     pub fn new() -> Self {
         Self { inner: Arc::new(Mutex::new(ToolPermissions::new())) }
     }
 
+    #[must_use]
     pub fn handle(&self) -> Arc<Mutex<ToolPermissions>> {
         self.inner.clone()
     }

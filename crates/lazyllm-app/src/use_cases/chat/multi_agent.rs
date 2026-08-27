@@ -14,6 +14,7 @@ pub struct MultiAgentCoordinator {
 }
 
 impl MultiAgentCoordinator {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             router: AgentRouter::new(),
@@ -33,14 +34,17 @@ impl MultiAgentCoordinator {
         }
     }
 
+    #[must_use]
     pub fn is_enabled(&self) -> bool {
         self.enabled
     }
 
+    #[must_use]
     pub fn route_message(&self, user_message: &str) -> PipelineType {
         self.router.route(user_message, "")
     }
 
+    #[must_use]
     pub fn router(&self) -> &AgentRouter {
         &self.router
     }

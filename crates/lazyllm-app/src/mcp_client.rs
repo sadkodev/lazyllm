@@ -46,10 +46,10 @@ impl McpClientHandler {
     {
         let service = ServiceExt::serve(self, transport)
             .await
-            .map_err(|e| format!("MCP connection failed: {}", e))?;
+            .map_err(|e| format!("MCP connection failed: {e}"))?;
 
         let tools = service.peer().list_all_tools().await
-            .map_err(|e| format!("Failed to list MCP tools: {}", e))?;
+            .map_err(|e| format!("Failed to list MCP tools: {e}"))?;
 
         {
             let handler = service.service();
@@ -127,6 +127,7 @@ impl McpClientManager {
         Self { tool_server, mcp_tool_names, services: Arc::new(RwLock::new(Vec::new())) }
     }
 
+    #[must_use]
     pub fn services_handle(&self) -> Arc<RwLock<Vec<rmcp::service::RunningService<rmcp::service::RoleClient, McpClientHandler>>>> {
         self.services.clone()
     }

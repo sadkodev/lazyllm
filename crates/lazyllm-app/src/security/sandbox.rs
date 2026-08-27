@@ -5,7 +5,7 @@ pub struct Sandbox;
 
 impl Sandbox {
     /// Resolves a path and ensures it stays within the project root.
-    /// Returns the absolute path if safe, or a SecurityError if it attempts to escape.
+    /// Returns the absolute path if safe, or a `SecurityError` if it attempts to escape.
     pub fn resolve_safe_path(root: &Path, input_path: &str) -> Result<PathBuf, SecurityError> {
         let input = Path::new(input_path);
 
@@ -21,14 +21,14 @@ impl Sandbox {
         // For new files, we canonicalize the parent.
         let canonical_root = root
             .canonicalize()
-            .map_err(|e| SecurityError::Io(format!("Root path error: {}", e)))?;
+            .map_err(|e| SecurityError::Io(format!("Root path error: {e}")))?;
 
         // For safety, we use a manual prefix check if the path doesn't exist yet,
         // or canonicalize if it does.
         let absolute_target = if joined.exists() {
             joined
                 .canonicalize()
-                .map_err(|e| SecurityError::Io(format!("Target path error: {}", e)))?
+                .map_err(|e| SecurityError::Io(format!("Target path error: {e}")))?
         } else {
             // Simplified logic for non-existent files: just ensure it starts with root
             joined

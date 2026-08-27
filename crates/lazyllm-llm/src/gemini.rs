@@ -43,6 +43,7 @@ struct GeminiCandidate {
 }
 
 impl GeminiProvider {
+    #[must_use]
     pub fn new(api_key: String, model: String) -> Self {
         Self {
             api_key,
@@ -116,9 +117,7 @@ impl LlmProvider for GeminiProvider {
             let status = resp.status();
             let err_text = resp.text().await.unwrap_or_default();
             return Err(LlmError::Provider(format!(
-                "Gemini error ({}): {}",
-                status,
-                err_text
+                "Gemini error ({status}): {err_text}"
             )));
         }
 

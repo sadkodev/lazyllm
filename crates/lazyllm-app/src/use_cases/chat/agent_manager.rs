@@ -24,6 +24,7 @@ pub struct AgentManager {
 }
 
 impl AgentManager {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             registry: AgentRegistry::new(),
@@ -44,7 +45,7 @@ impl AgentManager {
             self.active_agent = Some(agent_id.to_string());
             Ok(())
         } else {
-            Err(format!("Agent '{}' not found", agent_id))
+            Err(format!("Agent '{agent_id}' not found"))
         }
     }
 
@@ -52,20 +53,24 @@ impl AgentManager {
         self.active_agent = None;
     }
 
+    #[must_use]
     pub fn active_agent(&self) -> Option<&Agent> {
         self.active_agent
             .as_ref()
             .and_then(|id| self.registry.find(id))
     }
 
+    #[must_use]
     pub fn list_agents(&self) -> Vec<&Agent> {
         self.registry.list()
     }
 
+    #[must_use]
     pub fn registry(&self) -> &AgentRegistry {
         &self.registry
     }
 
+    #[must_use]
     pub fn count_handle(&self) -> Arc<RwLock<usize>> {
         self.count_cache.clone()
     }

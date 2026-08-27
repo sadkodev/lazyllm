@@ -18,7 +18,7 @@ pub struct Chat {
     id: String,
     messages: Vec<Message>,
     model: Model, // Added
-    /// Tracks the last AgentMode used to generate the most recent assistant message.
+    /// Tracks the last `AgentMode` used to generate the most recent assistant message.
     /// Used to detect mode changes and inject a [MODE CHANGED] notification into
     /// the conversation history so the model knows the context has changed.
     last_mode: Option<AgentMode>,
@@ -41,6 +41,7 @@ impl Chat {
     }
 
     /// Returns the chat ID.
+    #[must_use]
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -77,6 +78,7 @@ impl Chat {
     }
 
     /// Returns a reference to the chat history.
+    #[must_use]
     pub fn messages(&self) -> &[Message] {
         &self.messages
     }
@@ -87,16 +89,19 @@ impl Chat {
     }
 
     /// Returns the last message, if any.
+    #[must_use]
     pub fn last_message(&self) -> Option<&Message> {
         self.messages.last()
     }
 
     /// Returns the number of messages in the chat.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.messages.len()
     }
 
     /// Returns true if the chat has no messages.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty()
     }
@@ -106,17 +111,19 @@ impl Chat {
         self.model = model;
     }
 
+    #[must_use]
     pub fn model(&self) -> &Model {
         &self.model
     }
 
-    /// Returns the last AgentMode used for the most recent assistant message.
+    /// Returns the last `AgentMode` used for the most recent assistant message.
+    #[must_use]
     pub fn last_mode(&self) -> Option<AgentMode> {
         self.last_mode
     }
 
-    /// Records the AgentMode used for the most recent assistant message.
-    /// Called after run_chat / run_agent_loop persist an assistant response.
+    /// Records the `AgentMode` used for the most recent assistant message.
+    /// Called after `run_chat` / `run_agent_loop` persist an assistant response.
     pub fn set_last_mode(&mut self, mode: AgentMode) {
         self.last_mode = Some(mode);
     }
@@ -162,7 +169,7 @@ mod tests {
     fn should_set_and_get_model() {
         let mut chat = Chat::new("test");
         let model = Model::new("gpt-4", ModelProvider::Gemini).unwrap();
-        chat.set_model(model.clone());
+        chat.set_model(model);
         assert_eq!(chat.model().name(), "gpt-4");
     }
 

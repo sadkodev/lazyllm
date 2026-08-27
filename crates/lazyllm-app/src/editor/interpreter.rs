@@ -26,6 +26,7 @@ pub struct EditorChangeInterpreter {
 }
 
 impl EditorChangeInterpreter {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             entries: Arc::new(RwLock::new(VecDeque::with_capacity(20))),
@@ -97,7 +98,7 @@ impl EditorChangeInterpreter {
 
     /// Register buffer enter
     pub async fn buf_enter(&self, file: &str) {
-        self.push(file, format!("cambió al buffer '{}'", file)).await;
+        self.push(file, format!("cambió al buffer '{file}'")).await;
     }
 
     /// Register idle state
@@ -145,7 +146,7 @@ impl EditorChangeInterpreter {
 fn format_duration(d: Duration) -> String {
     let secs = d.as_secs();
     if secs < 60 {
-        format!("{}s", secs)
+        format!("{secs}s")
     } else if secs < 3600 {
         format!("{}min", secs / 60)
     } else {

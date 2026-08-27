@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
 use crate::agent::Agent;
 use crate::events::{AppEvent, McpServerItem};
@@ -25,7 +24,7 @@ pub trait ChatPort: Send + Sync {
     async fn deactivate_agent(&self);
     /// Get currently active agent, if any
     async fn get_active_agent(&self) -> Option<Agent>;
-    /// Create a new chat session in ChatService and sync messages from session context
+    /// Create a new chat session in `ChatService` and sync messages from session context
     async fn sync_session_context(
         &self,
         messages: Vec<(MessageRole, String)>,
@@ -33,7 +32,7 @@ pub trait ChatPort: Send + Sync {
     ) -> Result<(), String>;
     /// Clear all chat history
     async fn clear_history(&self) -> Result<(), String>;
-    /// Hot-swap model provider + model, return (provider, model_name, context_limit)
+    /// Hot-swap model provider + model, return (provider, `model_name`, `context_limit`)
     async fn update_model(
         &self,
         provider_name: &str,

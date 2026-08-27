@@ -16,6 +16,7 @@ pub struct MockTool {
 }
 
 impl MockTool {
+    #[must_use]
     pub fn new(name: &str, result: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -25,17 +26,20 @@ impl MockTool {
         }
     }
 
+    #[must_use]
     pub fn with_error(mut self, msg: &str) -> Self {
         self.result = msg.to_string();
         self.is_error = true;
         self
     }
 
+    #[must_use]
     pub fn with_risk(mut self, risk: RiskLevel) -> Self {
         self.risk = risk;
         self
     }
 
+    #[must_use]
     pub fn with_large_result(name: &str, size: usize) -> Self {
         Self::new(name, &"x".repeat(size))
     }
@@ -47,7 +51,7 @@ impl Tool for MockTool {
         &self.name
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Mock tool for testing"
     }
 

@@ -16,6 +16,7 @@ pub struct FileModelConfigRepository {
 
 impl FileModelConfigRepository {
     /// Creates a new repository with the given model config file path.
+    #[must_use]
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }

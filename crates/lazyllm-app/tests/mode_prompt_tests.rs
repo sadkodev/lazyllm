@@ -1,7 +1,7 @@
 //! Unit tests for mode/prompt consistency.
 //!
-//! Validates that AgentMode::allowed_tools() and the mode block text
-//! in PromptBlocks::mode() are synchronized.
+//! Validates that `AgentMode::allowed_tools()` and the mode block text
+//! in `PromptBlocks::mode()` are synchronized.
 
 use lazyllm_app::prompt_builder::PromptBlocks;
 use lazyllm_core::mode::AgentMode;
@@ -24,8 +24,7 @@ fn test_all_modes_include_skill() {
         let tools = mode.allowed_tools().unwrap();
         assert!(
             tools.contains(&"skill"),
-            "{:?} mode should include 'skill' in allowed_tools",
-            mode
+            "{mode:?} mode should include 'skill' in allowed_tools"
         );
     }
 }
@@ -56,10 +55,7 @@ fn test_mode_available_text_matches_allowed_tools() {
         for tool in &allowed {
             assert!(
                 prompt.contains(*tool),
-                "mode {:?} prompt doesn't mention allowed tool '{}'\nPrompt: {}",
-                mode,
-                tool,
-                prompt
+                "mode {mode:?} prompt doesn't mention allowed tool '{tool}'\nPrompt: {prompt}"
             );
         }
     }

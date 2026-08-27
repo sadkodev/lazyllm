@@ -16,7 +16,7 @@ pub struct SessionManager {
     active_context: Option<SessionContext>,
     compact_on_threshold: bool,
     /// Tokens consumed by external prompt content (system prompt, tools, etc.)
-    /// that are NOT in the SessionContext messages. Must be added to get true context.
+    /// that are NOT in the `SessionContext` messages. Must be added to get true context.
     external_prompt_tokens: usize,
     workspace_root: String,
     pub user_profile: Option<UserProfile>,
@@ -43,6 +43,7 @@ impl SessionManager {
         }
     }
 
+    #[must_use]
     pub fn with_max_tokens(mut self, max_tokens: usize) -> Self {
         self.max_context_tokens = max_tokens;
         self
@@ -57,24 +58,29 @@ impl SessionManager {
     }
 
     /// TRUE context = external prompt + messages inside context
+    #[must_use]
     pub fn true_context_tokens(&self) -> usize {
         self.external_prompt_tokens + self.active_token_count()
     }
 
+    #[must_use]
     pub fn with_auto_compact_threshold(mut self, threshold: f32) -> Self {
         self.auto_compact_threshold = threshold;
         self
     }
 
+    #[must_use]
     pub fn with_workspace(mut self, workspace: String) -> Self {
         self.workspace_root = workspace;
         self
     }
 
+    #[must_use]
     pub fn workspace(&self) -> &str {
         &self.workspace_root
     }
 
+    #[must_use]
     pub fn with_auto_compact(mut self, enabled: bool) -> Self {
         self.compact_on_threshold = enabled;
         self
@@ -289,6 +295,7 @@ impl SessionManager {
         self.storage.list_sessions().await
     }
 
+    #[must_use]
     pub fn get_active_session(&self) -> Option<&Session> {
         self.active_session.as_ref()
     }
@@ -328,10 +335,12 @@ impl SessionManager {
         }
     }
 
+    #[must_use]
     pub fn get_active_context(&self) -> Option<&SessionContext> {
         self.active_context.as_ref()
     }
 
+    #[must_use]
     pub fn get_active_messages(&self) -> Option<Vec<lazyllm_core::Message>> {
         self.active_context.as_ref().map(|c| c.messages.clone())
     }
@@ -345,13 +354,14 @@ impl SessionManager {
         self.active_context = Some(context);
     }
 
+    #[must_use]
     pub fn active_token_count(&self) -> usize {
         self.active_context
             .as_ref()
-            .map(|c| c.token_count)
-            .unwrap_or(0)
+            .map_or(0, |c| c.token_count)
     }
 
+    #[must_use]
     pub fn needs_compaction(&self) -> bool {
         let threshold = (self.max_context_tokens as f32 * self.auto_compact_threshold) as usize;
         self.true_context_tokens() > threshold
@@ -361,6 +371,7 @@ impl SessionManager {
         self.token_counter.set_model(model_name);
     }
 
+    #[must_use]
     pub fn max_context_tokens(&self) -> usize {
         self.max_context_tokens
     }

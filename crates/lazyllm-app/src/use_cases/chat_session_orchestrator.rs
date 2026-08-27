@@ -6,8 +6,8 @@ use lazyllm_core::events::AppEvent;
 use crate::use_cases::chat_management::{ChatService, ChatServiceError};
 use crate::prompt_builder::compute_max_tokens;
 
-/// Run a simple chat completion — no tools, no agent_loop.
-/// Used for CHAT mode (AgentMode::None) where the model answers conversationally.
+/// Run a simple chat completion — no tools, no `agent_loop`.
+/// Used for CHAT mode (`AgentMode::None`) where the model answers conversationally.
 pub async fn run_chat(
     svc: &mut ChatService,
     user_content: &str,

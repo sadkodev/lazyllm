@@ -76,6 +76,7 @@ pub enum CommandCategory {
 }
 
 impl CommandCategory {
+    #[must_use]
     pub fn to_trigger_prefix(&self) -> char {
         match self {
             CommandCategory::Slash => '/',
@@ -85,6 +86,7 @@ impl CommandCategory {
         }
     }
 
+    #[must_use]
     pub fn from_trigger_prefix(c: char) -> Option<Self> {
         match c {
             '/' => Some(CommandCategory::Slash),
@@ -286,6 +288,7 @@ impl CommandsConfig {
         result
     }
 
+    #[must_use]
     pub fn matching_commands(&self, query: &str, trigger: char) -> Vec<CommandDefinition> {
         let (user_commands, builtin) = match trigger {
             '/' => (&self.slash_commands, default_slash_commands()),
@@ -310,6 +313,7 @@ impl CommandsConfig {
 
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Default)]
 pub struct ShortcutConfig {
     #[serde(default = "NormalModeShortcuts::default_wrapped")]
     pub normal: NormalModeShortcuts,
@@ -321,18 +325,9 @@ pub struct ShortcutConfig {
     pub command: CommandModeShortcuts,
 }
 
-impl Default for ShortcutConfig {
-    fn default() -> Self {
-        Self {
-            normal: NormalModeShortcuts::default(),
-            insert: InsertModeShortcuts::default(),
-            visual: VisualModeShortcuts::default(),
-            command: CommandModeShortcuts::default(),
-        }
-    }
-}
 
 impl ShortcutConfig {
+    #[must_use]
     pub fn get_binding(&self, mode: ShortcutMode, action: &crate::shortcut::ShortcutAction) -> Option<String> {
         use crate::shortcut::ShortcutAction;
         match mode {
@@ -609,21 +604,19 @@ pub enum SessionStorageType {
 
 /// Context window limit strategy: Auto (use model's maximum) or Fixed (user-defined cap).
 #[derive(Debug, Clone, PartialEq)]
+#[derive(Default)]
 pub enum ContextLimit {
     /// Use the model's advertised maximum context length.
+    #[default]
     Auto,
     /// User-defined hard cap in tokens.
     Fixed(usize),
 }
 
-impl Default for ContextLimit {
-    fn default() -> Self {
-        ContextLimit::Auto
-    }
-}
 
 impl ContextLimit {
     /// Resolve to an actual token count given the provider's claim.
+    #[must_use]
     pub fn resolve(&self, provider_claim: usize) -> usize {
         match self {
             ContextLimit::Auto => provider_claim,
@@ -650,7 +643,7 @@ impl<'de> serde::Deserialize<'de> for ContextLimit {
         D: serde::Deserializer<'de>,
     {
         struct ContextLimitVisitor;
-        impl<'de> serde::de::Visitor<'de> for ContextLimitVisitor {
+        impl serde::de::Visitor<'_> for ContextLimitVisitor {
             type Value = ContextLimit;
             fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
                 formatter.write_str("\"auto\" or a positive integer")

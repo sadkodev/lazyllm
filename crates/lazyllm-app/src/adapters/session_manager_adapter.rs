@@ -13,6 +13,7 @@ pub struct SessionManagerAdapter {
 }
 
 impl SessionManagerAdapter {
+    #[must_use]
     pub fn new(manager: SessionManager) -> Self {
         Self { manager: Arc::new(Mutex::new(manager)) }
     }
@@ -64,7 +65,7 @@ impl SessionPort for SessionManagerAdapter {
 
     async fn user_profile_summary(&self) -> Option<String> {
         let guard = self.manager.lock().await;
-        guard.user_profile.as_ref().map(|p| p.to_context_summary())
+        guard.user_profile.as_ref().map(lazyllm_core::user_profile::UserProfile::to_context_summary)
     }
 
     async fn init_user_profile(&self) {

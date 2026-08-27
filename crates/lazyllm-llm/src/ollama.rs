@@ -142,12 +142,12 @@ fn parse_stream_line(line: &str) -> Option<(String, Vec<OllamaToolCall>, bool, O
             .unwrap_or("")
             .to_string();
         let done = value.get("done")
-            .and_then(|d| d.as_bool())
+            .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
         let input_tokens = value.get("prompt_eval_count")
-            .and_then(|v| v.as_u64());
+            .and_then(serde_json::Value::as_u64);
         let output_tokens = value.get("eval_count")
-            .and_then(|v| v.as_u64());
+            .and_then(serde_json::Value::as_u64);
         let tool_calls = value.get("message")
             .and_then(|m| m.get("tool_calls"))
             .and_then(|tc| tc.as_array())
@@ -156,7 +156,7 @@ fn parse_stream_line(line: &str) -> Option<(String, Vec<OllamaToolCall>, bool, O
                     let func = item.get("function")?;
                     let name = func.get("name")?.as_str()?.to_string();
                     let arguments = func.get("arguments").cloned().unwrap_or(serde_json::Value::Object(serde_json::Map::new()));
-                    let id = item.get("id").and_then(|i| i.as_str()).map(|s| s.to_string());
+                    let id = item.get("id").and_then(|i| i.as_str()).map(std::string::ToString::to_string);
                     Some(OllamaToolCall {
                         id,
                         r#type: item.get("type").and_then(|t| t.as_str()).unwrap_or("function").to_string(),
@@ -196,6 +196,7 @@ struct OllamaShowResponse {
 }
 
 impl OllamaProvider {
+    #[must_use]
     pub fn new(base_url: String, model: String) -> Self {
         Self {
             base_url,
@@ -207,6 +208,7 @@ impl OllamaProvider {
         }
     }
 
+    #[must_use]
     pub fn new_with_timeout(base_url: String, model: String, timeout_secs: u64) -> Self {
         Self {
             base_url,
@@ -222,47 +224,41 @@ impl OllamaProvider {
         let url = format!("{}/api/show", self.base_url);
         let req = json!({ "name": model_name });
 
-        if let Ok(resp) = self.client.post(&url).json(&req).send().await {
-            if let Ok(show_info) = resp.json::<OllamaShowResponse>().await {
+        if let Ok(resp) = self.client.post(&url).json(&req).send().await
+            && let Ok(show_info) = resp.json::<OllamaShowResponse>().await {
                 if let Some(info) = &show_info.model_info {
-                    for (key, val) in info.iter() {
-                        if key.ends_with(".context_length") {
-                            if let Some(ctx) = val.as_u64() {
+                    for (key, val) in info {
+                        if key.ends_with(".context_length")
+                            && let Some(ctx) = val.as_u64() {
                                 tracing::info!(
                                     "Ollama model_info {} context_length = {} for {}",
                                     key, ctx, model_name
                                 );
                                 return ctx as usize;
                             }
-                        }
                     }
                 }
 
                 if let Some(params) = &show_info.parameters {
                     for line in params.lines() {
-                        if line.contains("num_ctx") {
-                            if let Some(val) = line.split_whitespace().last() {
-                                if let Ok(ctx) = val.parse::<usize>() {
+                        if line.contains("num_ctx")
+                            && let Some(val) = line.split_whitespace().last()
+                                && let Ok(ctx) = val.parse::<usize>() {
                                     return ctx;
                                 }
-                            }
-                        }
                     }
                 }
 
                 if let Some(mf) = &show_info.modelfile {
                     for line in mf.lines() {
-                        if line.to_lowercase().contains("parameter num_ctx") {
-                            if let Some(val) = line.split_whitespace().last() {
-                                if let Ok(ctx) = val.parse::<usize>() {
+                        if line.to_lowercase().contains("parameter num_ctx")
+                            && let Some(val) = line.split_whitespace().last()
+                                && let Ok(ctx) = val.parse::<usize>() {
                                     return ctx;
                                 }
-                            }
-                        }
                     }
                 }
             }
-        }
 
         let fallback = resolve_context_limit_by_family(model_name);
         tracing::warn!("Ollama fallback context limit {} for model '{}'", fallback, model_name);
@@ -352,7 +348,7 @@ impl LlmProvider for OllamaProvider {
         info!(
             "LLM_REQ → POST {} | model={} | msgs={} | max_tok={} | temp={:.1} | tools={} | top_p={:?} | top_k={:?}",
             url, self.model, request.messages.len(), request.max_tokens, request.temperature,
-            request.tools.as_ref().map(|t| t.len()).unwrap_or(0),
+            request.tools.as_ref().map_or(0, std::vec::Vec::len),
             if is_gemma4 { Some(0.95_f32) } else { None::<f32> },
             if is_gemma4 { Some(64_u32) } else { None::<u32> }
         );
@@ -381,9 +377,7 @@ impl LlmProvider for OllamaProvider {
                 &err_text.chars().take(200).collect::<String>()
             );
             return Err(LlmError::Provider(format!(
-                "Ollama error ({}): {}",
-                status,
-                err_text
+                "Ollama error ({status}): {err_text}"
             )));
         }
 

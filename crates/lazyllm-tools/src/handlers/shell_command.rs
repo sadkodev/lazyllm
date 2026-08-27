@@ -11,7 +11,6 @@ use lazyllm_core::security::RiskLevel;
 use lazyllm_core::guardian::Guardian;
 use lazyllm_core::shell_resolver;
 use lazyllm_core::shell_classify;
-use lazyllm_core::shell_effect;
 use lazyllm_core::tool::{Tool, ToolResult};
 use lazyllm_core::typed_tool::TypedTool;
 use crate::field_aliases::normalize_field_aliases;
@@ -31,9 +30,9 @@ pub struct ShellCommandInput {
 
 #[async_trait]
 impl Tool for ShellCommandTool {
-    fn name(&self) -> &str { "shell_command" }
+    fn name(&self) -> &'static str { "shell_command" }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Executes a shell command in the project root. Supports pipes (|), redirects (>, <, >>), operators (&&, ||, ;), and stdin. Returns structured output with exit_code, stdout, and stderr separated."
     }
 
@@ -74,8 +73,7 @@ impl Tool for ShellCommandTool {
         let input: ShellCommandInput = match serde_json::from_value(input) {
             Ok(i) => i,
             Err(e) => return ToolResult::error(format!(
-                "ERROR: Invalid input: {}. HINT: Use format: {{\"command\": \"ls -la\", \"stdin\": \"optional\", \"args\": []}}",
-                e
+                "ERROR: Invalid input: {e}. HINT: Use format: {{\"command\": \"ls -la\", \"stdin\": \"optional\", \"args\": []}}"
             )),
         };
 
@@ -95,13 +93,12 @@ impl Tool for ShellCommandTool {
         let risk = Guardian::classify_command(&full_command);
         if risk == RiskLevel::Critical || risk == RiskLevel::High {
             return ToolResult::error(format!(
-                "ERROR: Command '{}' blocked for safety (risk: {:?}). HINT: Use safer alternatives.",
-                base_cmd, risk
+                "ERROR: Command '{base_cmd}' blocked for safety (risk: {risk:?}). HINT: Use safer alternatives."
             ));
         }
 
         if base_cmd == "tree" && !full_command.contains("-L") {
-            full_command = format!("{} -L 3 -I 'target|.git|node_modules|dist|build|.next|.astro|__pycache__|.cache|.env*' --dirsfirst", full_command);
+            full_command = format!("{full_command} -L 3 -I 'target|.git|node_modules|dist|build|.next|.astro|__pycache__|.cache|.env*' --dirsfirst");
         }
 
         info!("SHELL_CMD_RESOLVED | base={} risk={:?} full={}", base_cmd, risk, &full_command[..full_command.len().min(200)]);
@@ -112,7 +109,7 @@ impl Tool for ShellCommandTool {
             shell_resolver::resolve(&full_command)
         } {
             Ok(inv) => inv,
-            Err(e) => return ToolResult::error(format!("ERROR: Command resolution failed: {}", e)),
+            Err(e) => return ToolResult::error(format!("ERROR: Command resolution failed: {e}")),
         };
 
         if invocation.use_shell {
@@ -142,13 +139,11 @@ impl Tool for ShellCommandTool {
             )),
         };
 
-        if let Some(stdin_data) = &invocation.stdin_script {
-            if let Some(mut stdin_pipe) = child.stdin.take() {
-                if let Err(e) = stdin_pipe.write_all(stdin_data.as_bytes()).await {
-                    return ToolResult::error(format!("ERROR: Failed to write stdin: {}", e));
+        if let Some(stdin_data) = &invocation.stdin_script
+            && let Some(mut stdin_pipe) = child.stdin.take()
+                && let Err(e) = stdin_pipe.write_all(stdin_data.as_bytes()).await {
+                    return ToolResult::error(format!("ERROR: Failed to write stdin: {e}"));
                 }
-            }
-        }
 
         let result = match tokio::time::timeout(
             std::time::Duration::from_secs(timeout_secs),
@@ -156,10 +151,10 @@ impl Tool for ShellCommandTool {
         ).await {
             Ok(Ok(output)) => output,
             Ok(Err(e)) => return ToolResult::error(format!(
-                "ERROR: Command failed: {}", e
+                "ERROR: Command failed: {e}"
             )),
             Err(_) => return ToolResult::error(format!(
-                "ERROR: Command timed out after {}s", timeout_secs
+                "ERROR: Command timed out after {timeout_secs}s"
             )),
         };
 
@@ -175,15 +170,12 @@ impl Tool for ShellCommandTool {
 
         if result.status.success() {
             ToolResult::success_with_streams(stdout, stderr, exit_code, duration_ms)
+        } else if stdout.is_empty() && stderr.is_empty() {
+            ToolResult::error(format!(
+                "exit_code={exit_code}\nstdout_bytes=0\nstderr_bytes=0\n--- stderr ---\n(no output — command may not exist or has a syntax error)"
+            ))
         } else {
-            if stdout.is_empty() && stderr.is_empty() {
-                ToolResult::error(format!(
-                    "exit_code={}\nstdout_bytes=0\nstderr_bytes=0\n--- stderr ---\n(no output — command may not exist or has a syntax error)",
-                    exit_code
-                ))
-            } else {
-                ToolResult::error_with_streams(stdout, stderr, exit_code, duration_ms)
-            }
+            ToolResult::error_with_streams(stdout, stderr, exit_code, duration_ms)
         }
     }
 }
@@ -203,7 +195,7 @@ impl TypedTool for ShellCommandTool {
     type Output = ShellCommandOutput;
     type Error = ToolResult;
 
-    fn description(&self) -> &str { "Executes a shell command. Returns stdout, stderr, and exit code." }
+    fn description(&self) -> &'static str { "Executes a shell command. Returns stdout, stderr, and exit code." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::High }
     fn input_schema(&self) -> Value {
         json!({ "type": "object", "properties": { "command": { "type": "string" } }, "required": ["command"] })

@@ -4,12 +4,12 @@ use std::process::Command;
 pub struct SystemInfo;
 
 impl SystemInfo {
+    #[must_use]
     pub fn get_pwd() -> String {
-        env::current_dir()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "unknown".to_string())
+        env::current_dir().map_or_else(|_| "unknown".to_string(), |p| p.to_string_lossy().to_string())
     }
 
+    #[must_use]
     pub fn get_git_branch() -> Option<String> {
         let output = Command::new("git")
             .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -24,6 +24,7 @@ impl SystemInfo {
         }
     }
 
+    #[must_use]
     pub fn get_full_environment() -> String {
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
@@ -32,7 +33,7 @@ impl SystemInfo {
         if let Ok(content) = std::fs::read_to_string("/etc/os-release") {
             for line in content.lines() {
                 if line.starts_with("PRETTY_NAME=") {
-                    distro = line.replace("PRETTY_NAME=", "").replace("\"", "").to_string();
+                    distro = line.replace("PRETTY_NAME=", "").replace('"', "").clone();
                 }
             }
         }
@@ -41,12 +42,13 @@ impl SystemInfo {
         let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "None".to_string());
         let ignore = Self::get_ignore_dirs();
 
-        format!("OS: {}, Arch: {}, Distro: {}, DE/WM: {}, Session: {} | Ignore: {}", os, arch, distro, de, session, ignore)
+        format!("OS: {os}, Arch: {arch}, Distro: {distro}, DE/WM: {de}, Session: {session} | Ignore: {ignore}")
     }
 
+    #[must_use]
     pub fn get_ignore_dirs() -> String {
         let common = ["dist", "build", ".next", "target", "node_modules", ".git", "__pycache__", ".cache", ".astro", ".env*"];
-        let mut patterns: Vec<String> = common.iter().map(|s| format!("{}/", s)).collect();
+        let mut patterns: Vec<String> = common.iter().map(|s| format!("{s}/")).collect();
         let cwd = std::env::current_dir().unwrap_or_default();
         let gitignore_path = cwd.join(".gitignore");
         if let Ok(content) = std::fs::read_to_string(&gitignore_path) {
@@ -57,7 +59,7 @@ impl SystemInfo {
                 if trimmed.is_empty() { continue; }
                 let bare = trimmed.trim_end_matches('/').trim_end_matches('*');
                 if !patterns.iter().any(|p| p.trim_end_matches('/').trim_end_matches('*') == bare) {
-                    patterns.push(format!("{}/", bare));
+                    patterns.push(format!("{bare}/"));
                 }
             }
         }

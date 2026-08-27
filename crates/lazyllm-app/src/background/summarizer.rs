@@ -6,7 +6,14 @@ use tracing::info;
 
 pub struct CheckpointSummarizer;
 
+impl Default for CheckpointSummarizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CheckpointSummarizer {
+    #[must_use]
     pub fn new() -> Self {
         Self
     }

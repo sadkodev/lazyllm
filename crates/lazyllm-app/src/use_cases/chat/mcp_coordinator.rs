@@ -22,6 +22,7 @@ pub struct McpCoordinator {
 }
 
 impl McpCoordinator {
+    #[must_use]
     pub fn new(server_handle: ToolServerHandle) -> Self {
         Self {
             tool_names: Arc::new(RwLock::new(Vec::new())),
@@ -30,18 +31,22 @@ impl McpCoordinator {
         }
     }
 
+    #[must_use]
     pub fn tool_names_handle(&self) -> Arc<RwLock<Vec<String>>> {
         self.tool_names.clone()
     }
 
+    #[must_use]
     pub fn tool_names_list(&self) -> Vec<String> {
         self.tool_names.try_read().map(|n| n.clone()).unwrap_or_default()
     }
 
+    #[must_use]
     pub fn tool_count(&self) -> usize {
-        self.tool_names.try_read().map(|n| n.len()).unwrap_or(0)
+        self.tool_names.try_read().map_or(0, |n| n.len())
     }
 
+    #[must_use]
     pub fn servers_info(&self) -> Vec<McpServerItem> {
         let configs = self.configs.try_read().map(|g| g.clone()).unwrap_or_default();
         let tools = self.tool_names.try_read().map(|n| n.clone()).unwrap_or_default();
@@ -53,7 +58,7 @@ impl McpCoordinator {
             .map(|cfg| McpServerItem {
                 name: cfg.name.clone(),
                 transport: cfg.transport.clone(),
-                url: cfg.url.clone(),
+                url: cfg.url,
                 connected: !tools.is_empty(),
                 tool_count: tools.len(),
             })

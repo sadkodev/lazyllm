@@ -19,6 +19,7 @@ struct ToolExecutionRecord {
 }
 
 impl LoopGuard {
+    #[must_use]
     pub fn new(max_history: usize, similarity_threshold: f32, max_depth: u32) -> Self {
         Self {
             history: VecDeque::with_capacity(max_history),
@@ -29,6 +30,7 @@ impl LoopGuard {
         }
     }
 
+    #[must_use]
     pub fn default_config() -> Self {
         Self::new(10, 0.92, 8)
     }
@@ -93,6 +95,7 @@ impl LoopGuard {
         self.current_depth = 0;
     }
 
+    #[must_use]
     pub fn current_depth(&self) -> u32 {
         self.current_depth
     }
@@ -125,21 +128,21 @@ pub enum LoopCheck {
 }
 
 impl LoopCheck {
+    #[must_use]
     pub fn is_loop(&self) -> bool {
         !matches!(self, LoopCheck::Ok)
     }
 
+    #[must_use]
     pub fn to_message(&self) -> String {
         match self {
             LoopCheck::Ok => String::new(),
             LoopCheck::ExactDuplicate => "LOOP DETECTED: Exact duplicate tool execution detected. Provide final answer.".to_string(),
             LoopCheck::SemanticLoop { similarity, tool_name } => format!(
-                "LOOP DETECTED: Semantic similarity {:.2} for tool '{}'. Provide final answer.",
-                similarity, tool_name
+                "LOOP DETECTED: Semantic similarity {similarity:.2} for tool '{tool_name}'. Provide final answer."
             ),
             LoopCheck::DepthExceeded { depth, max } => format!(
-                "LOOP DETECTED: Tool depth limit exceeded ({}/{}). Provide final answer.",
-                depth, max
+                "LOOP DETECTED: Tool depth limit exceeded ({depth}/{max}). Provide final answer."
             ),
         }
     }

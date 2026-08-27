@@ -5,9 +5,8 @@ use tokio::sync::RwLock;
 use lazyllm_core::llm::ToolDefinition;
 use lazyllm_core::security::RiskLevel;
 use crate::tool_trait::{Tool, ToolResult};
-use crate::tool_executor::ToolRequest;
 
-/// Shared mutable state behind a ToolServerHandle.
+/// Shared mutable state behind a `ToolServerHandle`.
 struct ToolServerState {
     tools: HashMap<String, Arc<dyn Tool>>,
     static_names: Vec<String>,
@@ -19,12 +18,13 @@ impl ToolServerState {
     }
 }
 
-/// Builder for constructing a shared ToolServerHandle.
+/// Builder for constructing a shared `ToolServerHandle`.
 pub struct ToolServer {
     state: ToolServerState,
 }
 
 impl ToolServer {
+    #[must_use]
     pub fn new() -> Self {
         Self { state: ToolServerState::new() }
     }
@@ -36,6 +36,7 @@ impl ToolServer {
         self
     }
 
+    #[must_use]
     pub fn add_tools(mut self, tools: Vec<Arc<dyn Tool>>) -> Self {
         for tool in tools {
             let name = tool.name().to_string();
@@ -45,6 +46,7 @@ impl ToolServer {
         self
     }
 
+    #[must_use]
     pub fn run(self) -> ToolServerHandle {
         ToolServerHandle(Arc::new(RwLock::new(self.state)))
     }
@@ -55,14 +57,15 @@ impl Default for ToolServer {
 }
 
 /// Cheaply-cloneable handle to the shared tool server state.
-/// All operations acquire locks on the underlying RwLock.
+/// All operations acquire locks on the underlying `RwLock`.
 /// Multiple handles can share the same tool state.
 ///
-/// Inspired by Rig's ToolServerHandle pattern.
+/// Inspired by Rig's `ToolServerHandle` pattern.
 #[derive(Clone)]
 pub struct ToolServerHandle(Arc<RwLock<ToolServerState>>);
 
 impl ToolServerHandle {
+    #[must_use]
     pub fn empty() -> Self {
         ToolServer::new().run()
     }
@@ -92,8 +95,7 @@ impl ToolServerHandle {
     pub async fn tool_risk(&self, name: &str) -> RiskLevel {
         let state = self.0.read().await;
         state.tools.get(name)
-            .map(|t| t.risk_level())
-            .unwrap_or(RiskLevel::High)
+            .map_or(RiskLevel::High, |t| t.risk_level())
     }
 
     /// Call a tool by name with JSON args — clone-under-read-lock pattern.

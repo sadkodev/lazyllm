@@ -12,7 +12,14 @@ pub struct ThemeRepository {
     path: PathBuf,
 }
 
+impl Default for ThemeRepository {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ThemeRepository {
+    #[must_use]
     pub fn new() -> Self {
         let mut path = dirs::home_dir().expect("Could not find home directory");
         path.push(".config");
@@ -24,7 +31,7 @@ impl ThemeRepository {
     pub fn load(&self, name: &str) -> Theme {
         if !self.path.exists() {
             let default = Theme::default();
-            let _ = self.save_all(&[default.clone()]);
+            let _ = self.save_all(std::slice::from_ref(&default));
             if name == default.name { return default; }
             // fallback
             return Theme::default();

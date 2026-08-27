@@ -1,4 +1,4 @@
-use crate::shell_lex::{tokenize_argv, ArgvToken, Argv, has_shell_metachar, redirection_kind};
+use crate::shell_lex::{tokenize_argv, ArgvToken, redirection_kind};
 
 pub const MAX_COMMAND_BYTES: usize = 8 * 1024;
 pub const MAX_LS_OPERANDS: usize = 64;
@@ -7,6 +7,7 @@ pub const MAX_LINE_COUNT: usize = 10_000;
 pub const MAX_GIT_LOG_COUNT: usize = 1_000;
 pub const MAX_DIRECT_PIPELINE_STAGES: usize = 8;
 
+#[must_use]
 pub fn known_reversible_auto_command(command: &str, background: bool) -> bool {
     if background { return false; }
     let trimmed = command.trim();
@@ -156,6 +157,7 @@ fn has_global_package_flag(words: &[ArgvToken]) -> bool {
     })
 }
 
+#[must_use]
 pub fn is_pipe_allowed(executable: &str) -> bool {
     matches!(executable,
         "find" | "grep" | "rg" | "fd" | "sed" | "awk" | "cut" | "wc" |

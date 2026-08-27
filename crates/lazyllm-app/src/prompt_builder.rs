@@ -9,6 +9,7 @@ pub struct PromptBlocks {
 }
 
 impl PromptBlocks {
+    #[must_use]
     pub fn new(master_prompt: Option<String>, root_path: PathBuf) -> Self {
         Self { master_prompt, root_path, skills_listing: None }
     }
@@ -22,13 +23,12 @@ impl PromptBlocks {
     }
 
     pub fn skills(&self, buf: &mut String) {
-        if let Some(ref listing) = self.skills_listing {
-            if !listing.is_empty() {
-                buf.push_str("\n");
+        if let Some(ref listing) = self.skills_listing
+            && !listing.is_empty() {
+                buf.push('\n');
                 buf.push_str(listing);
-                buf.push_str("\n");
+                buf.push('\n');
             }
-        }
     }
 
     pub fn constitution(&self, buf: &mut String) {
@@ -42,13 +42,11 @@ impl PromptBlocks {
         // Read ENV fresh on every call. PWD comes from current working directory,
         // not the captured root_path, so it reflects where the process actually is.
         let env_state = crate::security::system_info::SystemInfo::get_full_environment();
-        let pwd = std::env::current_dir()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| self.root_path.to_string_lossy().to_string());
+        let pwd = std::env::current_dir().map_or_else(|_| self.root_path.to_string_lossy().to_string(), |p| p.to_string_lossy().to_string());
         buf.push_str("## ENV\n");
         buf.push_str("PWD: ");
         buf.push_str(&pwd);
-        buf.push_str("\n");
+        buf.push('\n');
         buf.push_str(&env_state);
         buf.push_str("\n\n");
     }
@@ -133,6 +131,7 @@ impl PromptBlocks {
     }
 }
 
+#[must_use]
 pub fn compute_max_tokens(messages: &[lazyllm_core::llm::LlmMessage], context_limit: usize) -> u32 {
     let prompt_chars: usize = messages.iter().map(|m| m.content.len()).sum();
     let estimated_prompt_tokens = (prompt_chars as f32 / 4.0).ceil() as usize;

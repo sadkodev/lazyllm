@@ -26,6 +26,7 @@ pub struct LlmCoordinator {
 }
 
 impl LlmCoordinator {
+    #[must_use]
     pub fn new(provider: Box<dyn LlmProvider + Send + Sync>, model: Model) -> Self {
         Self {
             provider,
@@ -39,6 +40,7 @@ impl LlmCoordinator {
         self.secondary_model = Some(model);
     }
 
+    #[must_use]
     pub fn secondary_model(&self) -> Option<&Model> {
         self.secondary_model.as_ref()
     }
@@ -48,11 +50,13 @@ impl LlmCoordinator {
     }
 
     /// Borrow the active provider. Used by orchestrators that need to call
-    /// `generate_response_stream` directly (agent_loop, chat_session).
+    /// `generate_response_stream` directly (`agent_loop`, `chat_session`).
+    #[must_use]
     pub fn provider(&self) -> &dyn LlmProvider {
         self.provider.as_ref()
     }
 
+    #[must_use]
     pub fn current_model(&self) -> &Model {
         &self.current_model
     }
@@ -61,6 +65,7 @@ impl LlmCoordinator {
         self.current_model = model;
     }
 
+    #[must_use]
     pub fn context_limit(&self) -> usize {
         self.provider.get_context_limit()
     }
@@ -77,22 +82,25 @@ impl LlmCoordinator {
         let new_provider = self
             .secondary_providers
             .remove(name)
-            .ok_or_else(|| format!("Provider '{}' not registered", name))?;
+            .ok_or_else(|| format!("Provider '{name}' not registered"))?;
         let old_provider = std::mem::replace(&mut self.provider, new_provider);
         self.secondary_providers.insert(current_name, old_provider);
         Ok(())
     }
 
+    #[must_use]
     pub fn provider_names(&self) -> Vec<&String> {
         self.secondary_providers.keys().collect()
     }
 
     /// Returns the registry name of the currently active provider. For the
     /// initial provider there is no name — it is registered as `"default"`.
-    pub fn provider_name(&self) -> &str {
+    #[must_use]
+    pub fn provider_name(&self) -> &'static str {
         "default"
     }
 
+    #[must_use]
     pub fn provider_count(&self) -> usize {
         self.secondary_providers.len() + 1
     }
@@ -112,7 +120,7 @@ impl LlmCoordinator {
         self.provider.warm_cache().await;
     }
 
-    /// Test-only / status probe. Mirrors the LlmProvider trait method.
+    /// Test-only / status probe. Mirrors the `LlmProvider` trait method.
     pub async fn status(&self) -> Result<StatusLLM, LlmError> {
         self.provider.generate_status().await
     }

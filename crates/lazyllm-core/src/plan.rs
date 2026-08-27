@@ -100,12 +100,14 @@ impl Plan {
         }
     }
 
+    #[must_use]
     pub fn is_complete(&self) -> bool {
         self.current_step >= self.steps.len()
     }
 
     /// Return indices of steps whose dependencies are all satisfied
     /// (Done, Failed, or Skipped) and are still Pending.
+    #[must_use]
     pub fn get_ready_step_indices(&self) -> Vec<usize> {
         let completed_ids: std::collections::HashSet<String> = self
             .steps
@@ -141,19 +143,23 @@ impl Plan {
         }
     }
 
+    #[must_use]
     pub fn step_count(&self) -> usize {
         self.steps.len()
     }
 
+    #[must_use]
     pub fn completed_count(&self) -> usize {
         self.steps.iter().filter(|s| s.status == StepStatus::Done).count()
     }
 
+    #[must_use]
     pub fn failed_count(&self) -> usize {
         self.steps.iter().filter(|s| s.status == StepStatus::Failed).count()
     }
 
     /// Format plan as human-readable markdown for display
+    #[must_use]
     pub fn to_markdown(&self) -> String {
         let mut md = format!("### Plan: {}\n\n", self.goal);
         md.push_str("**Thinking:**\n");
@@ -179,6 +185,7 @@ impl Plan {
     }
 
     /// Format a compact one-line summary
+    #[must_use]
     pub fn summary(&self) -> String {
         format!(
             "[Plan] {} steps | {} done | {} failed | current: {}/{}",

@@ -9,7 +9,14 @@ pub struct InMemoryChatRepository {
     chats: Mutex<HashMap<String, Chat>>,
 }
 
+impl Default for InMemoryChatRepository {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl InMemoryChatRepository {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             chats: Mutex::new(HashMap::new()),

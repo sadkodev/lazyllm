@@ -10,7 +10,7 @@ impl SqliteVecStore {
     pub fn new(db_path: &std::path::Path) -> Result<Self, String> {
         let conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
         conn.execute_batch(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS rag_vectors (
                 id TEXT PRIMARY KEY,
                 text TEXT NOT NULL,
@@ -19,7 +19,7 @@ impl SqliteVecStore {
                 workspace TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_rag_workspace ON rag_vectors(workspace);
-            "#,
+            ",
         ).map_err(|e| e.to_string())?;
         Ok(Self { conn: Mutex::new(conn) })
     }
@@ -29,10 +29,10 @@ impl SqliteVecStore {
     }
 
     fn deserialize(bytes: &[u8]) -> Result<Vec<f32>, String> {
-        if bytes.len() % 4 != 0 {
+        if !bytes.len().is_multiple_of(4) {
             return Err("Invalid embedding blob length".into());
         }
-        Ok(bytes.chunks_exact(4)
+        Ok(bytes.as_chunks::<4>().0.iter()
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             .collect())
     }

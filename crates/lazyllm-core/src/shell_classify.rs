@@ -1,21 +1,26 @@
-use crate::shell_lex::{tokenize_argv, ArgvToken, Argv};
+use crate::shell_lex::tokenize_argv;
 
+#[must_use]
 pub fn is_shell_command(token: &str) -> bool {
     matches!(token, "sh" | "bash" | "zsh" | "dash" | "ksh" | "csh" | "tcsh" | "fish" | "cmd" | "powershell" | "pwsh")
 }
 
+#[must_use]
 pub fn is_delegating_command(token: &str) -> bool {
     matches!(token, "env" | "xargs" | "nice" | "stdbuf" | "unbuffer" | "nohup" | "timeout" | "time")
 }
 
+#[must_use]
 pub fn is_privilege_prefix(token: &str) -> bool {
     matches!(token, "sudo" | "doas" | "su")
 }
 
+#[must_use]
 pub fn command_hides_base_token(token: &str) -> bool {
     is_shell_command(token) || is_delegating_command(token) || is_privilege_prefix(token)
 }
 
+#[must_use]
 pub fn command_requires_literal_pattern(token: &str) -> bool {
     command_hides_base_token(token)
 }
@@ -28,6 +33,7 @@ fn skip_whitespace(command: &str, mut cursor: usize) -> usize {
     cursor
 }
 
+#[must_use]
 pub fn base_command_token(command: &str) -> Option<String> {
     if command.contains('\n') { return None; }
     let cursor = skip_whitespace(command, 0);

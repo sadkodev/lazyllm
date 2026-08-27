@@ -4,6 +4,7 @@ use crate::shell_classify;
 pub struct Guardian;
 
 impl Guardian {
+    #[must_use]
     pub fn classify_command(command: &str) -> RiskLevel {
         let cmd = command.trim().to_lowercase();
 

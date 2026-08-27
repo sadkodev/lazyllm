@@ -18,6 +18,7 @@ pub struct SkillRegistryWrapper {
 }
 
 impl SkillRegistryWrapper {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             registry: Arc::new(RwLock::new(SkillRegistry::new())),
@@ -47,14 +48,17 @@ impl SkillRegistryWrapper {
         Ok(SkillListing(listing))
     }
 
+    #[must_use]
     pub fn handle(&self) -> Arc<RwLock<SkillRegistry>> {
         self.registry.clone()
     }
 
+    #[must_use]
     pub fn count_handle(&self) -> Arc<RwLock<usize>> {
         self.count_cache.clone()
     }
 
+    #[must_use]
     pub fn list(&self) -> Vec<Skill> {
         if let Ok(reg) = self.registry.try_read() {
             reg.list().into_iter().cloned().collect()
@@ -63,6 +67,7 @@ impl SkillRegistryWrapper {
         }
     }
 
+    #[must_use]
     pub fn infos(&self) -> Vec<SkillInfo> {
         if let Ok(reg) = self.registry.try_read() {
             reg.skill_infos()

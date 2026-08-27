@@ -8,7 +8,9 @@ pub struct ToolPermissions { always_allow: HashSet<String>, always_deny: HashSet
 pub enum PermissionVerdict { Allow, Deny, Ask }
 
 impl ToolPermissions {
+    #[must_use]
     pub fn new() -> Self { Self { always_allow: HashSet::new(), always_deny: HashSet::new() } }
+    #[must_use]
     pub fn check(&self, tool_name: &str, risk_level: &RiskLevel) -> PermissionVerdict {
         if self.always_allow.contains(tool_name) { return PermissionVerdict::Allow; }
         if self.always_deny.contains(tool_name) { return PermissionVerdict::Deny; }
@@ -19,6 +21,7 @@ impl ToolPermissions {
     }
     pub fn allow_always(&mut self, tool_name: &str) { self.always_allow.insert(tool_name.to_string()); self.always_deny.remove(tool_name); }
     pub fn deny_always(&mut self, tool_name: &str) { self.always_deny.insert(tool_name.to_string()); self.always_allow.remove(tool_name); }
+    #[must_use]
     pub fn allow_once(&self, _tool_name: &str) -> PermissionVerdict { PermissionVerdict::Allow }
 }
 impl Default for ToolPermissions { fn default() -> Self { Self::new() } }

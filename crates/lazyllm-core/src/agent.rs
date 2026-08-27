@@ -38,6 +38,7 @@ pub struct Agent {
 impl Agent {
     /// Render the agent's prompt template for injection into a system prompt.
     /// Replaces `{tools_list}` with the agent's authorized tools.
+    #[must_use]
     pub fn render_prompt(&self) -> String {
         let tools_str = self.tools.join(", ");
         self.prompt_template
@@ -60,13 +61,13 @@ impl std::error::Error for AgentError {}
 
 impl From<serde_yml::Error> for AgentError {
     fn from(e: serde_yml::Error) -> Self {
-        AgentError(format!("YAML parse error: {}", e))
+        AgentError(format!("YAML parse error: {e}"))
     }
 }
 
 impl From<std::io::Error> for AgentError {
     fn from(e: std::io::Error) -> Self {
-        AgentError(format!("IO error: {}", e))
+        AgentError(format!("IO error: {e}"))
     }
 }
 
@@ -76,6 +77,7 @@ pub struct AgentRegistry {
 }
 
 impl AgentRegistry {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             agents: HashMap::new(),
@@ -92,8 +94,8 @@ impl AgentRegistry {
         for entry in std::fs::read_dir(agents_dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("md") {
-                if let Some(filename) = path.file_stem().and_then(|s| s.to_str()) {
+            if path.extension().and_then(|e| e.to_str()) == Some("md")
+                && let Some(filename) = path.file_stem().and_then(|s| s.to_str()) {
                     let content = std::fs::read_to_string(&path)?;
                     match Self::parse_agent_file(&content, filename) {
                         Ok(agent) => {
@@ -104,7 +106,6 @@ impl AgentRegistry {
                         }
                     }
                 }
-            }
         }
 
         Ok(registry)
@@ -150,23 +151,28 @@ impl AgentRegistry {
         })
     }
 
+    #[must_use]
     pub fn find(&self, id: &str) -> Option<&Agent> {
         self.agents.get(id)
     }
 
+    #[must_use]
     pub fn list(&self) -> Vec<&Agent> {
         self.agents.values().collect()
     }
 
+    #[must_use]
     pub fn count(&self) -> usize {
         self.agents.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.agents.is_empty()
     }
 
     /// Render a manifest list of all agents for prompt injection (e.g., Router).
+    #[must_use]
     pub fn render_agents_prompt(&self) -> String {
         if self.agents.is_empty() {
             return String::new();

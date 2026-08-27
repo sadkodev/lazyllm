@@ -11,11 +11,13 @@ pub enum PipelineType {
 }
 
 impl AgentRouter {
+    #[must_use]
     pub fn new() -> Self {
         Self
     }
 
     /// Analyze user message and determine the best pipeline
+    #[must_use]
     pub fn route(&self,
         user_message: &str,
         _current_context: &str,
@@ -59,6 +61,7 @@ impl AgentRouter {
     }
 
     /// Build a full pipeline configuration for a given type
+    #[must_use]
     pub fn build_pipeline(
         &self,
         pipeline_type: PipelineType,

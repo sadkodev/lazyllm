@@ -1,8 +1,7 @@
 use chrono::Local;
-use once_cell::sync::Lazy;
 use std::sync::Mutex;
 
-pub static DEBUG_LOGS: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new()));
+pub static DEBUG_LOGS: std::sync::LazyLock<Mutex<Vec<String>>> = std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub fn log_debug(msg: impl Into<String>) {
     let timestamp = Local::now().format("%H:%M:%S%.3f");

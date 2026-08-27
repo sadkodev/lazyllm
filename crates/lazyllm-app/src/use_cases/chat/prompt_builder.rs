@@ -1,7 +1,7 @@
 //! Conversation prompt assembly.
 //!
 //! Owns the `PromptBlocks` helper struct plus the master prompt string and
-//! the assembly logic that turns a chat history into a list of LlmMessages
+//! the assembly logic that turns a chat history into a list of `LlmMessages`
 //! ready to be sent to the model.
 //!
 //! `build_conversation_messages` is the single entry point used by the
@@ -9,7 +9,7 @@
 //! 1. A system message (model-specific identity + constitution + ground truth
 //!    + agent role + skills + mode + user-profile context).
 //! 2. Optionally a [MODE CHANGED] notification if the chat was last used
-//!    under a different AgentMode.
+//!    under a different `AgentMode`.
 //! 3. The conversation history with deduplication and a per-tool-result
 //!    budget to avoid blowing the context window.
 //! 4. Optionally RAG-retrieved context appended to the system message.
@@ -25,14 +25,15 @@ use lazyllm_core::llm::LlmMessage;
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::mode::AgentMode;
 use lazyllm_core::text_utils;
-use lazyllm_core::plan::Plan; // unused but kept to match original imports
+ // unused but kept to match original imports
 
 use crate::prompt_builder::PromptBlocks;
 use crate::background::embedder::OllamaEmbedder;
 use crate::background::retriever::RagRetriever;
 use crate::use_cases::chat::error::ChatServiceError;
 
-/// Human-readable label for an AgentMode, used in [MODE CHANGED] notifications.
+/// Human-readable label for an `AgentMode`, used in [MODE CHANGED] notifications.
+#[must_use]
 pub fn mode_label(mode: AgentMode) -> &'static str {
     match mode {
         AgentMode::None => "CHAT",
@@ -70,6 +71,7 @@ pub struct ConversationPromptBuilder {
 }
 
 impl ConversationPromptBuilder {
+    #[must_use]
     pub fn new(root_path: PathBuf) -> Self {
         Self {
             prompt_blocks: PromptBlocks::new(None, root_path),
@@ -85,7 +87,7 @@ impl ConversationPromptBuilder {
         self.prompt_blocks.set_skills_listing(listing);
     }
 
-    /// Build the full list of LlmMessages for the next prompt.
+    /// Build the full list of `LlmMessages` for the next prompt.
     pub async fn build(
         &self,
         chat: &Chat,
@@ -117,10 +119,8 @@ impl ConversationPromptBuilder {
                  # Output\nEnd with 1-2 bullets: what you did, what changed.\n\n",
             );
             let env_state = crate::security::system_info::SystemInfo::get_full_environment();
-            let pwd = std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| deps.root_path.to_string_lossy().to_string());
-            system_content.push_str(&format!("\n## ENV\nPWD: {}\n{}\n", pwd, &env_state));
+            let pwd = std::env::current_dir().map_or_else(|_| deps.root_path.to_string_lossy().to_string(), |p| p.to_string_lossy().to_string());
+            system_content.push_str(&format!("\n## ENV\nPWD: {pwd}\n{env_state}\n"));
         } else {
             system_content.push_str(
                 "# Identity\nYou are lazyllm, an autonomous coding agent. You execute tasks end-to-end without asking for confirmation at every step.\n\n\
@@ -153,13 +153,12 @@ impl ConversationPromptBuilder {
             self.prompt_blocks.mode(&mut system_content, agent_mode);
         }
 
-        if let Some(profile_ctx) = deps.user_profile_ctx {
-            if !profile_ctx.is_empty() {
+        if let Some(profile_ctx) = deps.user_profile_ctx
+            && !profile_ctx.is_empty() {
                 system_content.push_str("\n## USER CONTEXT (learned from your work):\n");
                 system_content.push_str(profile_ctx);
                 system_content.push('\n');
             }
-        }
 
         let system_prompt_tokens = (system_content.len() as f32 / 4.0).ceil() as usize;
         let sys_len = system_content.len();
@@ -172,8 +171,8 @@ impl ConversationPromptBuilder {
             tool_calls: None,
         });
 
-        if let Some(prev_mode) = chat.last_mode() {
-            if prev_mode != agent_mode {
+        if let Some(prev_mode) = chat.last_mode()
+            && prev_mode != agent_mode {
                 let mode_change_msg = format!(
                     "[MODE CHANGED] The user has switched the agent mode from {} to {}. The system prompt above reflects the new mode. Previous messages in this conversation were generated under the old mode ({}) and may not follow current instructions. Respond according to the new mode's tools, persona, and rules from this point forward.",
                     mode_label(prev_mode),
@@ -188,7 +187,6 @@ impl ConversationPromptBuilder {
                     tool_calls: None,
                 });
             }
-        }
 
         let history = chat.messages();
         let mut skip = if history.len() > max_history {
@@ -198,8 +196,8 @@ impl ConversationPromptBuilder {
         };
         if skip > 0 {
             let trimmed = &history[skip..];
-            if let Some(first) = trimmed.first() {
-                if first.role() == &MessageRole::Tool {
+            if let Some(first) = trimmed.first()
+                && first.role() == &MessageRole::Tool {
                     for j in (0..skip).rev() {
                         if history[j].role() == &MessageRole::Assistant {
                             skip = j;
@@ -207,7 +205,6 @@ impl ConversationPromptBuilder {
                         }
                     }
                 }
-            }
         }
         let mut tool_budget_used: usize = 0;
         let history_slice = &history[skip..];
@@ -244,7 +241,7 @@ impl ConversationPromptBuilder {
                 MessageRole::Tool => {
                     let raw = msg.content();
                     if collapsed.contains(&i) && !is_recent {
-                        format!("[Duplicate tool result omitted — see later output]")
+                        "[Duplicate tool result omitted — see later output]".to_string()
                     } else if is_recent {
                         raw.to_string()
                     } else if raw.len() > TOOL_RESULT_MAX_PER_MSG {
@@ -316,24 +313,21 @@ impl ConversationPromptBuilder {
                 .rev()
                 .take(5)
                 .filter(|m| m.role == MessageRole::User)
-                .map(|m| m.content())
+                .map(lazyllm_core::Message::content)
                 .collect();
             if !recent_user.is_empty() {
                 let query = recent_user.join(" ");
                 match retriever.retrieve(&query, store, deps.embedder, 3).await {
                     Ok(results) if !results.is_empty() => {
                         tracing::info!("RAG_RETRIEVED | query_chars={} | hits={}", query.len(), results.len());
-                        let mut rag_block = format!(
-                            "\n## RELEVANT PAST CONTEXT (from previous conversations):\n"
-                        );
+                        let mut rag_block = "\n## RELEVANT PAST CONTEXT (from previous conversations):\n".to_string();
                         for (i, r) in results.iter().take(3).enumerate() {
                             rag_block.push_str(&format!("{}) {}\n", i + 1, &r.text[..r.text.len().min(300)]));
                         }
-                        if let Some(first) = messages.first_mut() {
-                            if first.role == MessageRole::System {
+                        if let Some(first) = messages.first_mut()
+                            && first.role == MessageRole::System {
                                 first.content.push_str(&rag_block);
                             }
-                        }
                     }
                     Ok(_) => tracing::debug!("RAG_NO_HITS | query='{}'", &query[..query.len().min(40)]),
                     Err(e) => tracing::warn!("RAG_RETRIEVE_ERR | {}", e),

@@ -19,6 +19,7 @@ pub struct BackgroundWorker {
 }
 
 impl BackgroundWorker {
+    #[must_use]
     pub fn new(
         rx: mpsc::Receiver<BgTask>,
         provider: Box<dyn LlmProvider + Send + Sync>,
@@ -40,8 +41,8 @@ impl BackgroundWorker {
             match task {
                 BgTask::IndexMessage { session_id, workspace, role, content, message_index } => {
                     if let Some(ref store) = self.vector_store {
-                        let id = format!("{}_{}", session_id, message_index);
-                        let meta = format!("{{\"workspace\":\"{}\",\"role\":\"{:?}\"}}", workspace, role);
+                        let id = format!("{session_id}_{message_index}");
+                        let meta = format!("{{\"workspace\":\"{workspace}\",\"role\":\"{role:?}\"}}");
                         let embedding = self.embedder.placeholder_embedding(&content);
                         let mut guard = store.lock().await;
                         if let Err(e) = guard.insert(&id, &content, embedding, &meta) {

@@ -51,19 +51,19 @@ impl std::error::Error for SkillError {}
 
 impl From<serde_yml::Error> for SkillError {
     fn from(e: serde_yml::Error) -> Self {
-        SkillError(format!("YAML parse error: {}", e))
+        SkillError(format!("YAML parse error: {e}"))
     }
 }
 
 impl From<std::io::Error> for SkillError {
     fn from(e: std::io::Error) -> Self {
-        SkillError(format!("IO error: {}", e))
+        SkillError(format!("IO error: {e}"))
     }
 }
 
 impl From<serde_json::Error> for SkillError {
     fn from(e: serde_json::Error) -> Self {
-        SkillError(format!("JSON parse error: {}", e))
+        SkillError(format!("JSON parse error: {e}"))
     }
 }
 
@@ -98,6 +98,7 @@ pub struct SkillRegistry {
 }
 
 impl SkillRegistry {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             skills: HashMap::new(),
@@ -121,9 +122,9 @@ impl SkillRegistry {
 
         let mut add = |skills: Vec<Skill>, lock: &Option<SkillsLock>| {
             for skill in skills {
-                if let Some(lock) = lock {
-                    if let Some(entry) = lock.skills.get(&skill.name) {
-                        if !verify_hash(&skill.source_path, &entry.computed_hash) {
+                if let Some(lock) = lock
+                    && let Some(entry) = lock.skills.get(&skill.name)
+                        && !verify_hash(&skill.source_path, &entry.computed_hash) {
                             tracing::warn!(
                                 "skill '{}' at {} failed hash verification — skipping",
                                 skill.name,
@@ -131,8 +132,6 @@ impl SkillRegistry {
                             );
                             continue;
                         }
-                    }
-                }
                 if registry.skills.contains_key(&skill.name) {
                     warn_duplicates.push(format!(
                         "Duplicate skill '{}' found at {} (keeping first)",
@@ -169,23 +168,28 @@ impl SkillRegistry {
         Ok(registry)
     }
 
+    #[must_use]
     pub fn find(&self, name: &str) -> Option<&Skill> {
         self.skills.get(name)
     }
 
+    #[must_use]
     pub fn list(&self) -> Vec<&Skill> {
         self.skills.values().collect()
     }
 
+    #[must_use]
     pub fn count(&self) -> usize {
         self.skills.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.skills.is_empty()
     }
 
     /// Render a listing of all skills for system prompt injection.
+    #[must_use]
     pub fn render_listing(&self) -> String {
         if self.skills.is_empty() {
             return String::new();
@@ -207,7 +211,8 @@ impl SkillRegistry {
         lines.join("\n")
     }
 
-    /// Get lightweight SkillInfo for all skills (for events/TUI).
+    /// Get lightweight `SkillInfo` for all skills (for events/TUI).
+    #[must_use]
     pub fn skill_infos(&self) -> Vec<SkillInfo> {
         self.skills
             .values()
@@ -233,14 +238,14 @@ impl Default for SkillRegistry {
 ///
 /// Expects optional YAML frontmatter delimited by `---`.
 /// Returns `None` when the file is empty after trimming.
+#[must_use]
 pub fn parse_skill_file(content: &str, path: &Path) -> Option<Skill> {
     let content = content.trim();
     if content.is_empty() {
         return None;
     }
 
-    let (name, description, tags, template) = if content.starts_with("---") {
-        let after_open = &content[3..];
+    let (name, description, tags, template) = if let Some(after_open) = content.strip_prefix("---") {
         if let Some(close_pos) = after_open.find("\n---") {
             let frontmatter = &after_open[..close_pos];
             let rest = after_open[close_pos + 4..].trim_start_matches(['\r', '\n']);
@@ -378,7 +383,7 @@ fn verify_hash(path: &Path, expected: &str) -> bool {
     match std::fs::read(path) {
         Ok(bytes) => {
             let actual = Sha256::digest(&bytes);
-            let actual_hex = format!("{:x}", actual);
+            let actual_hex = format!("{actual:x}");
             actual_hex == expected
         }
         Err(err) => {

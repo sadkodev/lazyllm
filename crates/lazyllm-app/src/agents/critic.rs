@@ -55,7 +55,7 @@ Rules:
         };
 
         let stream = provider.generate_response_stream(&request).await
-            .map_err(|e| format!("Provider error: {}", e))?;
+            .map_err(|e| format!("Provider error: {e}"))?;
 
         let mut output = String::new();
         use futures::StreamExt;
@@ -85,7 +85,7 @@ Rules:
         struct RawValidation { passed: bool, feedback: String }
 
         let raw: RawValidation = serde_json::from_str(clean_json)
-            .map_err(|e| format!("Validation parse error: {} | raw: {}", e, clean_json))?;
+            .map_err(|e| format!("Validation parse error: {e} | raw: {clean_json}"))?;
 
         Ok(ValidationResult {
             passed: raw.passed,

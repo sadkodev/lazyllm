@@ -82,6 +82,7 @@ impl StreamChunk {
         }
     }
 
+    #[must_use]
     pub fn final_chunk(input_tokens: Option<u64>, output_tokens: Option<u64>) -> Self {
         Self {
             content: String::new(),
@@ -121,9 +122,11 @@ pub enum LlmError {
 }
 
 impl LlmError {
+    #[must_use]
     pub fn is_retryable(&self) -> bool {
         matches!(self, Self::Transient(_) | Self::RateLimited(_) | Self::Timeout)
     }
+    #[must_use]
     pub fn is_fatal(&self) -> bool {
         !self.is_retryable()
     }

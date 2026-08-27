@@ -19,11 +19,11 @@ pub struct FileWriteInput {
 
 #[async_trait]
 impl Tool for FileWriteTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "write_file"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Writes content to a file within the project. If the file exists, it will be overwritten."
     }
 
@@ -52,29 +52,27 @@ impl Tool for FileWriteTool {
         let input: FileWriteInput = match serde_json::from_value(input) {
             Ok(i) => i,
             Err(e) => return ToolResult::error(format!(
-                "ERROR: Invalid input: {}. HINT: Use format: {{\"name\": \"file_write\", \"input\": {{\"path\": \"/path/to/file\", \"content\": \"...\"}}}}",
-                e
+                "ERROR: Invalid input: {e}. HINT: Use format: {{\"name\": \"file_write\", \"input\": {{\"path\": \"/path/to/file\", \"content\": \"...\"}}}}"
             )),
         };
 
         let safe_path = match Sandbox::resolve_safe_path(root_path, &input.path) {
             Ok(p) => p,
             Err(e) => return ToolResult::error(format!(
-                "ERROR: {}. HINT: Provide a path inside the project root.", e
+                "ERROR: {e}. HINT: Provide a path inside the project root."
             )),
         };
 
         // Create parent directories if they don't exist
-        if let Some(parent) = safe_path.parent() {
-            if let Err(e) = fs::create_dir_all(parent).await {
+        if let Some(parent) = safe_path.parent()
+            && let Err(e) = fs::create_dir_all(parent).await {
                 return ToolResult::error(format!(
-                    "ERROR: Failed to create directories: {}. HINT: Check directory permissions.", e
+                    "ERROR: Failed to create directories: {e}. HINT: Check directory permissions."
                 ));
             }
-        }
 
         match fs::write(&safe_path, input.content).await {
-            Ok(_) => ToolResult::success(format!("Successfully wrote to {}", input.path)),
+            Ok(()) => ToolResult::success(format!("Successfully wrote to {}", input.path)),
             Err(e) => ToolResult::error(format!(
                 "ERROR: Could not write '{}'. Reason: {}. HINT: Check parent directories exist, or the file is not read-only.",
                 input.path, e
@@ -100,7 +98,7 @@ impl TypedTool for FileWriteTool {
     type Output = FileWriteOutput;
     type Error = ToolResult;
 
-    fn description(&self) -> &str { "Writes content to a file within the project." }
+    fn description(&self) -> &'static str { "Writes content to a file within the project." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::Medium }
     fn input_schema(&self) -> Value {
         json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"] })
@@ -108,15 +106,15 @@ impl TypedTool for FileWriteTool {
 
     async fn execute(&self, args: Self::Args, root_path: &Path) -> Result<Self::Output, Self::Error> {
         let safe_path = Sandbox::resolve_safe_path(root_path, &args.path)
-            .map_err(|e| ToolResult::error(format!("Sandbox error: {}", e)))?;
+            .map_err(|e| ToolResult::error(format!("Sandbox error: {e}")))?;
 
         if let Some(parent) = safe_path.parent() {
             fs::create_dir_all(parent).await
-                .map_err(|e| ToolResult::error(format!("Cannot create dirs: {}", e)))?;
+                .map_err(|e| ToolResult::error(format!("Cannot create dirs: {e}")))?;
         }
 
         fs::write(&safe_path, &args.content).await
-            .map_err(|e| ToolResult::error(format!("Write failed: {}", e)))?;
+            .map_err(|e| ToolResult::error(format!("Write failed: {e}")))?;
 
         Ok(FileWriteOutput { path: args.path, success: true, message: "File written successfully".into() })
     }

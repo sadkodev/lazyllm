@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 use lazyllm_core::security::RiskLevel;
-use lazyllm_core::typed_tool::{TypedTool, ToolDyn};
+use lazyllm_core::typed_tool::TypedTool;
 use crate::tool_trait::{Tool, ToolResult};
 use crate::field_aliases::normalize_field_aliases;
 
@@ -16,9 +16,9 @@ const READ_FILE_MAX_CHARS: usize = 4000;
 
 #[async_trait]
 impl Tool for ReadFileTool {
-    fn name(&self) -> &str { "read_file" }
+    fn name(&self) -> &'static str { "read_file" }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Read a file from disk and return its contents. Use this instead of shell_command (cat) when you need to read a file. Truncates output at 4KB. Supports path aliases: @file or file paths relative to project root."
     }
 
@@ -46,19 +46,19 @@ impl Tool for ReadFileTool {
         }
         let safe_path = match lazyllm_core::sandbox::Sandbox::resolve_safe_path(root_path, &file) {
             Ok(p) => p,
-            Err(reason) => return ToolResult::error(format!("ERROR: Cannot read '{}': {}. HINT: Ensure the path is within the project directory.", file, reason)),
+            Err(reason) => return ToolResult::error(format!("ERROR: Cannot read '{file}': {reason}. HINT: Ensure the path is within the project directory.")),
         };
         match tokio::fs::read_to_string(&safe_path).await {
             Ok(content) => {
                 if content.len() <= READ_FILE_MAX_CHARS {
-                    ToolResult::success(format!("Content of {}:\n{}", file, content))
+                    ToolResult::success(format!("Content of {file}:\n{content}"))
                 } else {
                     let truncated = &content[..content.ceil_char_boundary(READ_FILE_MAX_CHARS)];
                     let remaining = content.len().saturating_sub(READ_FILE_MAX_CHARS);
-                    ToolResult::success(format!("Content of {} (truncated, {} chars omitted):\n{}\n[...{} more chars]", file, remaining, truncated, remaining))
+                    ToolResult::success(format!("Content of {file} (truncated, {remaining} chars omitted):\n{truncated}\n[...{remaining} more chars]"))
                 }
             }
-            Err(e) => ToolResult::error(format!("ERROR: Failed to read '{}': {}. HINT: Verify the file path exists and is accessible.", file, e)),
+            Err(e) => ToolResult::error(format!("ERROR: Failed to read '{file}': {e}. HINT: Verify the file path exists and is accessible.")),
         }
     }
 }
@@ -70,7 +70,7 @@ pub struct ReadFileArgs {
     pub file: String,
 }
 
-/// Error type for the typed read_file tool.
+/// Error type for the typed `read_file` tool.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadFileError {
     #[error("Missing file parameter")]
@@ -81,7 +81,7 @@ pub enum ReadFileError {
     Io(String),
 }
 
-/// Structured output from read_file.
+/// Structured output from `read_file`.
 #[derive(Debug, Serialize)]
 pub struct ReadFileOutput {
     pub file: String,
@@ -97,7 +97,7 @@ impl TypedTool for ReadFileTool {
     type Output = ReadFileOutput;
     type Error = ReadFileError;
 
-    fn description(&self) -> &str { "Read a file from disk and return its contents." }
+    fn description(&self) -> &'static str { "Read a file from disk and return its contents." }
     fn risk_level(&self) -> RiskLevel { RiskLevel::Safe }
 
     fn input_schema(&self) -> Value {
@@ -118,7 +118,7 @@ impl TypedTool for ReadFileTool {
             let cut = &content[..content.ceil_char_boundary(READ_FILE_MAX_CHARS)];
             (cut.to_string(), content.len() - READ_FILE_MAX_CHARS)
         } else {
-            (content.clone(), 0)
+            (content, 0)
         };
         Ok(ReadFileOutput { file: args.file, content: display, truncated, omitted_chars: omitted })
     }

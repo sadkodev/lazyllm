@@ -2,7 +2,7 @@
 //!
 //! Uses the `notify` crate to watch for changes to SKILL.md and agent .md files.
 //! Events are debounced (2s) to coalesce rapid editor saves before triggering
-//! a full reload via ChatService.
+//! a full reload via `ChatService`.
 //!
 //! Uses `tokio::sync::mpsc` so the debounce loop can `rx.recv().await` instead
 //! of polling with `try_recv()`. The notify callback runs on a background
@@ -29,7 +29,7 @@ const LOCK_WARN_THRESHOLD: Duration = Duration::from_secs(1);
 /// the skill registry on change.
 ///
 /// Watches:
-///   - `.agents/skills/` (walking up from project_root)
+///   - `.agents/skills/` (walking up from `project_root`)
 ///   - `~/.config/lazyllm/skills/` (global)
 pub fn spawn_skill_watcher(
     project_root: PathBuf,
@@ -46,8 +46,8 @@ pub fn spawn_skill_watcher(
 
     let mut watcher = match RecommendedWatcher::new(
         move |res: Result<notify::Event, notify::Error>| {
-            if let Ok(event) = res {
-                if matches!(
+            if let Ok(event) = res
+                && matches!(
                     event.kind,
                     EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
                 ) {
@@ -61,7 +61,6 @@ pub fn spawn_skill_watcher(
                     // so we catch the parent event and reload re-scans everything.
                     let _ = tx.try_send(());
                 }
-            }
         },
         Config::default(),
     ) {
@@ -98,12 +97,9 @@ pub fn spawn_skill_watcher(
 
         loop {
             // Wait for the first event
-            match rx.recv().await {
-                Some(()) => debug!("skill_watcher: first event received, starting debounce"),
-                None => {
-                    warn!("skill_watcher: channel closed, exiting");
-                    break;
-                }
+            if let Some(()) = rx.recv().await { debug!("skill_watcher: first event received, starting debounce") } else {
+                warn!("skill_watcher: channel closed, exiting");
+                break;
             }
 
             // Debounce: keep resetting the deadline while events keep arriving.
@@ -114,18 +110,15 @@ pub fn spawn_skill_watcher(
                 tokio::select! {
                     biased;
                     event = rx.recv() => {
-                        match event {
-                            Some(()) => {
-                                debug!("skill_watcher: event during debounce, resetting timer");
-                                deadline = tokio::time::Instant::now() + DEBOUNCE_DELAY;
-                            }
-                            None => {
-                                warn!("skill_watcher: channel closed during debounce, exiting");
-                                return;
-                            }
+                        if let Some(()) = event {
+                            debug!("skill_watcher: event during debounce, resetting timer");
+                            deadline = tokio::time::Instant::now() + DEBOUNCE_DELAY;
+                        } else {
+                            warn!("skill_watcher: channel closed during debounce, exiting");
+                            return;
                         }
                     }
-                    _ = tokio::time::sleep_until(deadline) => {
+                    () = tokio::time::sleep_until(deadline) => {
                         // No events for DEBOUNCE_DELAY — reload now
                         debug!("skill_watcher: debounce elapsed, triggering reload");
                         break;
@@ -149,8 +142,7 @@ pub fn spawn_skill_watcher(
                     let count = guard
                         .skill_registry()
                         .try_read()
-                        .map(|r| r.count())
-                        .unwrap_or(0);
+                        .map_or(0, |r| r.count());
                     info!("skill_watcher: reloaded {} skills", count);
                 }
                 Err(e) => warn!("skill_watcher: reload failed: {}", e),
@@ -159,7 +151,7 @@ pub fn spawn_skill_watcher(
     });
 }
 
-/// Collect all `.agents/skills/` directories by walking up from project_root,
+/// Collect all `.agents/skills/` directories by walking up from `project_root`,
 /// plus the global `~/.config/lazyllm/skills/` directory.
 fn collect_skill_watch_dirs(project_root: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
@@ -207,12 +199,12 @@ pub fn spawn_agent_watcher(
 
     let mut watcher = match RecommendedWatcher::new(
         move |res: Result<notify::Event, notify::Error>| {
-            if let Ok(event) = res {
-                if matches!(
+            if let Ok(event) = res
+                && matches!(
                     event.kind,
                     EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-                ) {
-                    if event.paths.iter().any(|p| p.extension().is_some_and(|e| e == "md")) {
+                )
+                    && event.paths.iter().any(|p| p.extension().is_some_and(|e| e == "md")) {
                         debug!(
                             "agent_watcher: event {:?} paths={:?}",
                             event.kind,
@@ -220,8 +212,6 @@ pub fn spawn_agent_watcher(
                         );
                         let _ = tx.try_send(());
                     }
-                }
-            }
         },
         Config::default(),
     ) {
@@ -244,12 +234,9 @@ pub fn spawn_agent_watcher(
 
         loop {
             // Wait for first event
-            match rx.recv().await {
-                Some(()) => debug!("agent_watcher: first event received, starting debounce"),
-                None => {
-                    warn!("agent_watcher: channel closed, exiting");
-                    break;
-                }
+            if let Some(()) = rx.recv().await { debug!("agent_watcher: first event received, starting debounce") } else {
+                warn!("agent_watcher: channel closed, exiting");
+                break;
             }
 
             // Debounce: keep resetting the deadline while events keep arriving.
@@ -259,18 +246,15 @@ pub fn spawn_agent_watcher(
                 tokio::select! {
                     biased;
                     event = rx.recv() => {
-                        match event {
-                            Some(()) => {
-                                debug!("agent_watcher: event during debounce, resetting timer");
-                                deadline = tokio::time::Instant::now() + DEBOUNCE_DELAY;
-                            }
-                            None => {
-                                warn!("agent_watcher: channel closed during debounce, exiting");
-                                return;
-                            }
+                        if let Some(()) = event {
+                            debug!("agent_watcher: event during debounce, resetting timer");
+                            deadline = tokio::time::Instant::now() + DEBOUNCE_DELAY;
+                        } else {
+                            warn!("agent_watcher: channel closed during debounce, exiting");
+                            return;
                         }
                     }
-                    _ = tokio::time::sleep_until(deadline) => {
+                    () = tokio::time::sleep_until(deadline) => {
                         debug!("agent_watcher: debounce elapsed, triggering reload");
                         break;
                     }

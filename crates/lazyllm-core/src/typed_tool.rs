@@ -58,7 +58,7 @@ pub trait ToolDyn: Send + Sync {
     async fn call(&self, args_json: &str, root_path: &Path) -> Result<String, ToolDynError>;
 }
 
-/// Blanket implementation: every TypedTool is automatically a ToolDyn.
+/// Blanket implementation: every `TypedTool` is automatically a `ToolDyn`.
 ///
 /// Pattern borrowed from Rig: the `call` method deserializes JSON args,
 /// calls the typed tool, and serializes the result back to JSON.
@@ -85,8 +85,8 @@ impl<T: TypedTool> ToolDyn for T {
     async fn call(&self, args_json: &str, root_path: &Path) -> Result<String, ToolDynError> {
         let args: T::Args = match serde_json::from_str(args_json) {
             Ok(args) => args,
-            Err(err) if args_json.trim() == "null" => {
-                serde_json::from_str("{}").map_err(|e| ToolDynError::Json(e))?
+            Err(_err) if args_json.trim() == "null" => {
+                serde_json::from_str("{}").map_err(ToolDynError::Json)?
             }
             Err(err) => return Err(ToolDynError::Json(err)),
         };

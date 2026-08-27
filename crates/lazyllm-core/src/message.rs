@@ -29,7 +29,7 @@ impl fmt::Display for MessageRole {
             MessageRole::System => "System",
             MessageRole::Tool => "Tool",
         };
-        write!(f, "{}", s)
+        write!(f, "{s}")
     }
 }
 
@@ -45,24 +45,29 @@ impl Message {
         }
     }
 
+    #[must_use]
     pub fn with_tool_metadata(mut self, id: String, name: String) -> Self {
         self.tool_call_id = Some(id);
         self.tool_name = Some(name);
         self
     }
 
+    #[must_use]
     pub fn id(&self) -> &str {
         &self.id
     }
 
+    #[must_use]
     pub fn role(&self) -> &MessageRole {
         &self.role
     }
 
+    #[must_use]
     pub fn content(&self) -> &str {
         &self.content
     }
 
+    #[must_use]
     pub fn timestamp(&self) -> &DateTime<Utc> {
         &self.timestamp
     }
@@ -96,6 +101,7 @@ pub enum PrefixedMessage {
 }
 
 impl PrefixedMessage {
+    #[must_use]
     pub fn parse(text: &str) -> Self {
         if let Some(stripped) = text.strip_prefix("[PLAN] ") {
             PrefixedMessage::Plan(stripped.to_string())

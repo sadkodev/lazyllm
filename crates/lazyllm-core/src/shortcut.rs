@@ -26,6 +26,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
+    #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
             Self::Quit => "Quit",
@@ -52,6 +53,7 @@ impl ShortcutAction {
         }
     }
 
+    #[must_use]
     pub fn description(&self) -> &'static str {
         match self {
             Self::Quit => "Exit the application",
@@ -78,6 +80,7 @@ impl ShortcutAction {
         }
     }
 
+    #[must_use]
     pub fn available_in_mode(&self, mode: crate::config::ShortcutMode) -> bool {
         use crate::config::ShortcutMode;
         match self {
@@ -98,6 +101,7 @@ impl ShortcutAction {
         }
     }
 
+    #[must_use]
     pub fn all_for_mode(mode: crate::config::ShortcutMode) -> Vec<ShortcutAction> {
         use crate::config::ShortcutMode;
         match mode {
@@ -160,14 +164,15 @@ pub fn parse_shortcut(s: &str) -> Result<(KeyCode, KeyModifiers), String> {
             "end" => key_code = Some(KeyCode::End),
             "space" => key_code = Some(KeyCode::Char(' ')),
             s if s.len() == 1 => key_code = Some(KeyCode::Char(s.chars().next().unwrap())),
-            _ => return Err(format!("Unknown key part: '{}'", part)),
+            _ => return Err(format!("Unknown key part: '{part}'")),
         }
     }
 
-    let kc = key_code.ok_or_else(|| format!("No key code found in shortcut: '{}'", s))?;
+    let kc = key_code.ok_or_else(|| format!("No key code found in shortcut: '{s}'"))?;
     Ok((kc, modifiers))
 }
 
+#[must_use]
 pub fn key_event_to_string(key: &KeyEvent) -> String {
     let mut parts = Vec::new();
     let is_ctrl_char = matches!(key.code, KeyCode::Char(c) if (c as u8) >= 1 && (c as u8) <= 26);
@@ -206,11 +211,12 @@ pub fn key_event_to_string(key: &KeyEvent) -> String {
         KeyCode::PageDown => parts.push("PageDown".to_string()),
         KeyCode::Home => parts.push("Home".to_string()),
         KeyCode::End => parts.push("End".to_string()),
-        other => parts.push(format!("{:?}", other)),
+        other => parts.push(format!("{other:?}")),
     }
     parts.join("+")
 }
 
+#[must_use]
 pub fn key_event_matches_shortcut(key: &KeyEvent, shortcut_str: &str) -> bool {
     let Ok((expected_code, expected_mods)) = parse_shortcut(shortcut_str) else {
         return false;
@@ -220,25 +226,19 @@ pub fn key_event_matches_shortcut(key: &KeyEvent, shortcut_str: &str) -> bool {
         return true;
     }
 
-    if expected_mods.contains(KeyModifiers::CONTROL) {
-        if let KeyCode::Char(expected_c) = expected_code {
-            if let Some(ctrl_char) = letter_to_ctrl_char(expected_c) {
-                if key.code == KeyCode::Char(ctrl_char) && key.modifiers == KeyModifiers::NONE {
+    if expected_mods.contains(KeyModifiers::CONTROL)
+        && let KeyCode::Char(expected_c) = expected_code
+            && let Some(ctrl_char) = letter_to_ctrl_char(expected_c)
+                && key.code == KeyCode::Char(ctrl_char) && key.modifiers == KeyModifiers::NONE {
                     return true;
                 }
-            }
-        }
-    }
 
-    if let KeyCode::Char(actual_c) = key.code {
-        if let Some(letter) = ctrl_char_to_letter(actual_c) {
-            if key.modifiers == KeyModifiers::NONE {
-                if expected_code == KeyCode::Char(letter) && expected_mods.contains(KeyModifiers::CONTROL) {
+    if let KeyCode::Char(actual_c) = key.code
+        && let Some(letter) = ctrl_char_to_letter(actual_c)
+            && key.modifiers == KeyModifiers::NONE
+                && expected_code == KeyCode::Char(letter) && expected_mods.contains(KeyModifiers::CONTROL) {
                     return true;
                 }
-            }
-        }
-    }
 
     false
 }

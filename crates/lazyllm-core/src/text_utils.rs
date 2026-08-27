@@ -2,7 +2,8 @@ use regex::Regex;
 
 /// Strip channel-style thinking blocks from LLM output.
 /// Handles `<|channel|>thought...<channel|>` and `<|channel|>(anything)<channel|>` tags.
-/// Returns (cleaned_text, bytes_removed).
+/// Returns (`cleaned_text`, `bytes_removed`).
+#[must_use]
 pub fn strip_thinking_blocks(text: &str) -> (String, usize) {
     let re = Regex::new(r"<\|channel\|>[\s\S]*?<channel\|>").unwrap();
     let cleaned = re.replace_all(text, "").to_string();
@@ -13,6 +14,7 @@ pub fn strip_thinking_blocks(text: &str) -> (String, usize) {
 /// Convert channel-style thinking blocks to fenced code blocks with the
 /// "thinking" label, so the markdown renderer can apply dimmed styling.
 /// Handles `<|channel|>thought...<channel|>` tags from Gemma4 reasoning.
+#[must_use]
 pub fn extract_channel_thinking(text: &str) -> String {
     let re = Regex::new(r"<\|channel\|>([\s\S]*?)<channel\|>").unwrap();
     re.replace_all(text, |caps: &regex::Captures| {
@@ -20,7 +22,7 @@ pub fn extract_channel_thinking(text: &str) -> String {
         if content.is_empty() {
             String::new()
         } else {
-            format!("```thinking\n{}\n```", content)
+            format!("```thinking\n{content}\n```")
         }
     }).to_string()
 }
@@ -28,6 +30,7 @@ pub fn extract_channel_thinking(text: &str) -> String {
 /// Extract XML-style `<thinking>content</thinking>` blocks and convert them
 /// to fenced code blocks with the "thinking" label, so the markdown renderer
 /// can apply dimmed styling. Non-thinking text passes through unchanged.
+#[must_use]
 pub fn extract_xml_thinking(text: &str) -> String {
     let re = Regex::new(r"<thinking>([\s\S]*?)</thinking>").unwrap();
     re.replace_all(text, |caps: &regex::Captures| {
@@ -35,17 +38,18 @@ pub fn extract_xml_thinking(text: &str) -> String {
         if content.is_empty() {
             String::new()
         } else {
-            format!("```thinking\n{}\n```", content)
+            format!("```thinking\n{content}\n```")
         }
     }).to_string()
 }
 
 /// Combined preprocessing: extract XML and channel-style thinking tags into
 /// fenced code blocks so the user can see what the model reasoned about.
+#[must_use]
 pub fn preprocess_llm_output(text: &str) -> String {
     let with_thinking = extract_xml_thinking(text);
-    let with_channels = extract_channel_thinking(&with_thinking);
-    with_channels
+    
+    extract_channel_thinking(&with_thinking)
 }
 
 #[cfg(test)]

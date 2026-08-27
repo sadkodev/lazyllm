@@ -84,8 +84,7 @@ async fn both_prompts_forbid_simulation() {
         let system = &messages[0].content;
         assert!(
             system.contains("shell_command") || system.contains("never simulate") || system.contains("real tool"),
-            "Model {} prompt should discourage simulation",
-            model
+            "Model {model} prompt should discourage simulation"
         );
     }
 }
@@ -99,8 +98,7 @@ async fn both_prompts_mention_tasks_tool() {
         // The system prompt should mention the tasks tool for tracking
         assert!(
             system.contains("tasks") || system.contains("sub-task") || system.contains("subtask"),
-            "Model {} prompt should reference tasks tracking",
-            model
+            "Model {model} prompt should reference tasks tracking"
         );
     }
 }

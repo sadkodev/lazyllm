@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 /// Persistent cache for Ollama /api/show model metadata.
-/// Stored at ~/.config/lazyllm/model_info.json
+/// Stored at ~/.`config/lazyllm/model_info.json`
 /// Updated only when stale (older than TTL) or on explicit `/info` refresh.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfoCache {
@@ -46,6 +46,7 @@ impl Default for ModelInfoCache {
 }
 
 impl ModelInfoCache {
+    #[must_use]
     pub fn cache_path() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -53,13 +54,13 @@ impl ModelInfoCache {
             .join("model_info.json")
     }
 
+    #[must_use]
     pub fn load() -> Self {
         let path = Self::cache_path();
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(cache) = serde_json::from_str::<Self>(&text) {
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && let Ok(cache) = serde_json::from_str::<Self>(&text) {
                 return cache;
             }
-        }
         Self::default()
     }
 
@@ -73,10 +74,12 @@ impl ModelInfoCache {
         }
     }
 
+    #[must_use]
     pub fn get(&self, model_name: &str) -> Option<&CachedModelInfo> {
         self.models.get(model_name)
     }
 
+    #[must_use]
     pub fn is_stale(&self, model_name: &str) -> bool {
         if let Some(info) = self.get(model_name) {
             let elapsed = info.modified_at.elapsed().unwrap_or(Duration::MAX);
@@ -92,6 +95,7 @@ impl ModelInfoCache {
     }
 
     /// Get context length from cache, returning the value and its source.
+    #[must_use]
     pub fn get_context_length(&self,
         model_name: &str,
     ) -> Option<(u64, ContextSource)> {

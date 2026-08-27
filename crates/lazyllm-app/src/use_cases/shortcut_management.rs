@@ -18,10 +18,12 @@ pub struct ShortcutEngine {
 }
 
 impl ShortcutEngine {
+    #[must_use]
     pub fn new(config: ShortcutConfig) -> Self {
         Self { config }
     }
 
+    #[must_use]
     pub fn config(&self) -> &ShortcutConfig {
         &self.config
     }
@@ -34,14 +36,14 @@ impl ShortcutEngine {
         self.config = config;
     }
 
+    #[must_use]
     pub fn resolve(&self, key: &KeyEvent, mode: ShortcutMode) -> Option<ShortcutAction> {
         let actions = ShortcutAction::all_for_mode(mode);
         for action in actions {
-            if let Some(binding) = self.config.get_binding(mode, &action) {
-                if key_event_matches_shortcut(key, &binding) {
+            if let Some(binding) = self.config.get_binding(mode, &action)
+                && key_event_matches_shortcut(key, &binding) {
                     return Some(action);
                 }
-            }
         }
         None
     }
@@ -53,17 +55,16 @@ impl ShortcutEngine {
         new_binding: String,
     ) -> Result<(), ShortcutError> {
         parse_shortcut(&new_binding)
-            .map_err(|e| ShortcutError::InvalidBinding(e))?;
+            .map_err(ShortcutError::InvalidBinding)?;
 
         if !action.available_in_mode(mode) {
             return Err(ShortcutError::ActionNotAvailable(action, mode));
         }
 
-        if let Some(conflict) = self.find_conflict(mode, &new_binding) {
-            if conflict != action {
+        if let Some(conflict) = self.find_conflict(mode, &new_binding)
+            && conflict != action {
                 return Err(ShortcutError::Conflict(new_binding, conflict));
             }
-        }
 
         self.config.set_binding(mode, &action, new_binding);
         Ok(())
@@ -72,19 +73,20 @@ impl ShortcutEngine {
     fn find_conflict(&self, mode: ShortcutMode, binding: &str) -> Option<ShortcutAction> {
         let actions = ShortcutAction::all_for_mode(mode);
         for action in actions {
-            if let Some(existing) = self.config.get_binding(mode, &action) {
-                if existing == binding {
+            if let Some(existing) = self.config.get_binding(mode, &action)
+                && existing == binding {
                     return Some(action);
                 }
-            }
         }
         None
     }
 
+    #[must_use]
     pub fn get_binding(&self, mode: ShortcutMode, action: &ShortcutAction) -> Option<String> {
         self.config.get_binding(mode, action)
     }
 
+    #[must_use]
     pub fn all_bindings_for_mode(&self, mode: ShortcutMode) -> Vec<(ShortcutAction, String)> {
         ShortcutAction::all_for_mode(mode)
             .iter()
@@ -96,6 +98,7 @@ impl ShortcutEngine {
             .collect()
     }
 
+    #[must_use]
     pub fn format_binding(&self, mode: ShortcutMode, action: &ShortcutAction) -> String {
         self.config
             .get_binding(mode, action)
@@ -103,6 +106,7 @@ impl ShortcutEngine {
     }
 }
 
+#[must_use]
 pub fn try_capture_shortcut(key: &KeyEvent) -> Option<String> {
     match key.code {
         KeyCode::Char(c) if !key.modifiers.is_empty() || c.is_alphabetic() => {

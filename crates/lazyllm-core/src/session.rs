@@ -32,6 +32,7 @@ pub struct Session {
 }
 
 impl Session {
+    #[must_use]
     pub fn new(id: String, title: String, model_name: String, model_provider: String) -> Self {
         let now = Utc::now();
         Self {
@@ -52,6 +53,7 @@ impl Session {
         }
     }
 
+    #[must_use]
     pub fn with_session_type(mut self, session_type: &str) -> Self {
         self.session_type = session_type.to_string();
         self
@@ -66,11 +68,13 @@ impl Session {
     }
 
     /// Returns the current checkpoint index (how many checkpoints have been taken in this session).
+    #[must_use]
     pub fn checkpoint_index(&self) -> usize {
         self.total_messages / self.checkpoint_interval.max(1)
     }
 
     /// Returns the ID for the next checkpoint.
+    #[must_use]
     pub fn next_checkpoint_id(&self) -> String {
         format!("{}_ckpt_{}", self.id, self.checkpoint_index())
     }
@@ -87,6 +91,7 @@ pub struct SessionContext {
 }
 
 impl SessionContext {
+    #[must_use]
     pub fn new(session_id: String) -> Self {
         Self {
             session_id,
@@ -133,32 +138,35 @@ impl fmt::Display for SessionError {
 impl std::error::Error for SessionError {}
 
 impl SessionError {
+    #[must_use]
     pub fn not_found(id: String) -> Self {
-        SessionError(format!("Session not found: {}", id))
+        SessionError(format!("Session not found: {id}"))
     }
+    #[must_use]
     pub fn invalid_operation(msg: String) -> Self {
-        SessionError(format!("Invalid operation: {}", msg))
+        SessionError(format!("Invalid operation: {msg}"))
     }
+    #[must_use]
     pub fn storage(msg: String) -> Self {
-        SessionError(format!("Storage error: {}", msg))
+        SessionError(format!("Storage error: {msg}"))
     }
 }
 
 impl From<serde_json::Error> for SessionError {
     fn from(e: serde_json::Error) -> Self {
-        SessionError(format!("JSON error: {}", e))
+        SessionError(format!("JSON error: {e}"))
     }
 }
 
 impl From<rusqlite::Error> for SessionError {
     fn from(e: rusqlite::Error) -> Self {
-        SessionError(format!("SQLite error: {}", e))
+        SessionError(format!("SQLite error: {e}"))
     }
 }
 
 impl From<tokio::task::JoinError> for SessionError {
     fn from(e: tokio::task::JoinError) -> Self {
-        SessionError(format!("Async task error: {}", e))
+        SessionError(format!("Async task error: {e}"))
     }
 }
 

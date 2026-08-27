@@ -1,13 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::events::AppEvent;
-use crate::llm::{LlmMessage, NativeToolCall, ToolDefinition};
-use crate::message::MessageRole;
-use crate::permissions::ToolPermissions;
 use crate::security::RiskLevel;
 use crate::tool::{Tool, ToolResult};
 
@@ -31,11 +27,12 @@ pub struct AgentAsTool {
     name: String,
     description: String,
     /// Channel to the agent's event loop. Tool calls are sent here
-    /// and responses arrive as AppEvent payloads.
+    /// and responses arrive as `AppEvent` payloads.
     event_tx: mpsc::Sender<AppEvent>,
 }
 
 impl AgentAsTool {
+    #[must_use]
     pub fn new(name: &str, description: &str, event_tx: mpsc::Sender<AppEvent>) -> Self {
         Self {
             name: name.to_string(),
@@ -66,7 +63,7 @@ impl Tool for AgentAsTool {
     async fn execute(&self, input: Value, _root_path: &Path) -> ToolResult {
         let args: AgentToolArgs = match serde_json::from_value(input) {
             Ok(a) => a,
-            Err(e) => return ToolResult::error(format!("Invalid agent tool args: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid agent tool args: {e}")),
         };
 
         // Send the prompt as a user message through the event channel.

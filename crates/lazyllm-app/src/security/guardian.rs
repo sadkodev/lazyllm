@@ -4,6 +4,7 @@ pub struct Guardian;
 
 impl Guardian {
     /// Classifies a shell command by risk level.
+    #[must_use]
     pub fn classify_command(command: &str) -> RiskLevel {
         let cmd = command.trim().to_lowercase();
 

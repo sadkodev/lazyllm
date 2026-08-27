@@ -25,7 +25,7 @@ impl std::fmt::Display for ModelProvider {
             Self::OpenAI => "OpenAI",
             Self::Gemini => "Gemini",
         };
-        write!(f, "{}", s)
+        write!(f, "{s}")
     }
 }
 
@@ -51,6 +51,7 @@ pub struct Model {
 }
 
 impl Model {
+    #[must_use]
     pub fn default_model() -> Self {
         Self {
             name: "qwen3:latest".to_string(),
@@ -73,15 +74,19 @@ impl Model {
         })
     }
 
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
+    #[must_use]
     pub fn provider(&self) -> &ModelProvider {
         &self.provider
     }
+    #[must_use]
     pub fn temperature(&self) -> f32 {
         self.temperature
     }
+    #[must_use]
     pub fn max_tokens(&self) -> Option<u32> {
         self.max_tokens
     }

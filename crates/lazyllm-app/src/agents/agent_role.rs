@@ -45,11 +45,13 @@ impl AgentRole {
         self
     }
 
+    #[must_use]
     pub fn with_tools(mut self, tools: Vec<String>) -> Self {
         self.allowed_tools = tools;
         self
     }
 
+    #[must_use]
     pub fn with_max_depth(mut self, depth: u32) -> Self {
         self.max_depth = depth;
         self
@@ -64,6 +66,7 @@ impl AgentPipeline {
         }
     }
 
+    #[must_use]
     pub fn add_step(mut self, role: AgentRole) -> Self {
         self.steps.push(role);
         self

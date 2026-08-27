@@ -106,7 +106,7 @@ mod tests {
         assert!(inv.use_shell);
         assert_eq!(inv.argv[0], "sh");
         assert_eq!(inv.argv[1], "-c");
-        assert!(inv.argv[2].contains("|"));
+        assert!(inv.argv[2].contains('|'));
     }
 
     #[test]

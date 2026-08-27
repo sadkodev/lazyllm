@@ -66,6 +66,7 @@ impl Pipeline {
     }
 
     /// Get indices of steps whose dependencies are all satisfied
+    #[must_use]
     pub fn get_ready_step_indices(&self) -> Vec<usize> {
         let completed_ids: std::collections::HashSet<String> = self
             .steps
@@ -104,6 +105,7 @@ impl Pipeline {
         }
     }
 
+    #[must_use]
     pub fn is_complete(&self) -> bool {
         self.steps.iter().all(|s| {
             matches!(
@@ -113,19 +115,23 @@ impl Pipeline {
         })
     }
 
+    #[must_use]
     pub fn step_count(&self) -> usize {
         self.steps.len()
     }
 
+    #[must_use]
     pub fn completed_count(&self) -> usize {
         self.steps.iter().filter(|s| s.status == StepStatus::Done).count()
     }
 
+    #[must_use]
     pub fn failed_count(&self) -> usize {
         self.steps.iter().filter(|s| s.status == StepStatus::Failed).count()
     }
 
     /// Convert Plan to Pipeline (for backward compat)
+    #[must_use]
     pub fn from_plan(plan: &crate::plan::Plan) -> Self {
         let mut pipeline = Self::new(
             format!("plan_{}", chrono::Utc::now().timestamp()),

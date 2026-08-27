@@ -13,7 +13,6 @@
 use std::collections::HashMap;
 
 use lazyllm_core::chat::Chat;
-use lazyllm_core::events::AppEvent;
 use lazyllm_core::message::MessageRole;
 use lazyllm_storage::types::ChatRepository;
 use tracing::info;
@@ -30,6 +29,7 @@ pub struct ChatSessionService {
 }
 
 impl ChatSessionService {
+    #[must_use]
     pub fn new(chat_repository: Box<dyn ChatRepository + Send + Sync>) -> Self {
         Self {
             chats: HashMap::new(),
@@ -38,10 +38,12 @@ impl ChatSessionService {
         }
     }
 
+    #[must_use]
     pub fn active_chat_id(&self) -> Option<&String> {
         self.active_chat_id.as_ref()
     }
 
+    #[must_use]
     pub fn chats(&self) -> &HashMap<String, Chat> {
         &self.chats
     }
@@ -59,6 +61,7 @@ impl ChatSessionService {
         }
     }
 
+    #[must_use]
     pub fn list_chat_sessions(&self) -> Vec<String> {
         self.chats.keys().cloned().collect()
     }
@@ -91,8 +94,7 @@ impl ChatSessionService {
     ) -> Result<(), ChatServiceError> {
         if self.chats.contains_key(&id) {
             return Err(ChatServiceError::DomainError(format!(
-                "Chat session with ID {} already exists",
-                id
+                "Chat session with ID {id} already exists"
             )));
         }
         let mut new_chat = Chat::new(id.clone());
@@ -213,11 +215,10 @@ impl ChatSessionService {
     /// Update the model on the active chat (if any). Used when the user
     /// switches models and we want to keep the per-chat model in sync.
     pub fn set_active_chat_model(&mut self, model: &lazyllm_core::model::Model) {
-        if let Some(active_id) = self.active_chat_id.clone() {
-            if let Some(chat) = self.chats.get_mut(&active_id) {
+        if let Some(active_id) = self.active_chat_id.clone()
+            && let Some(chat) = self.chats.get_mut(&active_id) {
                 chat.set_model(model.clone());
             }
-        }
     }
 
 }

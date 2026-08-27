@@ -1,30 +1,23 @@
 use tracing::info;
 use futures::{Stream, StreamExt};
-use crate::prompt_builder::{compute_max_tokens, PromptBlocks};
-use std::collections::HashMap;
+use crate::prompt_builder::compute_max_tokens;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::fs;
 
 use lazyllm_llm::provider::LlmProvider;
-use crate::tool_executor::ToolExecutor;
 use lazyllm_tools::tool_server::ToolServerHandle;
 use crate::background::task::BgTask;
-use crate::background::embedder::OllamaEmbedder;
-use crate::background::retriever::RagRetriever;
-use crate::agent_router::{AgentRouter, PipelineType};
-use crate::pipeline_executor::PipelineExecutor;
-use crate::agent_loop::AgentLoop;
+use crate::agent_router::PipelineType;
 use lazyllm_core::chat::Chat;
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::model::Model;
 use lazyllm_core::agent::{Agent, AgentRegistry};
 use lazyllm_core::skill::{Skill, SkillRegistry, SkillInfo};
 use lazyllm_core::plan::Plan;
-use lazyllm_core::llm::{LlmMessage, ToolDefinition};
+use lazyllm_core::llm::ToolDefinition;
 use lazyllm_core::sandbox::Sandbox;
 use lazyllm_core::events::AppEvent;
-use lazyllm_core::permissions::ToolPermissions;
 use lazyllm_tools::tool_trait::Tool;
 use lazyllm_core::mode::AgentMode;
 
@@ -48,6 +41,7 @@ pub struct ChatService {
 }
 
 impl ChatService {
+    #[must_use]
     pub fn new(
         llm_provider: Box<dyn LlmProvider + Send + Sync>,
         chat_repository: Box<dyn lazyllm_storage::types::ChatRepository + Send + Sync>,
@@ -59,7 +53,7 @@ impl ChatService {
             sessions: crate::use_cases::chat::chat_session::ChatSessionService::new(chat_repository),
             root_path: root_path.clone(),
             prompt_builder: crate::use_cases::chat::prompt_builder::ConversationPromptBuilder::new(root_path.clone()),
-            tools: crate::use_cases::chat::tool_registry::ToolRegistry::new(root_path.clone()),
+            tools: crate::use_cases::chat::tool_registry::ToolRegistry::new(root_path),
             mcp: crate::use_cases::chat::mcp_coordinator::McpCoordinator::new(lazyllm_tools::tool_server::ToolServerHandle::empty()),
             agents: crate::use_cases::chat::agent_manager::AgentManager::new(),
             skills: crate::use_cases::chat::skill_registry::SkillRegistryWrapper::new(),
@@ -87,8 +81,10 @@ impl ChatService {
         self.multi_agent.enable(experimental, tool_exec);
     }
 
+    #[must_use]
     pub fn is_multi_agent_enabled(&self) -> bool { self.multi_agent.is_enabled() }
 
+    #[must_use]
     pub fn route_message(&self, user_message: &str) -> PipelineType { self.multi_agent.route_message(user_message) }
 
     pub(crate) fn index_message(&self, session_id: &str, role: MessageRole, content: &str, chat: &Chat) {
@@ -105,15 +101,21 @@ impl ChatService {
 
     pub fn enqueue_index(&self, task: BgTask) { self.background.enqueue(task); }
 
+    #[must_use]
     pub fn tools(&self) -> &Vec<Arc<dyn Tool>> { self.tools.tools() }
+    #[must_use]
     pub fn tool_server(&self) -> &ToolServerHandle { self.tools.server() }
 
+    #[must_use]
     pub fn mcp_tool_names_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<Vec<String>>> { self.mcp.tool_names_handle() }
 
+    #[must_use]
     pub fn mcp_servers_info(&self) -> Vec<lazyllm_core::events::McpServerItem> { self.mcp.servers_info() }
 
+    #[must_use]
     pub fn mcp_tool_names_list(&self) -> Vec<String> { self.mcp.tool_names_list() }
 
+    #[must_use]
     pub fn mcp_tool_count(&self) -> usize { self.mcp.tool_count() }
 
     pub fn set_mcp_configs(&self, configs: Vec<crate::config::mcp_config::McpServerConfig>) { self.mcp.set_configs(configs); }
@@ -132,12 +134,16 @@ impl ChatService {
 
     pub fn clear_active_agent(&mut self) { self.agents.clear_active_agent(); }
 
+    #[must_use]
     pub fn active_agent(&self) -> Option<&Agent> { self.agents.active_agent() }
 
+    #[must_use]
     pub fn list_agents(&self) -> Vec<&Agent> { self.agents.list_agents() }
 
+    #[must_use]
     pub fn agent_registry(&self) -> &AgentRegistry { self.agents.registry() }
 
+    #[must_use]
     pub fn agent_count_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<usize>> { self.agents.count_handle() }
 
     pub fn refresh_agent_count(&self) { self.agents.refresh_count(); }
@@ -154,6 +160,7 @@ impl ChatService {
         Ok(())
     }
 
+    #[must_use]
     pub fn skill_registry(&self) -> std::sync::Arc<tokio::sync::RwLock<SkillRegistry>> {
         // Returns the Arc handle directly. Callers used to receive
         // `&Arc<RwLock<...>>` and chained `.try_read()` on it; auto-deref
@@ -161,12 +168,16 @@ impl ChatService {
         self.skills.handle()
     }
 
+    #[must_use]
     pub fn skill_registry_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<SkillRegistry>> { self.skills.handle() }
 
+    #[must_use]
     pub fn list_skills(&self) -> Vec<Skill> { self.skills.list() }
 
+    #[must_use]
     pub fn skill_infos(&self) -> Vec<SkillInfo> { self.skills.infos() }
 
+    #[must_use]
     pub fn skill_count_handle(&self) -> std::sync::Arc<tokio::sync::RwLock<usize>> { self.skills.count_handle() }
 
     pub fn refresh_skill_count(&self) { self.skills.refresh_count(); }
@@ -175,6 +186,7 @@ impl ChatService {
 
     pub fn set_plan(&mut self, plan: Plan) { self.plans.set(plan); }
 
+    #[must_use]
     pub fn get_plan(&self) -> Option<&Plan> { self.plans.get() }
 
     pub fn clear_plan(&mut self) { self.plans.clear(); }
@@ -193,12 +205,15 @@ impl ChatService {
     }
 
     /// List all registered provider names.
+    #[must_use]
     pub fn provider_names(&self) -> Vec<&String> { self.llm.provider_names() }
 
     /// Return the name of the currently active provider.
+    #[must_use]
     pub fn llm_provider_name(&self) -> &str { self.llm.provider_name() }
 
     /// Return how many providers are registered.
+    #[must_use]
     pub fn provider_count(&self) -> usize { self.llm.provider_count() }
 
     pub async fn initialize(&mut self) -> Result<(), ChatServiceError> {
@@ -212,16 +227,13 @@ impl ChatService {
         let mut attachments = String::new();
 
         for word in content.split_whitespace() {
-            if let Some(path_str) = word.strip_prefix('@') {
-                if let Ok(safe_path) = Sandbox::resolve_safe_path(&self.root_path, path_str) {
-                    if let Ok(file_content) = fs::read_to_string(&safe_path).await {
+            if let Some(path_str) = word.strip_prefix('@')
+                && let Ok(safe_path) = Sandbox::resolve_safe_path(&self.root_path, path_str)
+                    && let Ok(file_content) = fs::read_to_string(&safe_path).await {
                         attachments.push_str(&format!(
-                            "\n\n<file_attachment path=\"{}\">\n{}\n</file_attachment>",
-                            path_str, file_content
+                            "\n\n<file_attachment path=\"{path_str}\">\n{file_content}\n</file_attachment>"
                         ));
                     }
-                }
-            }
         }
 
         if !attachments.is_empty() {
@@ -242,10 +254,11 @@ impl ChatService {
 
     pub fn get_active_chat(&self) -> Result<&Chat, ChatServiceError> { self.sessions.get_active_chat() }
 
+    #[must_use]
     pub fn list_chat_sessions(&self) -> Vec<String> { self.sessions.list_chat_sessions() }
 
     pub async fn list_models_detailed(&self) -> Result<Vec<lazyllm_core::events::ModelInfo>, ChatServiceError> {
-        Ok(self.llm.list_models_detailed().await?)
+        self.llm.list_models_detailed().await
     }
 
     pub(crate) async fn build_conversation_messages(
@@ -268,7 +281,7 @@ impl ChatService {
     }
     /// Sends a user message and streams the LLM response.
     /// Returns a stream of content strings for backward compatibility with
-    /// internal callers (analyze_text, plan, agents).
+    /// internal callers (`analyze_text`, plan, agents).
     pub async fn send_message_stream(
         &mut self,
         content: impl Into<String>,
@@ -298,27 +311,25 @@ impl ChatService {
 
         self.index_message(&active_id, role.clone(), &original_content, &active_chat);
 
-        if role == MessageRole::User {
-            if self.rag.is_enabled() {
+        if role == MessageRole::User
+            && self.rag.is_enabled() {
                 tracing::info!("RAG_RETRIEVE | user_message_chars={}", original_content.len());
             }
-        }
 
         let (mut messages, system_tokens) = self.build_conversation_messages(&active_chat, AgentMode::None).await?;
         self.last_system_prompt_tokens = system_tokens;
 
         if role == MessageRole::User {
             let processed_content = self.process_mentions(&original_content).await;
-            if let Some(last) = messages.last_mut() {
-                if last.role == MessageRole::User {
+            if let Some(last) = messages.last_mut()
+                && last.role == MessageRole::User {
                     last.content = processed_content;
                 }
-            }
         }
 
         let model_name = self.llm.current_model().name().to_string();
         let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
-        let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
+        let _is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b");
         let context_limit = self.llm.context_limit();
         let _system_prompt_tokens = self.last_system_prompt_tokens;
         let max_tokens = compute_max_tokens(&messages, context_limit);
@@ -376,8 +387,8 @@ impl ChatService {
 
 
 
-    /// Run a simple chat completion — no tools, no agent_loop.
-    /// Delegates to chat_session_orchestrator — logic lives there.
+    /// Run a simple chat completion — no tools, no `agent_loop`.
+    /// Delegates to `chat_session_orchestrator` — logic lives there.
     pub async fn run_chat(
         &mut self,
         user_content: &str,
@@ -389,6 +400,7 @@ impl ChatService {
     /// Execute a tool by name directly (for manual/user-approved actions).
     pub async fn execute_tool_by_name(&self, tool_name: &str, input: &str) -> Option<lazyllm_tools::tool_trait::ToolResult> { self.tools.execute_by_name(tool_name, input).await }
 
+    #[must_use]
     pub fn get_tool_definitions(&self) -> Vec<ToolDefinition> { self.tools.definitions() }
 
     /// Finalize AI response — strips thinking blocks, persists to chat.
@@ -408,8 +420,10 @@ impl ChatService {
         self.sessions.set_active_chat_model(&model);
     }
 
+    #[must_use]
     pub fn current_model(&self) -> &Model { self.llm.current_model() }
 
+    #[must_use]
     pub fn get_context_limit(&self) -> usize { self.llm.context_limit() }
 
     pub async fn warm_cache(&self) { self.llm.warm_cache().await; }
@@ -418,8 +432,7 @@ impl ChatService {
         let _model = self.llm.secondary_model().unwrap_or_else(|| self.llm.current_model());
         
         let prompt = format!(
-            "Instruction: {}\n\nText to analyze:\n---\n{}\n---",
-            instruction, text
+            "Instruction: {instruction}\n\nText to analyze:\n---\n{text}\n---"
         );
 
         let request = lazyllm_core::llm::LlmRequest {
@@ -458,10 +471,10 @@ impl ChatService {
         let planning_prompt = format!(
             r#"You are an AI orchestrator. The user wants to achieve this goal:
 
-"{}"
+"{goal}"
 
 Available tools:
-- {}
+- {tools_desc}
 
 Create a concrete execution plan. Output ONLY a JSON object in this exact format (no markdown, no explanation):
 
@@ -474,8 +487,7 @@ Rules:
 - "depends_on" is an array of step IDs that must finish before this step runs. Use [] if independent.
 - Keep the plan to 3-7 steps.
 - thought_process must explain the strategy.
-"#,
-            goal, tools_desc
+"#
         );
 
         let request = lazyllm_core::llm::LlmRequest {
@@ -516,7 +528,7 @@ Rules:
         struct RawStep { id: String, description: String, #[serde(default)] tool: Option<String>, reasoning: String, #[serde(default)] depends_on: Vec<String> }
 
         let raw: RawPlan = serde_json::from_str(clean_json)
-            .map_err(|e| ChatServiceError::DomainError(format!("Plan parse error: {}", e)))?;
+            .map_err(|e| ChatServiceError::DomainError(format!("Plan parse error: {e}")))?;
 
         let mut plan = Plan::new(goal.to_string(), raw.thought_process);
         for s in raw.steps {

@@ -13,7 +13,7 @@ use lazyllm_core::mode::AgentMode;
 use lazyllm_core::permissions::ToolPermissions;
 use crate::agent_hook::{AgentHook, HookAction, ChunkHookAction, ToolHookAction, ResultHookAction};
 use crate::agents::critic::CriticAgent;
-use crate::loop_guard::{LoopGuard, LoopCheck};
+use crate::loop_guard::LoopGuard;
 use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -38,6 +38,7 @@ pub struct AgentLoop {
 }
 
 impl AgentLoop {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             max_iterations: MAX_TOOL_ITERATIONS,
@@ -66,7 +67,7 @@ impl AgentLoop {
         self
     }
 
-    /// Enable CriticAgent validation with up to `max_retries` re-runs on failure.
+    /// Enable `CriticAgent` validation with up to `max_retries` re-runs on failure.
     pub fn with_critic(mut self, max_retries: u32) -> Self {
         self.critic_enabled = true;
         self.max_critic_retries = max_retries;
@@ -80,7 +81,7 @@ impl AgentLoop {
         self
     }
 
-    /// Wire a CancellationToken so the loop can be aborted externally
+    /// Wire a `CancellationToken` so the loop can be aborted externally
     /// (e.g. user closes the app, presses Esc, or a parent task is cancelled).
     /// The token is checked at the start of each iteration.
     pub fn with_cancel_token(mut self, token: CancellationToken) -> Self {
@@ -136,7 +137,7 @@ impl AgentLoop {
         let tool_definitions: Vec<ToolDefinition> = match allowed_tools {
             Some(allowed) => {
                 let allowed_set: std::collections::HashSet<&str> =
-                    allowed.iter().map(|s| s.as_str()).collect();
+                    allowed.iter().map(std::string::String::as_str).collect();
                 tool_definitions.iter()
                     .filter(|t| allowed_set.contains(t.name.as_str()))
                     .cloned()
@@ -172,19 +173,17 @@ impl AgentLoop {
 
         for iteration in 0..self.max_iterations {
             // Check cancellation token at the start of each iteration (Riesgo #1)
-            if let Some(ref token) = self.cancel_token {
-                if token.is_cancelled() {
+            if let Some(ref token) = self.cancel_token
+                && token.is_cancelled() {
                     info!("AGENT_LOOP | cancelled at iter={}, accepting current content", iteration);
                     break;
                 }
-            }
 
-            if let Some(ref hook) = self.hook {
-                if let HookAction::Terminate { reason } = hook.on_start_iteration(iteration, &final_content, &[]) {
+            if let Some(ref hook) = self.hook
+                && let HookAction::Terminate { reason } = hook.on_start_iteration(iteration, &final_content, &[]) {
                     warn!("AGENT_LOOP | hook terminated at iteration={}: {}", iteration, reason);
                     break;
                 }
-            }
 
             // Fix 3: Compact old tool results in work to prevent context bloat.
             // Keep last 6 messages at full fidelity; truncate older Tool messages to ~150 chars.
@@ -202,7 +201,7 @@ impl AgentLoop {
                 messages: chat_history.iter().chain(work.iter()).cloned().collect(),
                 max_tokens: self.max_tokens_per_iteration,
                 temperature: 0.3,
-                tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions.to_vec()) },
+                tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions.clone()) },
                 tool_choice: None,
             thinking: true,
             };
@@ -257,22 +256,18 @@ impl AgentLoop {
             }
 
             // Stream error with nothing recovered — fatal
-            if let Some(_err) = partial_error {
-                if iteration_content.is_empty() && iteration_tool_calls.is_empty() {
+            if let Some(_err) = partial_error
+                && iteration_content.is_empty() && iteration_tool_calls.is_empty() {
                     return Err(LlmError::Transient("Stream error with no content or tool calls received".into()));
                 }
-            }
 
             // ── CostGuard: check total token budget ──
             if let Some(budget) = self.max_total_tokens {
                 let total = total_input_tokens + total_output_tokens;
                 if total > budget {
                     warn!("AGENT_LOOP_BUDGET_EXCEEDED | total={} | budget={}", total, budget);
-                    final_content = format!("[BudgetExceeded] Token budget exhausted ({} > {}). Forcing final summary.", total, budget);
-                    match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
-                        Ok(summary) => { final_content = summary; }
-                        Err(_) => {}
-                    }
+                    final_content = format!("[BudgetExceeded] Token budget exhausted ({total} > {budget}). Forcing final summary.");
+                    if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
                     return Ok(AgentLoopResult {
                         content: final_content,
                         messages: std::mem::take(work),
@@ -333,10 +328,7 @@ impl AgentLoop {
                     // After 2 corrections, accept that this model can't use tools
                     // and let it summarize. Better to give a text answer than loop.
                     info!("AGENT_LOOP | text simulation persists after 2 corrections, accepting summary");
-                    match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
-                        Ok(summary) => { final_content = summary; }
-                        Err(_) => {}
-                    }
+                    if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
                     break;
                 } else {
                     // Sub-fix A: when the model responds with text but no tool calls
@@ -370,10 +362,9 @@ impl AgentLoop {
                     continue;
                 }
 
-            } else {
-                // Reset counter when model actually uses tools
-                text_only_count = 0;
             }
+            // Reset counter when model actually uses tools
+            text_only_count = 0;
 
             // Loop detection: record fingerprints FIRST, then check
             let mut loop_calls: Vec<usize> = Vec::new();
@@ -432,10 +423,7 @@ impl AgentLoop {
                     });
                     // Force summary now — break the loop, don't let the model keep exploring
                     info!("AGENT_LOOP | plan mode force-stop at iteration={}", iteration);
-                    match Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await {
-                        Ok(summary) => { final_content = summary; }
-                        Err(_) => {}
-                    }
+                    if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
                     break;
                 }
             }
@@ -529,7 +517,7 @@ impl AgentLoop {
                         work.push(LlmMessage {
                             role: MessageRole::Tool,
                             // Truncate before adding to LLM context (Riesgo #5)
-                            content: if !is_error { Self::truncate_tool_result(&full) } else { Self::truncate_tool_result(&result.output) },
+                            content: if is_error { Self::truncate_tool_result(&result.output) } else { Self::truncate_tool_result(&full) },
                             tool_call_id: Some(real_call_id),
                             tool_name: Some(name.clone()),
                             tool_calls: None,
@@ -584,8 +572,7 @@ impl AgentLoop {
             for call in &writes {
                 // Permission check for write operations
                 let tool_risk = tool_executor.find_tool(&call.name)
-                    .map(|t| t.risk_level())
-                    .unwrap_or(RiskLevel::High);
+                    .map_or(RiskLevel::High, |t| t.risk_level());
 
                 // Permission required only for tools that modify files.
                 // shell_command has its own internal Guardian that blocks
@@ -646,8 +633,8 @@ impl AgentLoop {
                                     "AGENT_PERMISSION_RESOLVED | tool={} | allowed={} | remember={}",
                                     call.name, response.allowed, response.remember
                                 );
-                                if response.remember {
-                                    if let Some(ref perms) = tool_permissions {
+                                if response.remember
+                                    && let Some(ref perms) = tool_permissions {
                                         let mut guard = perms.lock().await;
                                         if response.allowed {
                                             guard.allow_always(&call.name);
@@ -655,7 +642,6 @@ impl AgentLoop {
                                             guard.deny_always(&call.name);
                                         }
                                     }
-                                }
                                 if !response.allowed {
                                     let _ = event_tx.send(AppEvent::AgentLoopToolResult {
                                         tool_name: call.name.clone(),
@@ -748,13 +734,10 @@ impl AgentLoop {
                 let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
 
                 let full_output = result.as_ref().map(|r| r.output.clone()).unwrap_or_default();
-                let (output, is_error) = match result {
-                    Some(r) => (Self::truncate_tool_result(&r.output), r.is_error),
-                    None => {
-                        let available = tool_definitions.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
-                        let msg = format!("Tool '{}' is not available. Available tools: {}", call.name, available);
-                        (msg, true)
-                    }
+                let (output, is_error) = if let Some(r) = result { (Self::truncate_tool_result(&r.output), r.is_error) } else {
+                    let available = tool_definitions.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
+                    let msg = format!("Tool '{}' is not available. Available tools: {}", call.name, available);
+                    (msg, true)
                 };
 
                 // Git diff for write/replace
@@ -781,7 +764,7 @@ impl AgentLoop {
 
                 // Truncate agent_content for LLM context (Riesgo #5).
 // The full output is still available in the event_tx send above for UI display.
-let agent_content = if !is_error { Self::truncate_tool_result(&full_output) } else { output };
+let agent_content = if is_error { output } else { Self::truncate_tool_result(&full_output) };
 
                 // ── LoopGuard: register write-tool execution ──
                 {
@@ -958,8 +941,8 @@ let agent_content = if !is_error { Self::truncate_tool_result(&full_output) } el
         }
     }
 
-    /// Compact the work history if it grows beyond COMPACT_THRESHOLD.
-    /// Keeps the first KEEP_RECENT messages and replaces the older ones
+    /// Compact the work history if it grows beyond `COMPACT_THRESHOLD`.
+    /// Keeps the first `KEEP_RECENT` messages and replaces the older ones
     /// with a single summary message generated by the LLM. (Riesgo #6)
     async fn compact_history_if_needed(
         &self,
@@ -1001,13 +984,13 @@ let agent_content = if !is_error { Self::truncate_tool_result(&full_output) } el
                 } else {
                     m.content.clone()
                 };
-                Some(format!("{}: {}", role, content_preview))
+                Some(format!("{role}: {content_preview}"))
             })
             .collect::<Vec<_>>()
             .join("\n");
         summary_messages.push(LlmMessage {
             role: MessageRole::User,
-            content: format!("Conversation to summarize:\n\n{}", formatted),
+            content: format!("Conversation to summarize:\n\n{formatted}"),
             tool_call_id: None,
             tool_name: None,
             tool_calls: None,
@@ -1028,11 +1011,10 @@ let agent_content = if !is_error { Self::truncate_tool_result(&full_output) } el
                 let mut stream = Box::pin(stream);
                 let mut buf = String::new();
                 while let Some(chunk_result) = stream.next().await {
-                    if let Ok(chunk) = chunk_result {
-                        if !chunk.content.is_empty() {
+                    if let Ok(chunk) = chunk_result
+                        && !chunk.content.is_empty() {
                             buf.push_str(&chunk.content);
                         }
-                    }
                 }
                 buf
             }

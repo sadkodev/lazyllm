@@ -14,6 +14,7 @@ pub struct BackgroundTaskQueue {
 }
 
 impl BackgroundTaskQueue {
+    #[must_use]
     pub fn new() -> Self {
         Self { tx: None, user_profile_ctx: None }
     }
@@ -22,6 +23,7 @@ impl BackgroundTaskQueue {
         self.tx = Some(tx);
     }
 
+    #[must_use]
     pub fn tx(&self) -> Option<&mpsc::Sender<BgTask>> {
         self.tx.as_ref()
     }
@@ -36,6 +38,7 @@ impl BackgroundTaskQueue {
         self.user_profile_ctx = Some(ctx);
     }
 
+    #[must_use]
     pub fn user_profile_ctx(&self) -> Option<&str> {
         self.user_profile_ctx.as_deref()
     }

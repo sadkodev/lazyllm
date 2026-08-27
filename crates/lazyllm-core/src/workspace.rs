@@ -54,13 +54,13 @@ impl WorkspaceState {
     }
 
     /// Load from disk or create fresh.
+    #[must_use]
     pub fn load_or_default() -> Self {
         let path = Self::config_path();
-        if let Ok(data) = std::fs::read_to_string(&path) {
-            if let Ok(state) = serde_json::from_str::<Self>(&data) {
+        if let Ok(data) = std::fs::read_to_string(&path)
+            && let Ok(state) = serde_json::from_str::<Self>(&data) {
                 return state;
             }
-        }
         // If can't load, create a default and save it.
         let state = Self::default();
         let _ = state.save();
@@ -77,6 +77,7 @@ impl WorkspaceState {
     }
 
     /// Get the active workspace info.
+    #[must_use]
     pub fn active_workspace(&self) -> &WorkspaceInfo {
         self.workspaces
             .get(&self.active)
@@ -84,6 +85,7 @@ impl WorkspaceState {
     }
 
     /// Get active workspace name.
+    #[must_use]
     pub fn active_name(&self) -> &str {
         &self.active
     }
@@ -124,6 +126,7 @@ impl WorkspaceState {
     }
 
     /// Directory path for the active workspace's DB.
+    #[must_use]
     pub fn active_db_dir() -> PathBuf {
         match Self::config_path().parent() {
             Some(p) => p.join("workspaces"),
@@ -132,11 +135,13 @@ impl WorkspaceState {
     }
 
     /// DB path for a named workspace: ~/.config/lazyllm/workspaces/{name}/sessions.db
+    #[must_use]
     pub fn db_path_for(name: &str) -> PathBuf {
         Self::active_db_dir().join(name).join("sessions.db")
     }
 
     /// DB path for the active workspace.
+    #[must_use]
     pub fn active_db_path(&self) -> PathBuf {
         Self::db_path_for(&self.active)
     }
@@ -144,12 +149,12 @@ impl WorkspaceState {
 
 /// Derive a workspace name from a directory path.
 /// E.g. "/mnt/nvme-1/labs/lazyllm" → "lazyllm"
+#[must_use]
 pub fn dir_to_name(dir: &str) -> String {
     std::path::Path::new(dir)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("default")
         .to_lowercase()
-        .replace(' ', "_")
-        .replace('.', "_")
+        .replace([' ', '.'], "_")
 }

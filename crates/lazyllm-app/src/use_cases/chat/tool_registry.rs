@@ -18,6 +18,7 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
+    #[must_use]
     pub fn new(root_path: PathBuf) -> Self {
         Self {
             executor: ToolExecutor::new(root_path),
@@ -33,21 +34,25 @@ impl ToolRegistry {
         tokio::spawn(async move { handle.add_tool(tool).await });
     }
 
+    #[must_use]
     pub fn tools(&self) -> &Vec<Arc<dyn Tool>> {
         self.executor.tools()
     }
 
+    #[must_use]
     pub fn server(&self) -> &ToolServerHandle {
         &self.server
     }
 
-    /// Borrow the executor. Used by orchestrators (agent_loop) that need to
+    /// Borrow the executor. Used by orchestrators (`agent_loop`) that need to
     /// dispatch tool calls directly.
+    #[must_use]
     pub fn executor(&self) -> &ToolExecutor {
         &self.executor
     }
 
     /// Build tool definitions for the LLM tool-calling API.
+    #[must_use]
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         self.executor
             .tools()
@@ -71,6 +76,7 @@ impl ToolRegistry {
         self.executor.execute_single(tool_name, parsed_input, None).await
     }
 
+    #[must_use]
     pub fn clone_executor(&self) -> Arc<ToolExecutor> {
         Arc::new(self.executor.clone())
     }

@@ -1,7 +1,7 @@
-//! Tasks tool — agent sub-task tracking, similar to Claude Code's TodoWrite.
+//! Tasks tool — agent sub-task tracking, similar to Claude Code's `TodoWrite`.
 //!
 //! The model uses this tool to plan and track multi-step work. Each task
-//! has a `content` (description) and a `status` (pending/in_progress/completed).
+//! has a `content` (description) and a `status` (`pending/in_progress/completed`).
 //! The tool is in-memory only — state is lost when the process restarts.
 
 use async_trait::async_trait;
@@ -62,11 +62,12 @@ impl TaskStore {
             .tasks
             .iter_mut()
             .find(|t| t.id == id)
-            .ok_or_else(|| format!("Task {} not found", id))?;
+            .ok_or_else(|| format!("Task {id} not found"))?;
         task.status = status;
         Ok(())
     }
 
+    #[must_use]
     pub fn list(&self) -> &[Task] {
         &self.tasks
     }
@@ -76,6 +77,7 @@ impl TaskStore {
         self.next_id = 0;
     }
 
+    #[must_use]
     pub fn render(&self) -> String {
         if self.tasks.is_empty() {
             return "No tasks yet. Use action=\"add\" to create tasks.".to_string();
@@ -123,12 +125,14 @@ pub struct TasksTool {
 }
 
 impl TasksTool {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             store: Arc::new(RwLock::new(TaskStore::default())),
         }
     }
 
+    #[must_use]
     pub fn shared_store(&self) -> Arc<RwLock<TaskStore>> {
         self.store.clone()
     }
@@ -142,11 +146,11 @@ impl Default for TasksTool {
 
 #[async_trait]
 impl Tool for TasksTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "tasks"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Manage a sub-task list to track progress on multi-step work. \
          Use action='add' to create tasks, 'update' to change status \
          (pending/in_progress/completed), 'list' to see current state, \
@@ -233,7 +237,7 @@ impl Tool for TasksTool {
                 ToolResult::success(store.render())
             }
             "update" => {
-                let id = match input.get("task_id").and_then(|v| v.as_u64()) {
+                let id = match input.get("task_id").and_then(serde_json::Value::as_u64) {
                     Some(i) => i as u32,
                     None => return ToolResult::error("'update' action requires 'task_id'"),
                 };
@@ -247,8 +251,7 @@ impl Tool for TasksTool {
                     "completed" => TaskStatus::Completed,
                     other => {
                         return ToolResult::error(format!(
-                            "Invalid status '{}'. Use pending/in_progress/completed",
-                            other
+                            "Invalid status '{other}'. Use pending/in_progress/completed"
                         ))
                     }
                 };
@@ -263,8 +266,7 @@ impl Tool for TasksTool {
                 ToolResult::success("Task list cleared.".to_string())
             }
             other => ToolResult::error(format!(
-                "Unknown action '{}'. Use add/update/list/clear",
-                other
+                "Unknown action '{other}'. Use add/update/list/clear"
             )),
         }
     }
