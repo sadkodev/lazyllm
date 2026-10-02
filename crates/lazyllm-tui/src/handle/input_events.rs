@@ -20,6 +20,11 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
         return result;
     }
 
+    // Scrollable popup views (Help, Secondary, Shell) — scroll + Esc
+    if let Some(result) = input_normal_keys::handle_popup_scroll_keys(tui, key) {
+        return result;
+    }
+
     if let Some(result) = input_popup_keys::handle_mcp_popup_keys(tui, key) {
         return result;
     }

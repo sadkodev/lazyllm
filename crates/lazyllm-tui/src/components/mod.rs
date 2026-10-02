@@ -23,6 +23,7 @@ pub mod markdown;
 pub mod mcp_picker;
 pub mod model_picker;
 pub mod permission_bar;
+pub mod popup;
 pub mod session_picker;
 pub mod shortcut_picker;
 pub mod theme_tokens;

@@ -70,6 +70,7 @@ pub struct Tui {
     pub(crate) last_tool_output: String,
     pub(crate) last_tool_call_hash: String,
     pub(crate) repetition_count: usize,
+    pub(crate) popup_scroll: usize,
     pub(crate) shortcut_picker: ShortcutPicker,
     pub(crate) config_repo: FileConfigRepository,
     pub pending_tool_input: Option<String>,
@@ -237,6 +238,7 @@ impl Tui {
             last_tool_output: String::new(),
             last_tool_call_hash: String::new(),
             repetition_count: 0,
+            popup_scroll: 0,
             shortcut_picker: ShortcutPicker::new(),
             agent_ctx: agent_ctx.clone(),
             shared_tx: Some(shared_tx.clone()),
@@ -391,7 +393,10 @@ impl Tui {
                     }
                 }
                 View::Help => {
-                    LayoutManager::render_help_screen(f, Self::get_help_text());
+                    {
+                        let input_rows = input_area.desired_height() + 3;
+                        LayoutManager::render_help_screen(f, Self::get_help_text(), input_rows, self.popup_scroll);
+                    }
                 }
                 View::WithPopup(popup_type) => {
                     if popup_type == "model_picker" {
@@ -404,7 +409,8 @@ impl Tui {
                             thinking_bar,
                             chat_width,
                         );
-                        self.model_picker.render(f, f.area());
+                        let input_rows = input_area.desired_height() + 3;
+                        self.model_picker.render(f, f.area(), input_rows);
                     } else if popup_type == "action_menu" {
                         LayoutManager::render_main_ui(
                             f,
@@ -416,7 +422,7 @@ impl Tui {
                             chat_width,
                         );
                         self.action_menu
-                            .render(f, f.area(), &self.global_config.ui.icons);
+                            .render(f, f.area(), &self.global_config.ui.icons, input_area.desired_height() + 3);
                     } else if popup_type == "search" {
                         LayoutManager::render_main_ui(
                             f,
@@ -437,6 +443,7 @@ impl Tui {
                             thinking_bar,
                             " AI Explanation (Parallel) ",
                             &self.explanation_buffer,
+                            self.popup_scroll,
                         );
                     } else if popup_type == "sessions" {
                         LayoutManager::render_main_ui(
@@ -449,7 +456,7 @@ impl Tui {
                             chat_width,
                         );
                         self.session_picker
-                            .render(f, f.area(), &self.status_bar.theme);
+                            .render(f, f.area(), &self.status_bar.theme, input_area.desired_height() + 3);
                     } else if popup_type == "mcp_list" {
                         LayoutManager::render_main_ui(
                             f,
@@ -460,7 +467,7 @@ impl Tui {
                             thinking_bar,
                             chat_width,
                         );
-                        self.mcp_picker.render(f, f.area(), &self.status_bar.theme);
+                        self.mcp_picker.render(f, f.area(), &self.status_bar.theme, input_area.desired_height() + 3);
                     } else {
                         LayoutManager::render_secondary_view(
                             f,
@@ -471,6 +478,7 @@ impl Tui {
                             thinking_bar,
                             "Info",
                             &popup_type,
+                            self.popup_scroll,
                         );
                     }
                 }
@@ -484,6 +492,7 @@ impl Tui {
                         thinking_bar,
                         &title,
                         &content,
+                        self.popup_scroll,
                     );
                 }
                 View::SessionList => {
@@ -497,7 +506,7 @@ impl Tui {
                         chat_width,
                     );
                     self.session_picker
-                        .render(f, f.area(), &self.status_bar.theme);
+                        .render(f, f.area(), &self.status_bar.theme, input_area.desired_height() + 3);
                 }
                 View::Shell(content) => {
                     LayoutManager::render_secondary_view(
@@ -507,8 +516,9 @@ impl Tui {
                         header,
                         status_bar,
                         thinking_bar,
-                        " Interactive Shell Output (ESC to close) ",
+                        " Interactive Shell Output ",
                         &content,
+                        self.popup_scroll,
                     );
                 }
                 View::Watch => {
@@ -532,11 +542,13 @@ impl Tui {
                         thinking_bar,
                         chat_width,
                     );
+                    let input_rows = input_area.desired_height() + 3;
                     LayoutManager::render_confirmation_popup(
                         f,
                         self.pending_tool_input.as_ref(),
                         &tool_name,
                         f.area(),
+                        input_rows,
                     );
                 }
                 View::PermissionPrompt => {
@@ -550,14 +562,8 @@ impl Tui {
                         chat_width,
                     );
                     if let Some(ref perm_bar) = self.permission_bar {
-                        let bar_height = PermissionBar::desired_height();
-                        let area = Rect {
-                            x: 1,
-                            y: f.area().height.saturating_sub(bar_height + 2),
-                            width: f.area().width.saturating_sub(2),
-                            height: bar_height,
-                        };
-                        perm_bar.render(f, area);
+                        let input_rows = input_area.desired_height() + 3;
+                        perm_bar.render(f, f.area(), input_rows);
                     }
                 }
                 View::ShortcutEditor => {
@@ -578,6 +584,7 @@ impl Tui {
                         &self.status_bar.theme,
                         &self.status_bar.icons,
                         &bindings,
+                        input_area.desired_height() + 3,
                     );
                 }
                 View::AgentActionPopup => {
@@ -596,29 +603,16 @@ impl Tui {
                         f, input_area, chat_area, header, status_bar, thinking_bar,
                         chat_width,
                     );
-                    let area = crate::components::centered_rect(50, 30, f.area());
-                    f.render_widget(ratatui::widgets::Clear, area);
-                    let block = ratatui::widgets::Block::default()
-                        .title(" Quit LazyLLM? ")
-                        .borders(ratatui::widgets::Borders::ALL)
-                        .border_style(ratatui::style::Style::default().fg(ratatui::style::Color::Red));
-                    let inner = block.inner(area);
-                    f.render_widget(&block, area);
-                    let chunks = ratatui::layout::Layout::default()
-                        .direction(ratatui::layout::Direction::Vertical)
-                        .constraints([
-                            ratatui::layout::Constraint::Min(1),
-                            ratatui::layout::Constraint::Length(1),
-                        ])
-                        .split(inner);
-                    let question = ratatui::widgets::Paragraph::new("Are you sure you want to quit?")
-                        .alignment(ratatui::layout::Alignment::Center)
-                        .style(ratatui::style::Style::default().fg(ratatui::style::Color::White));
-                    f.render_widget(question, chunks[0]);
-                    let hint = ratatui::widgets::Paragraph::new(" [y] Yes, quit | [n/Esc] Cancel ")
-                        .alignment(ratatui::layout::Alignment::Center)
-                        .style(ratatui::style::Style::default().fg(ratatui::style::Color::Yellow));
-                    f.render_widget(hint, chunks[1]);
+                    {
+                        let input_rows = input_area.desired_height() + 3;
+                        let inner = crate::components::popup::PopupFrame::new("Quit LazyLLM?")
+                            .with_hint(" [y] Yes, quit | [n/Esc] Cancel ")
+                            .render(f, f.area(), input_rows);
+                        let question = ratatui::widgets::Paragraph::new("Are you sure you want to quit?")
+                            .alignment(ratatui::layout::Alignment::Center)
+                            .style(ratatui::style::Style::default().fg(ratatui::style::Color::White).bg(ratatui::style::Color::Black));
+                        f.render_widget(question, inner);
+                    }
                 }
             }
         })?;
@@ -913,7 +907,7 @@ impl Tui {
         self.status_bar.mode = self.input_area.input_mode();
     }
 
-    fn get_help_text() -> &'static str {
+    pub(crate) fn get_help_text() -> &'static str {
         "LazyLLM Help
 ============================================================
 LazyLLM is a terminal-based interface for local LLMs.

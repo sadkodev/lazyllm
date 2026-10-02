@@ -1,6 +1,5 @@
 use lazyllm_core::session::Session;
 use lazyllm_core::theme::Theme;
-use crate::components::centered_rect;
 
 use ratatui::{
     Frame,
@@ -33,21 +32,16 @@ impl SessionPicker {
         self.scroll_offset = 0;
     }
 
-    pub fn render(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
+    pub fn render(&mut self, f: &mut Frame, area: Rect, theme: &Theme, input_rows: u16) {
         if area.height < 8 || area.width < 50 {
             return;
         }
 
-        let picker_area = centered_rect(70, 70, area);
-        let border_color = Theme::to_ratatui_color(theme.colors.border);
-        f.render_widget(Clear, picker_area);
+        let inner = super::popup::PopupFrame::new("Sessions")
+            .with_hint(" ↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close ")
+            .render(f, area, input_rows);
 
-        let title = Line::from(" Sessions ")
-            .style(Style::default().fg(Theme::to_ratatui_color(theme.colors.accent_primary)));
-
-        let visible_count = (picker_area.height as usize - 4)
-            .min(self.max_visible)
-            .max(5);
+        let visible_count = (inner.height as usize).min(self.max_visible).max(5);
         let visible_sessions: Vec<_> = self
             .sessions
             .iter()
@@ -62,30 +56,16 @@ impl SessionPicker {
             .collect();
 
         let list = List::new(visible_sessions)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(border_color))
-                    .title(title)
-                    .title_style(
-                        Style::default().fg(Theme::to_ratatui_color(theme.colors.accent_primary)),
-                    ),
-            )
             .highlight_style(
                 Style::default()
                     .bg(Color::Rgb(40, 50, 70))
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol(crate::icons::ICON_CURSOR);
+            .highlight_symbol(crate::icons::ICON_CURSOR)
+            .style(Style::default().bg(Color::Black));
 
-        f.render_widget(list, picker_area);
-
-        super::footer_hint::render_footer_hint(
-            f, area, picker_area,
-            " ↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close ",
-            Theme::to_ratatui_color(theme.colors.inactive.unwrap_or([120, 120, 120])),
-        );
+        f.render_widget(list, inner);
     }
 
     fn render_session_item(

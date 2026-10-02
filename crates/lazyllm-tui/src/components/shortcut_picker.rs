@@ -2,7 +2,6 @@ use lazyllm_core::config::ShortcutMode;
 use lazyllm_core::shortcut::{ShortcutAction, key_event_to_string};
 use lazyllm_core::theme::Theme;
 use lazyllm_core::config::IconConfig;
-use crate::components::centered_rect;
 use super::{ BORDER_COLOR, BG_EMULATOR, BG_CURSOR, FG_DIM};
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -123,55 +122,63 @@ impl ShortcutPicker {
         theme: &Theme,
         icons: &IconConfig,
         bindings: &[(ShortcutAction, String)],
+        input_rows: u16,
     ) {
-        let popup_area = centered_rect(60, 70, area);
-        f.render_widget(Clear, popup_area);
+        let hint_text = match &self.state {
+            PickerState::Browsing => {
+                if let Some(err) = &self.error_message {
+                    format!(" {} ", err)
+                } else {
+                    " ↑↓: Navigate | Tab: Mode | Enter: Rebind | Esc: Close ".to_string()
+                }
+            }
+            PickerState::Capturing { .. } => {
+                " Press new key... | Esc: Cancel ".to_string()
+            }
+        };
 
-        let emulator_bg = BG_EMULATOR;
-        let selection_bg = BG_CURSOR;
-        let border_color = BORDER_COLOR;
+        let inner = super::popup::PopupFrame::new("Shortcuts")
+            .with_hint(&hint_text)
+            .render(f, area, input_rows);
+
         let accent = Theme::to_ratatui_color(theme.colors.accent_primary);
-        let dim_color = FG_DIM;
+        let selection_bg = BG_CURSOR;
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(3),
-                Constraint::Min(5),
-                Constraint::Length(3),
+                Constraint::Min(1),
             ])
-            .split(popup_area);
+            .split(inner);
 
         let mode_area = chunks[0];
         let list_area = chunks[1];
-        let hint_area = chunks[2];
 
+        // Mode tabs
         let mode_tabs: Vec<Span> = self.mode_labels.iter().enumerate().flat_map(|(i, (mode, label))| {
             let is_active = *mode == self.current_mode;
             let style = if is_active {
                 Style::default().fg(accent).bg(selection_bg).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(dim_color).bg(emulator_bg)
+                Style::default().fg(Color::DarkGray).bg(Color::Black)
             };
             let tab = Span::styled(format!(" {} ", label), style);
             let sep = if i < self.mode_labels.len() - 1 {
-                Span::styled(" │ ", Style::default().fg(BORDER_COLOR).bg(emulator_bg))
+                Span::styled(" │ ", Style::default().fg(Color::DarkGray).bg(Color::Black))
             } else {
-                Span::styled(" ", Style::default().bg(emulator_bg))
+                Span::styled(" ", Style::default().bg(Color::Black))
             };
             vec![tab, sep]
         }).collect();
 
-        let mode_block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color))
-            .style(Style::default().bg(emulator_bg))
-            .title(format!(" {} Shortcuts ", icons.model));
         f.render_widget(
-            Paragraph::new(Line::from(mode_tabs)).block(mode_block),
+            Paragraph::new(Line::from(mode_tabs))
+                .style(Style::default().bg(Color::Black)),
             mode_area,
         );
 
+        // Action list
         let items: Vec<ListItem> = self.actions.iter().enumerate().map(|(i, action)| {
             let is_selected = i == self.selected_idx;
             let binding = bindings.iter()
@@ -182,19 +189,19 @@ impl ShortcutPicker {
             let action_style = if is_selected {
                 Style::default().fg(Color::White).bg(selection_bg).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::Gray).bg(emulator_bg)
+                Style::default().fg(Color::Gray).bg(Color::Black)
             };
 
             let binding_style = if is_selected {
                 Style::default().fg(accent).bg(selection_bg).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::Yellow).bg(emulator_bg)
+                Style::default().fg(Color::Yellow).bg(Color::Black)
             };
 
             let desc_style = if is_selected {
-                Style::default().fg(dim_color).bg(selection_bg)
+                Style::default().fg(Color::DarkGray).bg(selection_bg)
             } else {
-                Style::default().fg(Color::DarkGray).bg(emulator_bg)
+                Style::default().fg(Color::DarkGray).bg(Color::Black)
             };
 
             let spans = vec![
@@ -208,35 +215,8 @@ impl ShortcutPicker {
         }).collect();
 
         let list = List::new(items)
-            .block(Block::default()
-                .borders(Borders::LEFT | Borders::RIGHT)
-                .border_style(Style::default().fg(border_color))
-                .style(Style::default().bg(emulator_bg)));
+            .style(Style::default().bg(Color::Black));
         f.render_widget(list, list_area);
-
-        let hint_text = match &self.state {
-            PickerState::Browsing => {
-                if let Some(err) = &self.error_message {
-                    format!(" {} ", err)
-                } else {
-                    " ↑↓: Navigate | Tab: Mode | Enter: Rebind | Esc: Close ".to_string()
-                }
-            }
-            PickerState::Capturing { .. } => {
-                " Press new key... | Esc: Cancel ".to_string()
-            }
-        };
-        let hint_style = match &self.state {
-            PickerState::Capturing { .. } => Style::default().fg(Color::Yellow).bg(Color::Rgb(30, 30, 10)),
-            _ if self.error_message.is_some() => Style::default().fg(Color::Red).bg(emulator_bg),
-            _ => Style::default().fg(dim_color).bg(emulator_bg),
-        };
-
-        let hint_block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color))
-            .style(Style::default().bg(emulator_bg));
-        f.render_widget(Paragraph::new(Line::from(Span::styled(hint_text, hint_style))).block(hint_block), hint_area);
     }
 }
 

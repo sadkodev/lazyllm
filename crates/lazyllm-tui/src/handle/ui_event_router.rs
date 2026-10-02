@@ -53,6 +53,7 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
         }
         AppEvent::ShowHelp => {
             tui.current_view = View::Help;
+            tui.popup_scroll = 0;
             Ok(false)
         }
         AppEvent::ClearChat => {
@@ -114,6 +115,7 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
         AppEvent::OpenShellPopup(content) => {
             let final_content = content.unwrap_or_else(|| tui.last_tool_output.clone());
             tui.current_view = View::Shell(final_content);
+            tui.popup_scroll = 0;
             Ok(false)
         }
         AppEvent::ModelsLoaded(models) => {
@@ -232,6 +234,7 @@ fn handle_git_context(tui: &mut Tui) {
 
 fn handle_debug_context(tui: &mut Tui, args: &str) {
     if let Some(ref tool_output) = tui.pending_tool_input {
+        tui.popup_scroll = 0;
         tui.current_view = View::Secondary(
             "Debugging Context".to_string(),
             format!("Last Tool Output: {}\n\nDebug Args: {}", tool_output, args),

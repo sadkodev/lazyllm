@@ -1,6 +1,5 @@
 use lazyllm_core::events::McpServerItem;
 use lazyllm_core::theme::Theme;
-use crate::components::centered_rect;
 
 use ratatui::{
     Frame,
@@ -23,27 +22,19 @@ impl McpPicker {
         self.servers = servers;
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect, theme: &Theme) {
-        let picker_area = centered_rect(65, 60, area);
-        let border_color = Theme::to_ratatui_color(theme.colors.border);
-
-        f.render_widget(Clear, picker_area);
+    pub fn render(&self, f: &mut Frame, area: Rect, theme: &Theme, input_rows: u16) {
+        let inner = super::popup::PopupFrame::new("MCP Servers")
+            .with_hint(" Esc: Close | /mcp update: Reconnect ")
+            .render(f, area, input_rows);
 
         if self.servers.is_empty() {
-            self.render_empty(f, picker_area, border_color, theme);
+            self.render_empty(f, inner);
         } else {
-            self.render_server_list(f, picker_area, border_color, theme);
+            self.render_server_list(f, inner, theme);
         }
     }
 
-    fn render_empty(&self, f: &mut Frame, area: Rect, border_color: Color, _theme: &Theme) {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color))
-            .title(Line::from(" MCP Servers ").style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
-
-        let inner = block.inner(area);
-        f.render_widget(&block, area);
+    fn render_empty(&self, f: &mut Frame, inner: Rect) {
 
         let text = Text::from(vec![
             Line::from(vec![
@@ -85,7 +76,7 @@ impl McpPicker {
         );
     }
 
-    fn render_server_list(&self, f: &mut Frame, area: Rect, border_color: Color, theme: &Theme) {
+    fn render_server_list(&self, f: &mut Frame, inner: Rect, _theme: &Theme) {
         let total_connected = self.servers.iter().filter(|s| s.connected).count();
         let title = Line::from(format!(
             " MCP Servers ({}/{} connected) ",
@@ -147,32 +138,8 @@ impl McpPicker {
                     .add_modifier(Modifier::BOLD),
             );
 
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color))
-            .title(title);
-        let inner = block.inner(area);
-        f.render_widget(&block, area);
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Min(1),
-                Constraint::Length(1),
-            ])
-            .split(inner);
-
-        f.render_widget(list, chunks[0]);
-
-        let hint = Paragraph::new(
-            Line::from(vec![
-                Span::styled(
-                    " Esc: Close | /mcp update: Reconnect ",
-                    Style::default().fg(Color::Yellow),
-                ),
-            ]),
-        )
-        .alignment(Alignment::Center);
-        f.render_widget(hint, chunks[1]);
+        let list = list.style(Style::default().bg(Color::Black));
+        f.render_widget(list, inner);
     }
 }
 

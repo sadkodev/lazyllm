@@ -2,7 +2,6 @@ use lazyllm_app::ports::llm_provider::ModelInfo;
 use lazyllm_core::config::IconConfig;
 use lazyllm_core::model::ModelProvider;
 
-use crate::components::centered_rect;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -38,13 +37,14 @@ impl ModelPicker {
         self.providers.insert(provider, models);
     }
 
-    pub fn render(&mut self, f: &mut Frame, area: Rect) {
+    pub fn render(&mut self, f: &mut Frame, area: Rect, input_rows: u16) {
         if area.height < 10 || area.width < 30 {
             return;
-        } // SAFETY: Area too small
+        }
 
-        let picker_area = centered_rect(60, 60, area);
-        f.render_widget(Clear, picker_area);
+        let inner = super::popup::PopupFrame::new("Model Picker")
+            .with_hint(" Tab/hl: Switch Side | jk: Navigate | Enter: Select | Esc: Close ")
+            .render(f, area, input_rows);
 
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
@@ -52,7 +52,7 @@ impl ModelPicker {
                 Constraint::Percentage(40), // Providers
                 Constraint::Percentage(60), // Models
             ])
-            .split(picker_area);
+            .split(inner);
 
         // 1. RENDER PROVIDERS
         let provider_items: Vec<ListItem> = self
@@ -126,7 +126,7 @@ impl ModelPicker {
 
         // 3. FOOTER HINT
         super::footer_hint::render_footer_hint(
-            f, area, picker_area,
+            f, area, inner,
             " Tab / hl: Switch Side | jk: Navigate | Enter: Select | Esc: Close ",
             Color::DarkGray,
         );

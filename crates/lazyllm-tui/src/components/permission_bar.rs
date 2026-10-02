@@ -1,13 +1,13 @@
 use ratatui::{
     Frame,
-    layout::Rect,
-    style::{Color, Style, Modifier},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    layout::{Alignment, Rect},
+    style::{Color, Modifier, Style},
+    widgets::{Paragraph, Wrap},
     text::{Line, Span},
 };
 
 use lazyllm_core::security::RiskLevel;
-use crate::components::theme_tokens;
+use crate::components::popup::PopupFrame;
 
 pub struct PermissionBar {
     pub tool_name: String,
@@ -22,14 +22,10 @@ impl PermissionBar {
         } else {
             args_preview
         };
-        Self {
-            tool_name,
-            args_preview: preview,
-            risk_level,
-        }
+        Self { tool_name, args_preview: preview, risk_level }
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect) {
+    pub fn render(&self, f: &mut Frame, area: Rect, input_rows: u16) {
         let risk_icon = match self.risk_level {
             RiskLevel::Medium => "\u{26a1}",
             RiskLevel::High => "\u{26a0}",
@@ -41,48 +37,34 @@ impl PermissionBar {
             RiskLevel::Medium => Color::Yellow,
             RiskLevel::High => Color::LightRed,
             RiskLevel::Critical => Color::Red,
-            _ => theme_tokens::FG_DEFAULT,
+            _ => Color::Cyan,
         };
 
-        let bg = Color::Rgb(12, 14, 22);
-
-        f.render_widget(Clear, area);
-
-        let border_style = Style::default().fg(risk_color);
-        let block = Block::default()
-            .title(format!(" {} Permission Required ", risk_icon))
-            .borders(Borders::ALL)
-            .border_style(border_style)
-            .style(Style::default().bg(bg));
-
-        let inner = block.inner(area);
-        f.render_widget(&block, area);
+        let inner = PopupFrame::new(&format!("{} Permission Required", risk_icon))
+            .with_hint(" [y] Allow once | [a] Always | [n] Never | [Esc] Deny ")
+            .render(f, area, input_rows);
 
         let lines = vec![
             Line::from(vec![
-                Span::styled(" Tool: ", Style::default().fg(Color::White).bg(bg)),
-                Span::styled(&self.tool_name, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD).bg(bg)),
+                Span::styled(" Tool: ", Style::default().fg(Color::White).bg(Color::Black)),
+                Span::styled(&self.tool_name, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD).bg(Color::Black)),
             ]),
             Line::from(vec![
-                Span::styled(" Args: ", Style::default().fg(Color::White).bg(bg)),
-                Span::styled(&self.args_preview, Style::default().fg(theme_tokens::FG_DIM).bg(bg)),
+                Span::styled(" Args: ", Style::default().fg(Color::White).bg(Color::Black)),
+                Span::styled(&self.args_preview, Style::default().fg(Color::DarkGray).bg(Color::Black)),
             ]),
             Line::from(""),
             Line::from(vec![
-                Span::styled(" [y] ", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD).bg(bg)),
-                Span::styled("Just this  ", Style::default().fg(Color::White).bg(bg)),
-                Span::styled("[a] ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD).bg(bg)),
-                Span::styled("Always  ", Style::default().fg(Color::White).bg(bg)),
-                Span::styled("[n] ", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD).bg(bg)),
-                Span::styled("Never  ", Style::default().fg(Color::White).bg(bg)),
-                Span::styled("[Esc] ", Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD).bg(bg)),
-                Span::styled("Deny once", Style::default().fg(Color::White).bg(bg)),
+                Span::styled(" Risk: ", Style::default().fg(Color::White).bg(Color::Black)),
+                Span::styled(format!("{:?}", self.risk_level), Style::default().fg(risk_color).add_modifier(Modifier::BOLD).bg(Color::Black)),
             ]),
         ];
 
         let paragraph = Paragraph::new(lines)
-            .style(Style::default().bg(bg))
+            .style(Style::default().bg(Color::Black))
+            .alignment(Alignment::Left)
             .wrap(Wrap { trim: true });
+
         f.render_widget(paragraph, inner);
     }
 

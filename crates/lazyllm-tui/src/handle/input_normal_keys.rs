@@ -147,3 +147,46 @@ pub(crate) fn handle_agent_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Op
     }
     Some(Ok(false))
 }
+
+/// Handle scroll keys (j/k/↑/↓/PgUp/PgDn/g/G) and Esc for scrollable popup
+/// views (Help, Secondary, Shell). Returns Some if the key was consumed.
+pub(crate) fn handle_popup_scroll_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
+    let is_scrollable = matches!(
+        tui.current_view,
+        View::Help | View::Secondary(_, _) | View::Shell(_)
+    );
+    if !is_scrollable { return None; }
+
+    // Esc closes any scrollable popup
+    if key.code == event::KeyCode::Esc {
+        tui.current_view = View::Normal;
+        tui.popup_scroll = 0;
+        return Some(Ok(false));
+    }
+
+    // Estimate visible lines (rough — popup is ~60% of terminal height minus borders/hint)
+    let term_height = tui.terminal_manager.terminal_mut().size().map(|s| s.height).unwrap_or(40);
+    let visible = (term_height as usize)
+        .saturating_sub(8) // header(3) + thinking(1) + input(3) + status(1) approx
+        .max(1);
+
+    // Estimate total lines from the content (best effort)
+    let total = match &tui.current_view {
+        View::Help => Tui::get_help_text().lines().count(),
+        View::Secondary(_, content) | View::Shell(content) => content.lines().count(),
+        _ => 0,
+    };
+
+    let consumed = crate::components::popup::ScrollableContent::handle_key(
+        &mut tui.popup_scroll,
+        key.code,
+        visible,
+        total,
+    );
+
+    if consumed {
+        Some(Ok(false))
+    } else {
+        None
+    }
+}

@@ -1,5 +1,4 @@
 use lazyllm_core::config::IconConfig;
-use crate::components::centered_rect;
 use super::{ EMULATOR_BG, POPUP_BORDER, BG_EMULATOR};
 
 use ratatui::{
@@ -46,9 +45,10 @@ impl ActionMenu {
         self.items.get(self.selected_idx)
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect, icons: &IconConfig) {
-        let menu_area = centered_rect(40, 40, area);
-        f.render_widget(Clear, menu_area);
+    pub fn render(&self, f: &mut Frame, area: Rect, icons: &IconConfig, input_rows: u16) {
+        let inner = super::popup::PopupFrame::new(&self.title)
+            .with_hint(" jk: Navigate | Enter: Select | Esc: Close ")
+            .render(f, area, input_rows);
 
         let items: Vec<ListItem> = self
             .items
@@ -57,11 +57,11 @@ impl ActionMenu {
             .map(|(i, item)| {
                 let style = if i == self.selected_idx {
                     Style::default()
-                        .bg(BG_EMULATOR)
+                        .bg(Color::Black)
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::Gray)
+                    Style::default().fg(Color::Gray).bg(Color::Black)
                 };
 
                 ListItem::new(format!(
@@ -72,14 +72,9 @@ impl ActionMenu {
             })
             .collect();
 
-        let list = List::new(items).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" {} ", self.title))
-                .border_style(Style::default().fg(POPUP_BORDER))
-                .style(Style::default().bg(EMULATOR_BG)),
-        );
+        let list = List::new(items)
+            .style(Style::default().bg(Color::Black));
 
-        f.render_widget(list, menu_area);
+        f.render_widget(list, inner);
     }
 }
