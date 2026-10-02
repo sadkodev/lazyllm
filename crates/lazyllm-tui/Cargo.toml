@@ -17,6 +17,7 @@ futures.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 syntect.workspace = true
+pulldown-cmark.workspace = true
 unicode-width.workspace = true
 arboard.workspace = true
 dirs.workspace = true

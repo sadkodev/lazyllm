@@ -91,6 +91,14 @@ pub struct ThemeColors {
     pub fg_h1: [u8; 3],
     #[serde(default = "default_fg_h2")]
     pub fg_h2: [u8; 3],
+    #[serde(default = "default_fg_h3")]
+    pub fg_h3: [u8; 3],
+    #[serde(default = "default_fg_h4")]
+    pub fg_h4: [u8; 3],
+    #[serde(default = "default_fg_h5")]
+    pub fg_h5: [u8; 3],
+    #[serde(default = "default_fg_h6")]
+    pub fg_h6: [u8; 3],
 
     // ── Borders by context ────────────────────────────────────────────────
     #[serde(default = "default_border_code")]
@@ -119,6 +127,11 @@ pub struct ThemeColors {
     // ── Bar ───────────────────────────────────────────────────────────────
     #[serde(default = "default_bar_runtime")]
     pub bar_runtime: [u8; 3],
+
+    // ── Syntax highlighting ───────────────────────────────────────────────
+    /// Name of the syntect theme used for code blocks.
+    #[serde(default = "default_syntax_theme")]
+    pub syntax_theme: Option<String>,
 }
 
 // ── Default value functions (single source of truth for hex values) ────────
@@ -155,8 +168,12 @@ fn default_fg_bold() -> [u8; 3] { [255, 255, 0] }
 fn default_fg_search_hit() -> [u8; 3] { [255, 255, 0] }
 fn default_fg_terminal() -> [u8; 3] { [144, 238, 144] }
 fn default_fg_thinking() -> [u8; 3] { [128, 128, 128] }
-fn default_fg_h1() -> [u8; 3] { [255, 0, 255] }
-fn default_fg_h2() -> [u8; 3] { [0, 0, 255] }
+fn default_fg_h1() -> [u8; 3] { [48, 193, 145] }  // accent_primary
+fn default_fg_h2() -> [u8; 3] { [142, 167, 208] }  // accent_secondary
+fn default_fg_h3() -> [u8; 3] { [32, 177, 213] }   // highlight
+fn default_fg_h4() -> [u8; 3] { [255, 213, 128] }  // warning/fg_bold
+fn default_fg_h5() -> [u8; 3] { [169, 169, 169] }  // fg_muted
+fn default_fg_h6() -> [u8; 3] { [128, 128, 128] }  // fg_dim
 fn default_border_code() -> [u8; 3] { [128, 128, 128] }
 fn default_border_terminal() -> [u8; 3] { [128, 128, 128] }
 fn default_border_tool() -> [u8; 3] { [255, 255, 0] }
@@ -168,6 +185,7 @@ fn default_diff_hunk() -> [u8; 3] { [0, 255, 255] }
 fn default_diff_meta() -> [u8; 3] { [255, 0, 255] }
 fn default_diff_default() -> [u8; 3] { [255, 255, 255] }
 fn default_bar_runtime() -> [u8; 3] { [255, 100, 50] }
+fn default_syntax_theme() -> Option<String> { Some("base16-ocean.dark".to_string()) }
 
 impl Default for Theme {
     fn default() -> Self {
@@ -210,6 +228,10 @@ impl Default for Theme {
                 fg_thinking: default_fg_thinking(),
                 fg_h1: default_fg_h1(),
                 fg_h2: default_fg_h2(),
+                fg_h3: default_fg_h3(),
+                fg_h4: default_fg_h4(),
+                fg_h5: default_fg_h5(),
+                fg_h6: default_fg_h6(),
                 border_code: default_border_code(),
                 border_terminal: default_border_terminal(),
                 border_tool: default_border_tool(),
@@ -221,6 +243,7 @@ impl Default for Theme {
                 diff_meta: default_diff_meta(),
                 diff_default: default_diff_default(),
                 bar_runtime: default_bar_runtime(),
+                syntax_theme: default_syntax_theme(),
             },
         }
     }
@@ -276,6 +299,10 @@ impl Theme {
     pub fn fg_thinking(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_thinking) }
     pub fn fg_h1(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_h1) }
     pub fn fg_h2(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_h2) }
+    pub fn fg_h3(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_h3) }
+    pub fn fg_h4(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_h4) }
+    pub fn fg_h5(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_h5) }
+    pub fn fg_h6(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_h6) }
     pub fn border_code(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.border_code) }
     pub fn border_terminal(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.border_terminal) }
     pub fn border_tool(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.border_tool) }
@@ -287,4 +314,9 @@ impl Theme {
     pub fn diff_meta(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.diff_meta) }
     pub fn diff_default(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.diff_default) }
     pub fn bar_runtime(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.bar_runtime) }
+
+    /// Name of the syntect theme for code blocks (falls back to base16-ocean.dark).
+    pub fn syntax_theme(&self) -> &str {
+        self.colors.syntax_theme.as_deref().unwrap_or("base16-ocean.dark")
+    }
 }
