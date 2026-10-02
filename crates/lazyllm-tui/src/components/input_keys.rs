@@ -229,6 +229,13 @@ impl InputArea {
             ShortcutAction::OpenShortcutEditor => Some(AppEvent::OpenShortcutEditor),
             ShortcutAction::CursorUp
             | ShortcutAction::CursorDown
+            | ShortcutAction::CursorLeft
+            | ShortcutAction::CursorRight
+            | ShortcutAction::WordForward
+            | ShortcutAction::WordBackward
+            | ShortcutAction::LineStart
+            | ShortcutAction::LineEnd
+            | ShortcutAction::ToggleLinewise
             | ShortcutAction::StartSelection
             | ShortcutAction::CopySelection
             | ShortcutAction::JumpNextMatch

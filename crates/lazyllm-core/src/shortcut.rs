@@ -18,6 +18,13 @@ pub enum ShortcutAction {
     OpenShortcutEditor,
     CursorUp,
     CursorDown,
+    CursorLeft,
+    CursorRight,
+    WordForward,
+    WordBackward,
+    LineStart,
+    LineEnd,
+    ToggleLinewise,
     StartSelection,
     CopySelection,
     JumpNextMatch,
@@ -45,6 +52,13 @@ impl ShortcutAction {
             Self::OpenShortcutEditor => "Edit Shortcuts",
             Self::CursorUp => "Cursor Up",
             Self::CursorDown => "Cursor Down",
+            Self::CursorLeft => "Cursor Left",
+            Self::CursorRight => "Cursor Right",
+            Self::WordForward => "Word Forward",
+            Self::WordBackward => "Word Backward",
+            Self::LineStart => "Line Start",
+            Self::LineEnd => "Line End",
+            Self::ToggleLinewise => "Toggle Line Selection",
             Self::StartSelection => "Start Selection",
             Self::CopySelection => "Copy Selection",
             Self::JumpNextMatch => "Jump Next Match",
@@ -72,6 +86,13 @@ impl ShortcutAction {
             Self::OpenShortcutEditor => "Open shortcut editor",
             Self::CursorUp => "Move cursor up one line",
             Self::CursorDown => "Move cursor down one line",
+            Self::CursorLeft => "Move cursor left one column",
+            Self::CursorRight => "Move cursor right one column",
+            Self::WordForward => "Move cursor to next word",
+            Self::WordBackward => "Move cursor to previous word",
+            Self::LineStart => "Move cursor to line start",
+            Self::LineEnd => "Move cursor to line end",
+            Self::ToggleLinewise => "Toggle line-wise selection",
             Self::StartSelection => "Start text selection at cursor",
             Self::CopySelection => "Copy selected text to clipboard",
             Self::JumpNextMatch => "Jump to next search match",
@@ -96,7 +117,9 @@ impl ShortcutAction {
             Self::SendMessage => mode == ShortcutMode::Insert || mode == ShortcutMode::Command,
             Self::NewLine => mode == ShortcutMode::Insert,
             Self::OpenSearch | Self::OpenActionMenu | Self::CursorUp
-            | Self::CursorDown | Self::StartSelection | Self::CopySelection
+            | Self::CursorDown | Self::CursorLeft | Self::CursorRight
+            | Self::WordForward | Self::WordBackward | Self::LineStart | Self::LineEnd
+            | Self::ToggleLinewise | Self::StartSelection | Self::CopySelection
             | Self::JumpNextMatch | Self::JumpPrevMatch => mode == ShortcutMode::Visual,
         }
     }
@@ -112,7 +135,7 @@ impl ShortcutAction {
                 vec![Self::SendMessage, Self::NewLine, Self::EnterNormal, Self::OpenModelPicker]
             }
             ShortcutMode::Visual => {
-                vec![Self::EnterNormal, Self::OpenSearch, Self::OpenActionMenu, Self::CursorUp, Self::CursorDown, Self::StartSelection, Self::CopySelection, Self::JumpNextMatch, Self::JumpPrevMatch]
+                vec![Self::EnterNormal, Self::OpenSearch, Self::OpenActionMenu, Self::CursorUp, Self::CursorDown, Self::CursorLeft, Self::CursorRight, Self::WordForward, Self::WordBackward, Self::LineStart, Self::LineEnd, Self::ToggleLinewise, Self::StartSelection, Self::CopySelection, Self::JumpNextMatch, Self::JumpPrevMatch]
             }
             ShortcutMode::Command => {
                 vec![Self::SendMessage, Self::EnterNormal]

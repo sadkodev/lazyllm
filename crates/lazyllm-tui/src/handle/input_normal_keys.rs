@@ -37,8 +37,29 @@ pub(crate) fn handle_visual_mode_keys(tui: &mut Tui, key: event::KeyEvent) -> Op
         ShortcutAction::CursorDown => {
             tui.chat_area.move_cursor_down(tui.chat_area.total_items);
         }
+        ShortcutAction::CursorLeft => {
+            tui.chat_area.move_cursor_left();
+        }
+        ShortcutAction::CursorRight => {
+            tui.chat_area.move_cursor_right();
+        }
+        ShortcutAction::WordForward => {
+            tui.chat_area.move_word_forward();
+        }
+        ShortcutAction::WordBackward => {
+            tui.chat_area.move_word_backward();
+        }
+        ShortcutAction::LineStart => {
+            tui.chat_area.move_to_line_start();
+        }
+        ShortcutAction::LineEnd => {
+            tui.chat_area.move_to_line_end();
+        }
+        ShortcutAction::ToggleLinewise => {
+            tui.chat_area.toggle_linewise();
+        }
         ShortcutAction::StartSelection => {
-            tui.chat_area.selection_start = tui.chat_area.cursor_y;
+            tui.chat_area.start_selection();
         }
         ShortcutAction::CopySelection => {
             let text = tui.chat_area.get_selected_text();

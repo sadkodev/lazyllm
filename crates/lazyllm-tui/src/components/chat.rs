@@ -9,6 +9,7 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState},
 };
 use regex::Regex;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use lazyllm_core::config::IconConfig;
 
@@ -55,7 +56,9 @@ pub struct ChatArea {
     pub total_items: usize,
     pub search_query: Option<String>,
     pub cursor_y: Option<usize>,
-    pub selection_start: Option<usize>,
+    pub cursor_x: Option<usize>,
+    pub selection_anchor: Option<(usize, usize)>,
+    pub linewise: bool,
     display_lines: Vec<String>,
     match_indices: Vec<usize>,
     current_match_idx: usize,
@@ -88,7 +91,9 @@ impl ChatArea {
             total_items: 0,
             search_query: None,
             cursor_y: None,
-            selection_start: None,
+            cursor_x: None,
+            selection_anchor: None,
+            linewise: false,
             display_lines: Vec::new(),
             match_indices: Vec::new(),
             current_match_idx: 0,
@@ -335,6 +340,9 @@ impl ChatArea {
             ));
             let mut clean_text = String::new();
             let mut is_border_line = false;
+            // Column selection range for this line in clean-text column space.
+            let sel_cols = self.selected_cols(item_idx);
+            let mut clean_col = 0usize;
 
             for span in &line.spans {
                 let span_content = span.content.as_ref();
@@ -342,19 +350,48 @@ impl ChatArea {
                 if span_content.starts_with('\u{256d}') || span_content.starts_with('\u{2570}') {
                     is_border_line = true;
                 }
+                let counts_toward_clean =
+                    !is_border_line && span_content != "\u{2502} " && span_content != " \u{2502}";
 
-                if !is_border_line && span_content != "\u{2502} " && span_content != " \u{2502}" {
+                if counts_toward_clean {
                     clean_text.push_str(span_content);
                 }
 
                 let mut span_style = span.style;
-                if is_selected {
-                    span_style = span_style.bg(self.theme.bg_selection());
-                } else if is_cursor {
+                if is_cursor {
                     span_style = span_style.bg(self.theme.bg_cursor());
                 } else if span_style.bg.is_none() {
                     span_style = span_style.bg(block_bg);
                 }
+
+                let span_w = span_content.width();
+                let span_start = clean_col;
+                let span_end = clean_col + if counts_toward_clean { span_w } else { 0 };
+
+                // Partial (or full) selection highlight for this span.
+                if let Some((sel_s, sel_e)) = sel_cols {
+                    if counts_toward_clean {
+                        let ov_s = span_start.max(sel_s);
+                        let ov_e = span_end.min(sel_e);
+                        if ov_s < ov_e {
+                            // Split span into before | selected | after by columns.
+                            let rel_s = ov_s - span_start;
+                            let rel_e = ov_e - span_start;
+                            push_span_split(
+                                &mut final_spans,
+                                span_content,
+                                span_style,
+                                rel_s,
+                                rel_e,
+                                self.theme.bg_selection(),
+                            );
+                            clean_col = span_end;
+                            continue;
+                        }
+                    }
+                }
+
+                clean_col = span_end;
 
                 if let Some(re) = regex {
                     let text = span.content.as_ref();
@@ -426,30 +463,73 @@ impl ChatArea {
         self.display_lines.push("".to_string());
     }
 
+    /// Width (in display columns) of the given display line.
+    fn line_width(&self, idx: usize) -> usize {
+        self.display_lines
+            .get(idx)
+            .map(|l| l.width())
+            .unwrap_or(0)
+    }
+
+    /// Normalised selection range in row/column space:
+    /// returns ((start_y, start_x), (end_y, end_x)).
+    fn selection_range(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (ay, ax) = self.selection_anchor?;
+        let cy = self.cursor_y?;
+        let cx = self.cursor_x.unwrap_or(0);
+        if self.linewise {
+            let (sy, ey) = if ay <= cy { (ay, cy) } else { (cy, ay) };
+            Some(((sy, 0), (ey, self.line_width(ey))))
+        } else if (ay, ax) <= (cy, cx) {
+            Some(((ay, ax), (cy, cx)))
+        } else {
+            Some(((cy, cx), (ay, ax)))
+        }
+    }
+
+    /// Whether any part of line `idx` is selected (drives line-number/row highlight).
     fn is_line_selected(&self, idx: usize) -> bool {
-        if let (Some(start), Some(cy)) = (self.selection_start, self.cursor_y) {
-            let range = if start <= cy { start..=cy } else { cy..=start };
-            range.contains(&idx)
+        if let Some(((sy, _), (ey, _))) = self.selection_range() {
+            idx >= sy && idx <= ey
         } else {
             false
         }
     }
 
-    pub fn get_selected_text(&self) -> String {
-        if let (Some(start), Some(cy)) = (self.selection_start, self.cursor_y) {
-            let range = if start <= cy { start..=cy } else { cy..=start };
-            let mut result = Vec::new();
-            for i in range {
-                if let Some(line) = self.display_lines.get(i) {
-                    result.push(line.clone());
-                }
-            }
-            result.join("\n")
-        } else if let Some(cy) = self.cursor_y {
-            self.display_lines.get(cy).cloned().unwrap_or_default()
-        } else {
-            String::new()
+    /// Column range selected within `idx`, or None if the whole line is not
+    /// partially selected.
+    fn selected_cols(&self, idx: usize) -> Option<(usize, usize)> {
+        let ((sy, sx), (ey, ex)) = self.selection_range()?;
+        if idx < sy || idx > ey {
+            return None;
         }
+        let w = self.line_width(idx);
+        let start = if idx == sy { sx } else { 0 };
+        let end = if idx == ey { ex } else { w };
+        Some((start.min(w), end.min(w)))
+    }
+
+    pub fn get_selected_text(&self) -> String {
+        let Some(((sy, sx), (ey, ex))) = self.selection_range() else {
+            return match self.cursor_y {
+                Some(cy) => self.display_lines.get(cy).cloned().unwrap_or_default(),
+                None => String::new(),
+            };
+        };
+
+        if sy == ey {
+            let line = self.display_lines.get(sy).cloned().unwrap_or_default();
+            return substring_by_columns(&line, sx, ex);
+        }
+
+        let mut out = Vec::new();
+        for i in sy..=ey {
+            let line = self.display_lines.get(i).cloned().unwrap_or_default();
+            let start = if i == sy { sx } else { 0 };
+            let end = if i == ey { ex } else { line.width() };
+            out.push(substring_by_columns(&line, start, end));
+        }
+        out.join("\n")
     }
 
     pub fn enter_visual_mode(&mut self) {
@@ -461,8 +541,26 @@ impl ChatArea {
                 self.total_items.saturating_sub(1)
             };
             self.cursor_y = Some(cursor_pos);
+            self.cursor_x = Some(0);
             self.auto_scroll = false;
         }
+    }
+
+    /// Enter visual mode anchored at the current cursor (line-wise variant).
+    pub fn enter_visual_mode_linewise(&mut self) {
+        self.enter_visual_mode();
+        self.linewise = true;
+        self.selection_anchor = self.cursor_y.map(|cy| (cy, 0));
+    }
+
+    /// Begin a char/word-wise selection anchored at the cursor.
+    pub fn start_selection(&mut self) {
+        self.linewise = false;
+        self.selection_anchor = self.cursor_y.map(|cy| (cy, self.cursor_x.unwrap_or(0)));
+    }
+
+    pub fn toggle_linewise(&mut self) {
+        self.linewise = !self.linewise;
     }
 
     pub fn exit_visual_mode(&mut self) {
@@ -470,7 +568,9 @@ impl ChatArea {
             self.scroll_offset = cy.saturating_sub(self.visible_height.saturating_sub(1) / 2);
         }
         self.cursor_y = None;
-        self.selection_start = None;
+        self.cursor_x = None;
+        self.selection_anchor = None;
+        self.linewise = false;
         self.auto_scroll = false;
     }
 
@@ -478,6 +578,7 @@ impl ChatArea {
         if let Some(cy) = self.cursor_y {
             if cy > 0 {
                 self.cursor_y = Some(cy - 1);
+                self.clamp_cursor_x();
             }
         }
     }
@@ -486,7 +587,70 @@ impl ChatArea {
         if let Some(cy) = self.cursor_y {
             if cy + 1 < total_items.max(self.total_items) {
                 self.cursor_y = Some(cy + 1);
+                self.clamp_cursor_x();
             }
+        }
+    }
+
+    fn clamp_cursor_x(&mut self) {
+        if let Some(cy) = self.cursor_y {
+            let w = self.line_width(cy);
+            let cx = self.cursor_x.unwrap_or(0);
+            self.cursor_x = Some(cx.min(w));
+        }
+    }
+
+    pub fn move_cursor_left(&mut self) {
+        let cx = self.cursor_x.unwrap_or(0);
+        self.cursor_x = Some(cx.saturating_sub(1));
+    }
+
+    pub fn move_cursor_right(&mut self) {
+        if let Some(cy) = self.cursor_y {
+            let w = self.line_width(cy);
+            let cx = self.cursor_x.unwrap_or(0);
+            self.cursor_x = Some((cx + 1).min(w));
+        }
+    }
+
+    pub fn move_word_forward(&mut self) {
+        let Some(cy) = self.cursor_y else { return };
+        let line = self.display_lines.get(cy).cloned().unwrap_or_default();
+        let cx = self.cursor_x.unwrap_or(0);
+        let bounds = word_boundaries(&line);
+        let mut target = self.line_width(cy);
+        for (_, end) in &bounds {
+            if *end > cx {
+                target = *end;
+                break;
+            }
+        }
+        self.cursor_x = Some(target.min(self.line_width(cy)));
+    }
+
+    pub fn move_word_backward(&mut self) {
+        let Some(cy) = self.cursor_y else { return };
+        let line = self.display_lines.get(cy).cloned().unwrap_or_default();
+        let cx = self.cursor_x.unwrap_or(0);
+        let bounds = word_boundaries(&line);
+        let mut target = 0;
+        for (start, _) in &bounds {
+            if *start < cx {
+                target = *start;
+            } else {
+                break;
+            }
+        }
+        self.cursor_x = Some(target);
+    }
+
+    pub fn move_to_line_start(&mut self) {
+        self.cursor_x = Some(0);
+    }
+
+    pub fn move_to_line_end(&mut self) {
+        if let Some(cy) = self.cursor_y {
+            self.cursor_x = Some(self.line_width(cy));
         }
     }
 
@@ -498,7 +662,8 @@ impl ChatArea {
             .saturating_sub(1)
             .min(self.total_items.saturating_sub(1));
         self.cursor_y = Some(idx);
-        self.selection_start = None;
+        self.cursor_x = Some(0);
+        self.selection_anchor = None;
         self.auto_scroll = false;
     }
 
@@ -627,5 +792,218 @@ impl ChatArea {
 
     pub fn enable_auto_scroll(&mut self) {
         self.auto_scroll = true;
+    }
+}
+
+
+/// Compute word boundary ranges (start_col, end_col) for a display line.
+/// Words are runs of non-whitespace; whitespace is skipped.
+fn word_boundaries(line: &str) -> Vec<(usize, usize)> {
+    let mut bounds = Vec::new();
+    let mut col = 0usize;
+    let mut run_start: Option<usize> = None;
+
+    for ch in line.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(1);
+        if ch.is_whitespace() {
+            if let Some(s) = run_start.take() {
+                bounds.push((s, col));
+            }
+        } else if run_start.is_none() {
+            run_start = Some(col);
+        }
+        col += w;
+    }
+    if let Some(s) = run_start {
+        bounds.push((s, col));
+    }
+    bounds
+}
+
+/// Extract the substring of `line` spanning display columns [start, end).
+/// Char-boundary and unicode-width safe.
+fn substring_by_columns(line: &str, start: usize, end: usize) -> String {
+    if start >= end {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut col = 0usize;
+    for ch in line.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(1);
+        let ch_start = col;
+        let ch_end = col + w;
+        // Include the char if its span overlaps [start, end).
+        if ch_end > start && ch_start < end {
+            out.push(ch);
+        }
+        col = ch_end;
+        if col >= end {
+            break;
+        }
+    }
+    out
+}
+
+/// Push `text` as up to three spans: [0, rel_s) plain, [rel_s, rel_e) with the
+/// selection background, [rel_e, ..) plain. Column indices are display columns.
+fn push_span_split(
+    out: &mut Vec<Span<'static>>,
+    text: &str,
+    base_style: Style,
+    rel_s: usize,
+    rel_e: usize,
+    sel_bg: Color,
+) {
+    if rel_s == 0 && rel_e >= text.width() {
+        out.push(Span::styled(text.to_string(), base_style.bg(sel_bg)));
+        return;
+    }
+    let mut before = String::new();
+    let mut inside = String::new();
+    let mut after = String::new();
+    let mut col = 0usize;
+    for ch in text.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(1);
+        let ch_end = col + w;
+        if ch_end <= rel_s {
+            before.push(ch);
+        } else if col >= rel_e {
+            after.push(ch);
+        } else {
+            inside.push(ch);
+        }
+        col = ch_end;
+    }
+    if !before.is_empty() {
+        out.push(Span::styled(before, base_style));
+    }
+    if !inside.is_empty() {
+        out.push(Span::styled(inside, base_style.bg(sel_bg)));
+    }
+    if !after.is_empty() {
+        out.push(Span::styled(after, base_style));
+    }
+}
+#[cfg(test)]
+mod selection_tests {
+    //! Tests for editor-style visual selection (char/word/line-wise).
+
+    use super::*;
+
+    fn area_with_lines(lines: &[&str]) -> ChatArea {
+        let mut area = ChatArea::new(Theme::default(), IconConfig::default());
+        area.display_lines = lines.iter().map(|s| s.to_string()).collect();
+        area.total_items = lines.len();
+        area
+    }
+
+    #[test]
+    fn get_selected_text_should_return_substring_not_full_lines() {
+        let mut area = area_with_lines(&["hello world"]);
+        area.cursor_y = Some(0);
+        area.cursor_x = Some(6);          // end at "world"
+        area.selection_anchor = Some((0, 0));
+        area.linewise = false;
+        assert_eq!(area.get_selected_text(), "hello ");
+    }
+
+    #[test]
+    fn get_selected_text_should_handle_mid_line_range() {
+        let mut area = area_with_lines(&["abcdef"]);
+        area.cursor_y = Some(0);
+        area.cursor_x = Some(4);
+        area.selection_anchor = Some((0, 2));
+        area.linewise = false;
+        assert_eq!(area.get_selected_text(), "cd");
+    }
+
+    #[test]
+    fn get_selected_text_should_join_partial_multiline() {
+        let mut area = area_with_lines(&["header", "body text", "footer"]);
+        area.cursor_y = Some(2);
+        area.cursor_x = Some(3);
+        area.selection_anchor = Some((0, 2));
+        area.linewise = false;
+        // line0 from col2, full line1, line2 up to col3
+        assert_eq!(area.get_selected_text(), "ader\nbody text\nfoo");
+    }
+
+    #[test]
+    fn linewise_selection_should_return_full_lines() {
+        let mut area = area_with_lines(&["one", "two", "three"]);
+        area.cursor_y = Some(2);
+        area.cursor_x = Some(1);
+        area.selection_anchor = Some((0, 0));
+        area.linewise = true;
+        assert_eq!(area.get_selected_text(), "one\ntwo\nthree");
+    }
+
+    #[test]
+    fn cursor_x_should_clamp_to_line_width() {
+        let mut area = area_with_lines(&["abc"]);
+        area.cursor_y = Some(0);
+        area.cursor_x = Some(1);
+        area.move_to_line_end();
+        assert_eq!(area.cursor_x, Some(3));
+        area.move_cursor_right(); // already at end, stays clamped
+        assert_eq!(area.cursor_x, Some(3));
+    }
+
+    #[test]
+    fn word_forward_should_jump_to_next_word_boundary() {
+        let mut area = area_with_lines(&["hello world"]);
+        area.cursor_y = Some(0);
+        area.cursor_x = Some(0);
+        area.move_word_forward();
+        assert_eq!(area.cursor_x, Some(5)); // end of "hello"
+        area.move_word_forward();
+        assert_eq!(area.cursor_x, Some(11)); // end of "world"
+    }
+
+    #[test]
+    fn word_backward_should_jump_to_previous_word_start() {
+        let mut area = area_with_lines(&["hello world"]);
+        area.cursor_y = Some(0);
+        area.cursor_x = Some(11);
+        area.move_word_backward();
+        assert_eq!(area.cursor_x, Some(6)); // start of "world"
+        area.move_word_backward();
+        assert_eq!(area.cursor_x, Some(0)); // start of "hello"
+    }
+
+    #[test]
+    fn toggle_linewise_should_switch_mode() {
+        let mut area = area_with_lines(&["a"]);
+        area.cursor_y = Some(0);
+        area.cursor_x = Some(0);
+        area.selection_anchor = Some((0, 0));
+        assert!(!area.linewise);
+        area.toggle_linewise();
+        assert!(area.linewise);
+        area.toggle_linewise();
+        assert!(!area.linewise);
+    }
+
+    #[test]
+    fn selection_range_should_cover_partial_columns() {
+        let mut area = area_with_lines(&["abcdef"]);
+        area.cursor_y = Some(0);
+        area.cursor_x = Some(4);
+        area.selection_anchor = Some((0, 1));
+        area.linewise = false;
+        assert_eq!(area.selected_cols(0), Some((1, 4)));
+    }
+
+    #[test]
+    fn substring_by_columns_should_handle_multibyte() {
+        // "café" — é is one display column but 2 bytes.
+        assert_eq!(substring_by_columns("café!", 0, 4), "café");
+        assert_eq!(substring_by_columns("café!", 3, 5), "é!");
+    }
+
+    #[test]
+    fn word_boundaries_should_split_on_whitespace() {
+        let b = word_boundaries("foo bar  baz");
+        assert_eq!(b, vec![(0, 3), (4, 7), (9, 12)]);
     }
 }

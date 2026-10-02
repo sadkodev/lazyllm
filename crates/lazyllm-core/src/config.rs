@@ -357,6 +357,13 @@ impl ShortcutConfig {
                 ShortcutAction::OpenActionMenu => Some(self.visual.open_action_menu.clone()),
                 ShortcutAction::CursorUp => Some(self.visual.cursor_up.clone()),
                 ShortcutAction::CursorDown => Some(self.visual.cursor_down.clone()),
+                ShortcutAction::CursorLeft => Some(self.visual.cursor_left.clone()),
+                ShortcutAction::CursorRight => Some(self.visual.cursor_right.clone()),
+                ShortcutAction::WordForward => Some(self.visual.word_forward.clone()),
+                ShortcutAction::WordBackward => Some(self.visual.word_backward.clone()),
+                ShortcutAction::LineStart => Some(self.visual.line_start.clone()),
+                ShortcutAction::LineEnd => Some(self.visual.line_end.clone()),
+                ShortcutAction::ToggleLinewise => Some(self.visual.toggle_linewise.clone()),
                 ShortcutAction::StartSelection => Some(self.visual.start_selection.clone()),
                 ShortcutAction::CopySelection => Some(self.visual.copy_selection.clone()),
                 ShortcutAction::JumpNextMatch => Some(self.visual.jump_next_match.clone()),
@@ -400,6 +407,13 @@ impl ShortcutConfig {
                 ShortcutAction::OpenActionMenu => { self.visual.open_action_menu = binding; true },
                 ShortcutAction::CursorUp => { self.visual.cursor_up = binding; true },
                 ShortcutAction::CursorDown => { self.visual.cursor_down = binding; true },
+                ShortcutAction::CursorLeft => { self.visual.cursor_left = binding; true },
+                ShortcutAction::CursorRight => { self.visual.cursor_right = binding; true },
+                ShortcutAction::WordForward => { self.visual.word_forward = binding; true },
+                ShortcutAction::WordBackward => { self.visual.word_backward = binding; true },
+                ShortcutAction::LineStart => { self.visual.line_start = binding; true },
+                ShortcutAction::LineEnd => { self.visual.line_end = binding; true },
+                ShortcutAction::ToggleLinewise => { self.visual.toggle_linewise = binding; true },
                 ShortcutAction::StartSelection => { self.visual.start_selection = binding; true },
                 ShortcutAction::CopySelection => { self.visual.copy_selection = binding; true },
                 ShortcutAction::JumpNextMatch => { self.visual.jump_next_match = binding; true },
@@ -515,6 +529,20 @@ pub struct VisualModeShortcuts {
     pub cursor_up: String,
     #[serde(default = "default_j")]
     pub cursor_down: String,
+    #[serde(default = "default_h")]
+    pub cursor_left: String,
+    #[serde(default = "default_l")]
+    pub cursor_right: String,
+    #[serde(default = "default_w")]
+    pub word_forward: String,
+    #[serde(default = "default_b")]
+    pub word_backward: String,
+    #[serde(default = "default_zero")]
+    pub line_start: String,
+    #[serde(default = "default_dollar")]
+    pub line_end: String,
+    #[serde(default = "default_vis_shift_v")]
+    pub toggle_linewise: String,
     #[serde(default = "default_vis_v")]
     pub start_selection: String,
     #[serde(default = "default_vis_y")]
@@ -528,6 +556,12 @@ pub struct VisualModeShortcuts {
 fn default_slash() -> String { "/".to_string() }
 fn default_k() -> String { "k".to_string() }
 fn default_j() -> String { "j".to_string() }
+fn default_l() -> String { "l".to_string() }
+fn default_w() -> String { "w".to_string() }
+fn default_b() -> String { "b".to_string() }
+fn default_zero() -> String { "0".to_string() }
+fn default_dollar() -> String { "$".to_string() }
+fn default_vis_shift_v() -> String { "V".to_string() }
 
 #[allow(dead_code)]
 fn default_y() -> String { "y".to_string() }
@@ -549,6 +583,13 @@ impl Default for VisualModeShortcuts {
             open_action_menu: default_a(),
             cursor_up: default_k(),
             cursor_down: default_j(),
+            cursor_left: default_h(),
+            cursor_right: default_l(),
+            word_forward: default_w(),
+            word_backward: default_b(),
+            line_start: default_zero(),
+            line_end: default_dollar(),
+            toggle_linewise: default_vis_shift_v(),
             start_selection: default_vis_v(),
             copy_selection: default_vis_y(),
             jump_next_match: default_n(),
