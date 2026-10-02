@@ -25,7 +25,7 @@ use super::input::{InputArea, PasteMarker};
 impl InputArea {
     pub fn on_key(&mut self, key: KeyEvent) -> Option<AppEvent> {
         if key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char('n') {
-            return Some(AppEvent::OpenShellPopup(Some("".to_string())));
+            return Some(AppEvent::OpenShellPopup(None));
         }
 
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.modifiers.contains(KeyModifiers::ALT) {
@@ -485,16 +485,8 @@ self.set_mode(TuiMode::Normal);
                 None
             }
             KeyCode::Char(':') => {
-                if let Some(selected_text) = self.buffer.get_selected_text() {
-                    self.set_mode(TuiMode::Normal);
-                    Some(AppEvent::ParallelActionRequest {
-                        command: ":".to_string(),
-                        context: selected_text,
-                    })
-                } else {
-                    self.set_mode(TuiMode::Normal);
-                    None
-                }
+                self.set_mode(TuiMode::Command);
+                None
             }
             _ => None,
         }

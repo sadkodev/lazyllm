@@ -181,10 +181,17 @@ pub(crate) async fn handle_model_picker_keys(tui: &mut Tui, key: event::KeyEvent
 
 pub(crate) async fn handle_shell_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
     if let View::Shell(ref content) = tui.current_view {
-        if key.code == event::KeyCode::Enter {
-            let content_to_send = content.clone();
-            tui.current_view = View::Normal;
-            return Some(handle::ui_send_message::handle_send_message(tui, format!("[USER_APPROVED_STDOUT] {}", content_to_send)).await);
+        match key.code {
+            event::KeyCode::Enter => {
+                let content_to_send = content.clone();
+                tui.current_view = View::Normal;
+                return Some(handle::ui_send_message::handle_send_message(tui, format!("[USER_APPROVED_STDOUT] {}", content_to_send)).await);
+            }
+            event::KeyCode::Esc => {
+                tui.current_view = View::Normal;
+                return Some(Ok(false));
+            }
+            _ => {}
         }
     }
     None
