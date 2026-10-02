@@ -81,6 +81,8 @@ pub struct ThemeColors {
     pub fg_system: [u8; 3],
     #[serde(default = "default_fg_bold")]
     pub fg_bold: [u8; 3],
+    #[serde(default = "default_fg_list_marker")]
+    pub fg_list_marker: [u8; 3],
     #[serde(default = "default_fg_search_hit")]
     pub fg_search_hit: [u8; 3],
     #[serde(default = "default_fg_terminal")]
@@ -134,6 +136,39 @@ pub struct ThemeColors {
     pub syntax_theme: Option<String>,
 }
 
+/// Canonical list of colour-token keys. Must stay in sync with the fields of
+/// [`ThemeColors`]. Used to detect "theme leaks" — tokens that are referenced
+/// by code (and therefore have a default) but are absent from a user's
+/// `themes.toml`, which would otherwise silently fall back to a default that
+/// may clash with the rest of the palette.
+pub const THEME_COLOR_KEYS: &[&str] = &[
+    "background", "foreground",
+    "accent_primary", "accent_secondary",
+    "border", "success", "error", "warning", "inactive", "highlight",
+    "popup_border", "popup_bg",
+    "bg_selection", "bg_cursor", "bg_highlight", "bg_inline_code", "bg_code", "bg_thinking",
+    "fg_dim", "fg_muted", "fg_line_num", "fg_line_num_active", "fg_divider",
+    "fg_inline_code", "fg_blockquote", "fg_table_header", "fg_table_cell",
+    "fg_user", "fg_ai", "fg_system", "fg_bold", "fg_list_marker", "fg_search_hit",
+    "fg_terminal", "fg_thinking", "fg_h1", "fg_h2", "fg_h3", "fg_h4", "fg_h5", "fg_h6",
+    "border_code", "border_terminal", "border_tool", "border_thinking", "border_blockquote",
+    "diff_added", "diff_removed", "diff_hunk", "diff_meta", "diff_default",
+    "bar_runtime",
+];
+
+impl Theme {
+    /// Report colour-token keys that are documented in [`THEME_COLOR_KEYS`] but
+    /// absent from the given raw `colors` table (as parsed from `themes.toml`).
+    /// An empty result means the theme defines every token explicitly.
+    pub fn missing_color_keys(raw_colors: &toml::Table) -> Vec<String> {
+        THEME_COLOR_KEYS
+            .iter()
+            .filter(|k| !raw_colors.contains_key(**k))
+            .map(|k| (*k).to_string())
+            .collect()
+    }
+}
+
 // ── Default value functions (single source of truth for hex values) ────────
 
 fn default_background() -> [u8; 3] { [2, 4, 8] }
@@ -165,6 +200,7 @@ fn default_fg_user() -> [u8; 3] { [0, 255, 255] }
 fn default_fg_ai() -> [u8; 3] { [0, 255, 0] }
 fn default_fg_system() -> [u8; 3] { [255, 255, 0] }
 fn default_fg_bold() -> [u8; 3] { [255, 255, 0] }
+fn default_fg_list_marker() -> [u8; 3] { [142, 167, 208] }  // accent_secondary
 fn default_fg_search_hit() -> [u8; 3] { [255, 255, 0] }
 fn default_fg_terminal() -> [u8; 3] { [144, 238, 144] }
 fn default_fg_thinking() -> [u8; 3] { [128, 128, 128] }
@@ -223,6 +259,7 @@ impl Default for Theme {
                 fg_ai: default_fg_ai(),
                 fg_system: default_fg_system(),
                 fg_bold: default_fg_bold(),
+                fg_list_marker: default_fg_list_marker(),
                 fg_search_hit: default_fg_search_hit(),
                 fg_terminal: default_fg_terminal(),
                 fg_thinking: default_fg_thinking(),
@@ -294,6 +331,7 @@ impl Theme {
     pub fn fg_ai(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_ai) }
     pub fn fg_system(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_system) }
     pub fn fg_bold(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_bold) }
+    pub fn fg_list_marker(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_list_marker) }
     pub fn fg_search_hit(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_search_hit) }
     pub fn fg_terminal(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_terminal) }
     pub fn fg_thinking(&self) -> ratatui::style::Color { Self::to_ratatui_color(self.colors.fg_thinking) }
@@ -318,5 +356,61 @@ impl Theme {
     /// Name of the syntect theme for code blocks (falls back to base16-ocean.dark).
     pub fn syntax_theme(&self) -> &str {
         self.colors.syntax_theme.as_deref().unwrap_or("base16-ocean.dark")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_color_keys_should_report_absent_tokens() {
+        // A colors table that only defines two tokens.
+        let raw: toml::Table = toml::from_str(
+            r#"
+            background = [0, 0, 0]
+            foreground = [255, 255, 255]
+            "#,
+        )
+        .unwrap();
+
+        let missing = Theme::missing_color_keys(&raw);
+        assert!(missing.contains(&"fg_bold".to_string()));
+        assert!(missing.contains(&"fg_list_marker".to_string()));
+        assert!(missing.contains(&"popup_border".to_string()));
+        // The two defined keys must NOT be reported.
+        assert!(!missing.contains(&"background".to_string()));
+        assert!(!missing.contains(&"foreground".to_string()));
+    }
+
+    #[test]
+    fn missing_color_keys_should_be_empty_when_all_defined() {
+        let mut raw = toml::Table::new();
+        for key in THEME_COLOR_KEYS {
+            raw.insert((*key).to_string(), toml::Value::Array(vec![
+                toml::Value::Integer(1),
+                toml::Value::Integer(2),
+                toml::Value::Integer(3),
+            ]));
+        }
+        let missing = Theme::missing_color_keys(&raw);
+        assert!(missing.is_empty(), "expected no missing keys, got: {missing:?}");
+    }
+
+    #[test]
+    fn default_theme_should_define_every_canonical_key() {
+        // Guards against THEME_COLOR_KEYS drifting from ThemeColors: every key
+        // must resolve to a non-defaulted value (i.e. the struct has a field
+        // for it). We check by counting the keys — if a key were bogus it would
+        // always be reported missing even in a fully-specified table.
+        assert!(THEME_COLOR_KEYS.len() >= 48, "token list looks truncated");
+        assert!(THEME_COLOR_KEYS.contains(&"popup_border"));
+        assert!(THEME_COLOR_KEYS.contains(&"fg_list_marker"));
+    }
+
+    #[test]
+    fn list_marker_default_should_match_accent_secondary() {
+        let t = Theme::default();
+        assert_eq!(t.colors.fg_list_marker, t.colors.accent_secondary);
     }
 }

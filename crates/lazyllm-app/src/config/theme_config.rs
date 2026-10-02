@@ -41,6 +41,26 @@ impl ThemeRepository {
         let themes: ThemesFile = toml::from_str(&content).unwrap_or(ThemesFile { themes: vec![Theme::default()] });
 
         let name_lower = name.to_lowercase();
+        let resolved_name = themes.themes.iter()
+            .find(|t| t.name.to_lowercase() == name_lower)
+            .or_else(|| themes.themes.iter().find(|t| t.name.to_lowercase() == "ocean-dark"))
+            .map(|t| t.name.clone());
+
+        // Detect "theme leaks": tokens that code references but this theme does
+        // not define, which would silently fall back to a possibly-clashing
+        // default.
+        if let Some(ref rname) = resolved_name {
+            let missing = find_missing_tokens(&content, rname);
+            if !missing.is_empty() {
+                tracing::warn!(
+                    "THEME_LEAK | theme='{}' does not define {} token(s), falling back to defaults: {}",
+                    rname,
+                    missing.len(),
+                    missing.join(", ")
+                );
+            }
+        }
+
         let result = themes.themes.iter()
             .find(|t| t.name.to_lowercase() == name_lower)
             .cloned()
@@ -68,5 +88,71 @@ impl ThemeRepository {
             themes.themes.push(theme.clone());
         }
         self.save_all(&themes.themes)
+    }
+}
+
+/// Parse raw `themes.toml` content and return the colour tokens that the
+/// theme named `theme_name` does not define. Empty if the theme defines all
+/// canonical tokens (or if the theme/table cannot be found).
+fn find_missing_tokens(content: &str, theme_name: &str) -> Vec<String> {
+    let Ok(raw) = toml::from_str::<toml::Value>(content) else {
+        return Vec::new();
+    };
+    raw.get("themes")
+        .and_then(|t| t.as_array())
+        .and_then(|arr| {
+            arr.iter().find(|t| {
+                t.get("name")
+                    .and_then(|n| n.as_str())
+                    .map(|n| n.eq_ignore_ascii_case(theme_name))
+                    .unwrap_or(false)
+            })
+        })
+        .and_then(|t| t.get("colors"))
+        .and_then(|c| c.as_table())
+        .map(Theme::missing_color_keys)
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_missing_tokens_should_report_undefined_tokens() {
+        let toml = r#"
+            [[themes]]
+            name = "partial"
+            [themes.colors]
+            background = [0, 0, 0]
+            foreground = [255, 255, 255]
+        "#;
+        let missing = find_missing_tokens(toml, "partial");
+        assert!(missing.contains(&"fg_bold".to_string()));
+        assert!(missing.contains(&"popup_border".to_string()));
+        assert!(!missing.contains(&"background".to_string()));
+    }
+
+    #[test]
+    fn find_missing_tokens_should_return_empty_for_unknown_theme() {
+        let toml = r#"
+            [[themes]]
+            name = "exists"
+            [themes.colors]
+            background = [0, 0, 0]
+        "#;
+        assert!(find_missing_tokens(toml, "does-not-exist").is_empty());
+    }
+
+    #[test]
+    fn find_missing_tokens_should_be_case_insensitive() {
+        let toml = r#"
+            [[themes]]
+            name = "PipoNight"
+            [themes.colors]
+            background = [0, 0, 0]
+        "#;
+        let missing = find_missing_tokens(toml, "piponight");
+        assert!(missing.contains(&"foreground".to_string()));
     }
 }

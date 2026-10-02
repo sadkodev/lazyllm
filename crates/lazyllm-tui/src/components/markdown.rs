@@ -416,7 +416,7 @@ impl<'a> BlockRenderer<'a> {
             }
             Event::TaskListMarker(checked) => {
                 let mark = if checked { "☑ " } else { "☐ " };
-                self.current.push(mark, Style::default().fg(self.theme.fg_system()));
+                self.current.push(mark, Style::default().fg(self.theme.fg_list_marker()));
             }
             Event::FootnoteReference(name) => {
                 self.current.push(&format!("[^{}]", name), Style::default().fg(self.theme.fg_dim()));
@@ -473,7 +473,7 @@ impl<'a> BlockRenderer<'a> {
                 };
                 self.current.push(
                     &format!("{}{}", indent, marker),
-                    Style::default().fg(self.theme.fg_system()),
+                    Style::default().fg(self.theme.fg_list_marker()),
                 );
             }
             Tag::Emphasis => self.style.italic = true,
@@ -857,6 +857,20 @@ mod tests {
     fn blockquote_should_render_text() {
         let out = rendered_text("> quoted line");
         assert!(out.contains("quoted line"), "blockquote text missing: {out}");
+    }
+
+    #[test]
+    fn list_marker_should_use_fg_list_marker() {
+        let lines = renderer().parse_text("1. first\n2. second", 80);
+        // The "1. " marker span should carry fg_list_marker (accent_secondary),
+        // NOT fg_system (which is reserved for chat system messages).
+        let marker_span = lines
+            .iter()
+            .flat_map(|l| l.spans.iter())
+            .find(|s| s.content.contains("1."));
+        let marker_span = marker_span.expect("ordered list marker not rendered");
+        assert_eq!(marker_span.style.fg, Some(Theme::default().fg_list_marker()));
+        assert_ne!(marker_span.style.fg, Some(Theme::default().fg_system()));
     }
 
     #[test]
