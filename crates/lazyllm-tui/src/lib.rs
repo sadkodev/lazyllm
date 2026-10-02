@@ -8,4 +8,3 @@ pub mod icons;
 pub mod text_utils;
 pub mod tool_permissions;
 pub mod tui;
-pub mod content_detector;

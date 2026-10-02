@@ -46,22 +46,20 @@ impl InputArea {
             .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
             .collect();
         let lines_count = sanitized.lines().count();
-        
+
         if lines_count > 1 {
-            use crate::content_detector::ContentDetector;
-            let (content_type, processed) = ContentDetector::detect(&sanitized, None);
-            let (badge_text, color) = ContentDetector::badge_text(&content_type);
-            let badge_with_space = format!("{} ", badge_text);
-            
+            let badge_with_space = format!("[PASTE: {} lines] ", lines_count);
+            let color = Theme::to_ratatui_color(self.theme.colors.accent_primary);
+
             let start = self.buffer.cursor();
             self.buffer.insert_str(&badge_with_space);
             let end = self.buffer.cursor();
-            
+
             self.paste_markers.push(PasteMarker {
                 start,
                 end,
                 badge_text: badge_with_space,
-                content: processed,
+                content: sanitized,
                 color,
             });
         } else {
@@ -82,27 +80,24 @@ impl InputArea {
     }
 
     pub fn get_full_text(&mut self) -> String {
-        let mut result = self.buffer.as_str().to_string();
-        
+        let mut chars: Vec<char> = self.buffer.as_str().chars().collect();
         let mut markers = std::mem::take(&mut self.paste_markers);
         // Replace in reverse order (end to start) to keep positions stable
         markers.sort_by_key(|m| std::cmp::Reverse(m.start));
-        
+
         for marker in &markers {
-            match result.get(marker.start..marker.end) {
-                Some(badge) if badge == marker.badge_text => {
-                    result.replace_range(marker.start..marker.end, &marker.content);
-                }
-                _ => {
-                    // Badge was modified or moved, just append content
-                    result.push_str(&format!("\n{}", marker.content));
-                }
+            let badge: String = chars[marker.start..marker.end].iter().collect();
+            if badge == marker.badge_text {
+                chars.splice(marker.start..marker.end, marker.content.chars());
+            } else {
+                // Badge was modified or moved, just append content
+                chars.extend(format!("\n{}", marker.content).chars());
             }
         }
-        
+
         self.buffer.clear();
         self.scroll_offset = 0;
-        result
+        chars.into_iter().collect()
     }
 
     pub(crate) fn is_inside_marker(&self, pos: usize) -> bool {
@@ -140,7 +135,7 @@ impl InputArea {
     }
 
     pub(crate) fn update_marker_positions_after_edit(&mut self) {
-        self.paste_markers.retain(|m| m.start < m.end && m.end <= self.buffer.as_str().len());
+        self.paste_markers.retain(|m| m.start < m.end && m.end <= self.buffer.as_str().chars().count());
     }
 
 }

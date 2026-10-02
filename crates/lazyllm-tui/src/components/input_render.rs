@@ -132,7 +132,7 @@ impl InputArea {
             }
         }
 
-        if col == avail_w as u16 && cursor_char == text.len() {
+        if col == avail_w as u16 && cursor_char == text.chars().count() {
             line += 1;
             col = 0;
         }
@@ -184,7 +184,7 @@ impl InputArea {
         let start = line_starts[target_line as usize];
         let end = line_starts.get(target_line as usize + 1)
             .copied()
-            .unwrap_or(self.buffer.as_str().len());
+            .unwrap_or(self.buffer.as_str().chars().count());
 
         let text = self.buffer.as_str();
         let prefix_w = if target_line == 0 { prefix_width } else { 0 };
@@ -260,7 +260,7 @@ impl InputArea {
             let mut word_start_idx = 0;
 
             for (i, c) in text.chars().enumerate() {
-                let is_last = i == text.len() - 1;
+                let is_last = i == text.chars().count() - 1;
                 
                 // Color badge text using marker info
                 let mut style = Style::default().fg(theme_fg).bg(input_bg);
