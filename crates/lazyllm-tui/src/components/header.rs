@@ -65,9 +65,9 @@ impl Header {
 
         let (mode_label, mode_color) = match self.data.agent_mode {
             AgentMode::None => ("CHAT", accent),
-            AgentMode::Plan => ("PLAN", Color::Cyan),
-            AgentMode::Build => ("BUILD", Color::Green),
-            AgentMode::Explore => ("EXPLORE", Color::Yellow),
+            AgentMode::Plan => ("PLAN", self.theme.fg_user()),
+            AgentMode::Build => ("BUILD", self.theme.success()),
+            AgentMode::Explore => ("EXPLORE", self.theme.warning()),
         };
 
         let content_height = area.height.saturating_sub(1);
@@ -108,7 +108,7 @@ impl Header {
                 Span::styled(
                     format!(" {} ", mode_label),
                     Style::default()
-                        .fg(Color::Rgb(2, 4, 8))
+                        .fg(self.theme.background())
                         .bg(mode_color)
                         .add_modifier(Modifier::BOLD),
                 ),
@@ -116,7 +116,7 @@ impl Header {
             Line::from(vec![Span::styled(
                 format!("  v{}", self.data.version),
                 Style::default()
-                    .fg(Color::DarkGray)
+                    .fg(self.theme.fg_dim())
                     .add_modifier(Modifier::DIM),
             )]),
         ];
@@ -147,28 +147,28 @@ impl Header {
             "agents"
         };
         super::widget_cell::WidgetCell::new(&self.icons.agent, agent_value, agent_label)
-            .render(f, widget_chunks[0]);
+            .render(f, widget_chunks[0], &self.theme);
         super::widget_cell::WidgetCell::new(
             &self.icons.skill,
             format!("{}", self.data.skills_count),
             "skill",
         )
-        .render(f, widget_chunks[1]);
+        .render(f, widget_chunks[1], &self.theme);
         super::widget_cell::WidgetCell::new(
             &self.icons.mcp,
             format!("{}", self.data.mcp_count),
             "mcp",
         )
-        .render(f, widget_chunks[2]);
+        .render(f, widget_chunks[2], &self.theme);
         super::widget_cell::WidgetCell::new(&self.icons.model, &self.data.model, "model")
-            .render(f, widget_chunks[3]);
+            .render(f, widget_chunks[3], &self.theme);
 
         if self.nvim_integration {
             // 3. NVIM CONNECTION PANEL
             let (nvim_icon, nvim_text, nvim_color) = if self.data.nvim_connected {
-                (self.icons.nvim.as_str(), "NVIM", Color::Green)
+                (self.icons.nvim.as_str(), "NVIM", self.theme.success())
             } else {
-                (self.icons.nvim.as_str(), "OFF", Color::Red)
+                (self.icons.nvim.as_str(), "OFF", self.theme.error())
             };
 
             let nvim_lines = vec![
@@ -182,7 +182,7 @@ impl Header {
                 Line::from(vec![Span::styled(
                     "nvim",
                     Style::default()
-                        .fg(Color::DarkGray)
+                        .fg(self.theme.fg_dim())
                         .add_modifier(Modifier::DIM),
                 )]),
             ];
@@ -193,12 +193,12 @@ impl Header {
 
             // 4. STATUS PANEL
             let (status_icon, status_text, status_color) = match &self.data.status {
-                CallStatus::Idle => (self.icons.ready.as_str(), "READY", Color::Green),
+                CallStatus::Idle => (self.icons.ready.as_str(), "READY", self.theme.success()),
                 CallStatus::Active => {
                     let frame = SPINNER_FRAMES[self.data.spinner_frame % SPINNER_FRAMES.len()];
-                    (frame, "CALLING", Color::Yellow)
+                    (frame, "CALLING", self.theme.warning())
                 }
-                CallStatus::Error(_) => (self.icons.error.as_str(), "ERROR", Color::Red),
+                CallStatus::Error(_) => (self.icons.error.as_str(), "ERROR", self.theme.error()),
             };
 
             let status_lines = vec![
@@ -217,7 +217,7 @@ impl Header {
                 Line::from(vec![Span::styled(
                     "status",
                     Style::default()
-                        .fg(Color::DarkGray)
+                        .fg(self.theme.fg_dim())
                         .add_modifier(Modifier::DIM),
                 )]),
             ];
@@ -228,12 +228,12 @@ impl Header {
         } else {
             // No NVIM panel — status goes in slot [2]
             let (status_icon, status_text, status_color) = match &self.data.status {
-                CallStatus::Idle => (self.icons.ready.as_str(), "READY", Color::Green),
+                CallStatus::Idle => (self.icons.ready.as_str(), "READY", self.theme.success()),
                 CallStatus::Active => {
                     let frame = SPINNER_FRAMES[self.data.spinner_frame % SPINNER_FRAMES.len()];
-                    (frame, "CALLING", Color::Yellow)
+                    (frame, "CALLING", self.theme.warning())
                 }
-                CallStatus::Error(_) => (self.icons.error.as_str(), "ERROR", Color::Red),
+                CallStatus::Error(_) => (self.icons.error.as_str(), "ERROR", self.theme.error()),
             };
 
             let status_lines = vec![
@@ -252,7 +252,7 @@ impl Header {
                 Line::from(vec![Span::styled(
                     "status",
                     Style::default()
-                        .fg(Color::DarkGray)
+                        .fg(self.theme.fg_dim())
                         .add_modifier(Modifier::DIM),
                 )]),
             ];

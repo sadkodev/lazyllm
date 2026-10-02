@@ -20,7 +20,7 @@ use lazyllm_core::theme::Theme;
 pub trait BarModule {
     fn icon(&self) -> &str;
     fn content(&self) -> String;
-    fn color(&self) -> Color;
+    fn color(&self, theme: &Theme) -> Color;
 }
 
 pub struct StatusBar {
@@ -71,7 +71,7 @@ impl StatusBar {
             let next = modules.get(i + 1);
 
             if let Some(module) = self.create_module(current) {
-                let module_color = module.color();
+                let module_color = module.color(&self.theme);
                 let current_bg = if current == "mode" {
                     module_color
                 } else {
@@ -80,7 +80,7 @@ impl StatusBar {
                 
                 // Allow modules to define their own foreground if not in 'mode' (which uses Black)
                 let current_fg = if current == "mode" {
-                    Color::Black
+                    self.theme.background()
                 } else if current == "tokens" {
                     module_color // Use dynamic color (Green/Orange/Red)
                 } else {
@@ -109,7 +109,7 @@ impl StatusBar {
                 if let Some(next_mod) = next {
                     let next_module = self.create_module(next_mod);
                     let next_bg = if next_mod == "mode" {
-                        next_module.as_ref().map_or(theme_bg, |m| m.color())
+                        next_module.as_ref().map_or(theme_bg, |m| m.color(&self.theme))
                     } else {
                         inactive_bg
                     };

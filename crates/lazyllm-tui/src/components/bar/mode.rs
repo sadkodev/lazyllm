@@ -30,13 +30,13 @@ impl BarModule for ModeModule {
         }
     }
 
-    fn color(&self) -> Color {
+    fn color(&self, theme: &Theme) -> Color {
         match self.mode {
-            TuiMode::Normal => Theme::to_ratatui_color(self.theme.colors.foreground),
-            TuiMode::Insert => Theme::to_ratatui_color(self.theme.colors.success),
-            TuiMode::Visual => Theme::to_ratatui_color(self.theme.colors.warning),
-            TuiMode::Command => Theme::to_ratatui_color(self.theme.colors.error),
-            TuiMode::Watch => Theme::to_ratatui_color(self.theme.colors.accent_primary),
+            TuiMode::Normal => Theme::to_ratatui_color(theme.colors.foreground),
+            TuiMode::Insert => Theme::to_ratatui_color(theme.colors.success),
+            TuiMode::Visual => Theme::to_ratatui_color(theme.colors.warning),
+            TuiMode::Command => Theme::to_ratatui_color(theme.colors.error),
+            TuiMode::Watch => Theme::to_ratatui_color(theme.colors.accent_primary),
         }
     }
 }

@@ -1,5 +1,6 @@
 use crate::icons::ICON_SUCCESS;
 use rand::Rng;
+use lazyllm_core::theme::Theme;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -9,7 +10,6 @@ use ratatui::{
 };
 use std::time::Instant;
 
-use crate::components::theme_tokens::{FG_DIM, FG_SYSTEM};
 
 const THINKING_TEXT: &str = "THINKING...";
 const TOOL_TEXT: &str = "EXECUTING TOOL...";
@@ -38,6 +38,7 @@ impl Default for ModelState {
 }
 
 pub struct ThinkingBar {
+    pub theme: Theme,
     pub is_active: bool,
     pub tool_active: bool,
     pub model_state: ModelState,
@@ -64,6 +65,7 @@ pub struct ThinkingBar {
 impl Default for ThinkingBar {
     fn default() -> Self {
         Self {
+            theme: Theme::default(),
             is_active: false,
             tool_active: false,
             model_state: ModelState::Idle,
@@ -82,8 +84,8 @@ impl Default for ThinkingBar {
 }
 
 impl ThinkingBar {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(theme: Theme) -> Self {
+        Self { theme, ..Self::default() }
     }
 
     pub fn start_request(&mut self) {
@@ -178,102 +180,102 @@ impl ThinkingBar {
                     let elapsed = self.tool_elapsed_secs().map(|e| Self::format_duration(e)).unwrap_or_default();
                     spans.push(Span::styled(
                         format!("{} {} ", ICON_SUCCESS, tool_name),
-                        Style::default().fg(Color::Yellow),
+                        Style::default().fg(self.theme.warning()),
                     ));
-                    spans.push(Span::styled(format!("({})", elapsed), Style::default().fg(FG_DIM)));
+                    spans.push(Span::styled(format!("({})", elapsed), Style::default().fg(self.theme.fg_dim())));
                 } else {
-                    spans.push(Span::styled("IDLE", Style::default().fg(FG_DIM)));
+                    spans.push(Span::styled("IDLE", Style::default().fg(self.theme.fg_dim())));
                 }
             }
             ModelState::Active => {
                 spans.push(Span::styled(
                     self.get_animated_text(),
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(self.theme.warning()),
                 ));
                 if let Some(elapsed) = self.elapsed_secs() {
                     spans.push(Span::styled(
                         format!(" ({})", Self::format_duration(elapsed)),
-                        Style::default().fg(FG_DIM),
+                        Style::default().fg(self.theme.fg_dim()),
                     ));
                 }
                 if self.chunk_count > 0 {
                     spans.push(Span::styled(
                         format!(" {}chunks", self.chunk_count),
-                        Style::default().fg(FG_DIM),
+                        Style::default().fg(self.theme.fg_dim()),
                     ));
                 }
                 if let Some(rate) = self.render_rate() {
                     spans.push(Span::styled(
                         format!(" {}", rate),
-                        Style::default().fg(FG_DIM),
+                        Style::default().fg(self.theme.fg_dim()),
                     ));
                 }
                 if self.raw_bytes > self.visible_chars + 100 {
                     let hidden_pct = ((self.raw_bytes - self.visible_chars) as f64 / self.raw_bytes as f64 * 100.0) as u8;
                     spans.push(Span::styled(
                         format!(" ~{}%thinking", hidden_pct),
-                        Style::default().fg(FG_DIM),
+                        Style::default().fg(self.theme.fg_dim()),
                     ));
                 }
             }
             ModelState::Waiting => {
-                spans.push(Span::styled("WAITING", Style::default().fg(Color::Rgb(255, 150, 50))));
+                spans.push(Span::styled("WAITING", Style::default().fg(self.theme.bar_runtime())));
                 if let Some(elapsed) = self.elapsed_secs() {
                     spans.push(Span::styled(
                         format!(" ({})", Self::format_duration(elapsed)),
-                        Style::default().fg(FG_DIM),
+                        Style::default().fg(self.theme.fg_dim()),
                     ));
                 }
                 if let Some(wait) = self.waiting_secs() {
                     spans.push(Span::styled(
                         format!(" | no response {}", Self::format_duration(wait)),
-                        Style::default().fg(Color::Rgb(255, 150, 50)),
+                        Style::default().fg(self.theme.bar_runtime()),
                     ));
                 }
             }
             ModelState::StreamError { message, elapsed } => {
                 let short: String = message.chars().take(40).collect();
-                spans.push(Span::styled("ERROR", Style::default().fg(Color::Red)));
+                spans.push(Span::styled("ERROR", Style::default().fg(self.theme.error())));
                 spans.push(Span::styled(
                     format!(": {} ", short),
-                    Style::default().fg(Color::Red),
+                    Style::default().fg(self.theme.error()),
                 ));
                 spans.push(Span::styled(
                     format!("({})", Self::format_duration(*elapsed)),
-                    Style::default().fg(FG_DIM),
+                    Style::default().fg(self.theme.fg_dim()),
                 ));
             }
             ModelState::ToolError { tool_name, message, elapsed } => {
                 let short: String = message.chars().take(30).collect();
                 spans.push(Span::styled(
                     format!("{} ", ICON_SUCCESS),
-                    Style::default().fg(Color::Red),
+                    Style::default().fg(self.theme.error()),
                 ));
                 spans.push(Span::styled(
                     format!("{}: {} ", tool_name, short),
-                    Style::default().fg(Color::Red),
+                    Style::default().fg(self.theme.error()),
                 ));
                 spans.push(Span::styled(
                     format!("({})", Self::format_duration(*elapsed)),
-                    Style::default().fg(FG_DIM),
+                    Style::default().fg(self.theme.fg_dim()),
                 ));
             }
             ModelState::TokenLimit { used, max } => {
-                spans.push(Span::styled("TOKENS EXHAUSTED", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)));
+                spans.push(Span::styled("TOKENS EXHAUSTED", Style::default().fg(self.theme.error()).add_modifier(Modifier::BOLD)));
                 spans.push(Span::styled(
                     format!(" {}/{}", used, max),
-                    Style::default().fg(FG_DIM),
+                    Style::default().fg(self.theme.fg_dim()),
                 ));
             }
             ModelState::ToolTimeout { tool_name, elapsed } => {
-                spans.push(Span::styled("TIMEOUT", Style::default().fg(Color::Rgb(255, 80, 50))));
+                spans.push(Span::styled("TIMEOUT", Style::default().fg(self.theme.error())));
                 spans.push(Span::styled(
                     format!(" {} ", tool_name),
-                    Style::default().fg(Color::Rgb(255, 80, 50)),
+                    Style::default().fg(self.theme.error()),
                 ));
                 spans.push(Span::styled(
                     format!("({})", Self::format_duration(*elapsed)),
-                    Style::default().fg(FG_DIM),
+                    Style::default().fg(self.theme.fg_dim()),
                 ));
             }
         }
@@ -289,7 +291,7 @@ impl ThinkingBar {
             "ESC: Cancel | TAB: Agent | Ctrl+Alt: Stdout".to_string()
         };
 
-        let hints = Span::styled(right_text, Style::default().fg(FG_DIM));
+        let hints = Span::styled(right_text, Style::default().fg(self.theme.fg_dim()));
         let hints_paragraph = Paragraph::new(hints).alignment(Alignment::Right);
         f.render_widget(hints_paragraph, chunks[1]);
     }

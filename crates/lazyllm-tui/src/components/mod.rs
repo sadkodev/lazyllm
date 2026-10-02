@@ -26,11 +26,9 @@ pub mod permission_bar;
 pub mod popup;
 pub mod session_picker;
 pub mod shortcut_picker;
-pub mod theme_tokens;
 pub mod thinking_bar;
 pub mod widget_cell;
 
-pub use theme_tokens::*;
 pub use action_menu::{ActionItem, ActionMenu};
 pub use agent_status::AgentStatus;
 pub use bar::StatusBar;

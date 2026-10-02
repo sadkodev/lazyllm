@@ -1,6 +1,4 @@
 use crate::components::markdown::MarkdownRenderer;
-use crate::components::centered_rect;
-use super::{ BG_EMULATOR, BG_SELECTION, BG_CURSOR, BG_HIGHLIGHT, FG_DIM, FG_LINE_NUM, FG_LINE_NUM_ACTIVE, FG_DIVIDER, FG_USER, FG_AI, FG_SYSTEM, FG_SEARCH_HIT};
 use lazyllm_core::theme::Theme;
 use crate::icons::SPINNER_FRAMES;
 use ratatui::{
@@ -79,7 +77,7 @@ impl ChatArea {
             ai_buffer: String::new(),
             last_input_tokens: 0,
             last_output_tokens: 0,
-            renderer: MarkdownRenderer::new(),
+            renderer: MarkdownRenderer::new(theme.clone()),
             list_state: state,
             auto_scroll: true,
             spinner_frame: 0,
@@ -110,13 +108,13 @@ impl ChatArea {
                 format!("{:>4}", rel)
             };
             let fg = if is_cursor {
-                FG_LINE_NUM_ACTIVE
+                self.theme.fg_line_num_active()
             } else {
-                FG_LINE_NUM
+                self.theme.fg_line_num()
             };
             Span::styled(
                 format!("{}\u{2502}", text),
-                Style::default().fg(fg).bg(BG_EMULATOR),
+                Style::default().fg(fg).bg(self.theme.background()),
             )
         } else {
             Span::styled("", Style::default())
@@ -135,7 +133,7 @@ impl ChatArea {
         self.visible_height = new_height;
 
         f.render_widget(
-            Block::default().style(Style::default().bg(BG_EMULATOR)),
+            Block::default().style(Style::default().bg(self.theme.background())),
             area,
         );
 
@@ -156,14 +154,14 @@ impl ChatArea {
             // Add a temporary "thinking..." line at the bottom
             let think_icon = SPINNER_FRAMES[self.thinking_tick % SPINNER_FRAMES.len()];
             let think_style = Style::default()
-                .fg(FG_DIM)
-                .bg(BG_EMULATOR)
+                .fg(self.theme.fg_dim())
+                .bg(self.theme.background())
                 .add_modifier(Modifier::ITALIC);
             let think_line = Line::from(vec![
                 Span::styled("  ", Style::default()),
                 Span::styled(format!("{} thinking...", think_icon), think_style),
             ]);
-            items.push(ListItem::new(think_line).style(Style::default().bg(BG_EMULATOR)));
+            items.push(ListItem::new(think_line).style(Style::default().bg(self.theme.background())));
         }
 
         if !ai_buffer.is_empty() {
@@ -189,7 +187,7 @@ impl ChatArea {
                 .block(Block::default().borders(Borders::NONE))
                 .highlight_style(
                     Style::default()
-                        .bg(BG_HIGHLIGHT)
+                        .bg(self.theme.bg_highlight())
                         .add_modifier(Modifier::BOLD),
                 )
                 .highlight_symbol(&self.icons.cursor);
@@ -276,9 +274,9 @@ impl ChatArea {
         regex: &Option<Regex>,
     ) {
         let (icon, color, block_bg) = match msg_type {
-            ChatMessageType::User => (&self.icons.user, FG_USER, BG_EMULATOR),
-            ChatMessageType::AI => (&self.icons.ai, FG_AI, BG_EMULATOR),
-            ChatMessageType::System => (&self.icons.system, FG_SYSTEM, BG_EMULATOR),
+            ChatMessageType::User => (&self.icons.user, self.theme.fg_user(), self.theme.background()),
+            ChatMessageType::AI => (&self.icons.ai, self.theme.fg_ai(), self.theme.background()),
+            ChatMessageType::System => (&self.icons.system, self.theme.fg_system(), self.theme.background()),
         };
 
         let header_idx = items.len();
@@ -300,7 +298,7 @@ impl ChatArea {
             header_spans.push(Span::styled(
                 format!(" {} thinking...", frame),
                 Style::default()
-                    .fg(FG_DIM)
+                    .fg(self.theme.fg_dim())
                     .bg(block_bg)
                     .add_modifier(Modifier::ITALIC),
             ));
@@ -309,7 +307,7 @@ impl ChatArea {
         let is_header_selected = self.is_line_selected(header_idx);
         if is_header_selected {
             for span in &mut header_spans {
-                span.style = span.style.bg(BG_SELECTION);
+                span.style = span.style.bg(self.theme.bg_selection());
             }
         }
 
@@ -333,7 +331,7 @@ impl ChatArea {
             };
             final_spans.push(Span::styled(
                 "    ",
-                Style::default().bg(if is_selected { BG_SELECTION } else { block_bg }),
+                Style::default().bg(if is_selected { self.theme.bg_selection() } else { block_bg }),
             ));
             let mut clean_text = String::new();
             let mut is_border_line = false;
@@ -351,9 +349,9 @@ impl ChatArea {
 
                 let mut span_style = span.style;
                 if is_selected {
-                    span_style = span_style.bg(BG_SELECTION);
+                    span_style = span_style.bg(self.theme.bg_selection());
                 } else if is_cursor {
-                    span_style = span_style.bg(BG_CURSOR);
+                    span_style = span_style.bg(self.theme.bg_cursor());
                 } else if span_style.bg.is_none() {
                     span_style = span_style.bg(block_bg);
                 }
@@ -371,8 +369,8 @@ impl ChatArea {
                         final_spans.push(Span::styled(
                             text[mat.start()..mat.end()].to_string(),
                             span_style
-                                .bg(FG_SEARCH_HIT)
-                                .fg(Color::White)
+                                .bg(self.theme.fg_search_hit())
+                                .fg(self.theme.foreground())
                                 .add_modifier(Modifier::BOLD),
                         ));
                         last_idx = mat.end();
@@ -405,9 +403,9 @@ impl ChatArea {
         divider_spans.push(Span::styled(
             separator,
             Style::default()
-                .fg(FG_DIVIDER)
+                .fg(self.theme.fg_divider())
                 .bg(if is_divider_selected {
-                    BG_SELECTION
+                    self.theme.bg_selection()
                 } else {
                     block_bg
                 })
@@ -423,8 +421,8 @@ impl ChatArea {
         } else {
             vec![]
         };
-        blank_spans.push(Span::styled("", Style::default().bg(BG_EMULATOR)));
-        items.push(ListItem::new(Line::from(blank_spans)).style(Style::default().bg(BG_EMULATOR)));
+        blank_spans.push(Span::styled("", Style::default().bg(self.theme.background())));
+        items.push(ListItem::new(Line::from(blank_spans)).style(Style::default().bg(self.theme.background())));
         self.display_lines.push("".to_string());
     }
 

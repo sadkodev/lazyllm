@@ -35,9 +35,9 @@ impl PermissionBar {
         };
 
         let risk_color = match self.risk_level {
-            RiskLevel::Medium => Color::Yellow,
-            RiskLevel::High => Color::LightRed,
-            RiskLevel::Critical => Color::Red,
+            RiskLevel::Medium => theme.warning(),
+            RiskLevel::High => theme.error(),
+            RiskLevel::Critical => theme.error(),
             _ => theme.fg_user(),
         };
 

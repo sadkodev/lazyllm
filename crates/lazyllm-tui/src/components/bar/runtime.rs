@@ -1,3 +1,4 @@
+use lazyllm_core::theme::Theme;
 use ratatui::style::Color;
 
 use crate::components::bar::BarModule;
@@ -19,7 +20,7 @@ impl BarModule for RuntimeModule {
         "rust 1.85".to_string()
     }
 
-    fn color(&self) -> Color {
-        Color::Rgb(255, 100, 50)
+    fn color(&self, theme: &Theme) -> Color {
+        theme.bar_runtime()
     }
 }

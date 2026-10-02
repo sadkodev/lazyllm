@@ -29,7 +29,7 @@ impl BarModule for GitModule {
         self.branch.clone()
     }
 
-    fn color(&self) -> Color {
-        self.theme.get_highlight()
+    fn color(&self, theme: &Theme) -> Color {
+        theme.get_highlight()
     }
 }

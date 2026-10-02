@@ -10,12 +10,10 @@ use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
 
 use super::{TuiMode, AgentMode};
-use super::{EMULATOR_BG, SELECTION_BG, BORDER_COLOR};
 use lazyllm_app::use_cases::shortcut_management::ShortcutEngine;
 use lazyllm_core::config::{CommandsConfig, ShortcutConfig, ShortcutMode};
 use lazyllm_core::context::{ContextTrigger, Suggestion};
 use lazyllm_core::shortcut::ShortcutAction;
-use lazyllm_core::theme::Theme;
 use lazyllm_app::context::analyzer::ContextAnalyzer;
 use crate::event::AppEvent;
 use crate::clipboard::{clipboard_copy, clipboard_paste};
@@ -212,16 +210,16 @@ impl InputArea {
             return;
         }
 
-        let input_bg = Color::Rgb(15, 20, 25);
-        let theme_fg = Theme::to_ratatui_color(self.theme.colors.foreground);
-        let accent_color = Theme::to_ratatui_color(self.theme.colors.accent_primary);
+        let input_bg = self.theme.background();
+        let theme_fg = self.theme.foreground();
+        let accent_color = self.theme.accent_primary();
 
         let border_color = match self.mode {
-            TuiMode::Normal => Theme::to_ratatui_color(self.theme.colors.accent_primary),
-            TuiMode::Insert => Theme::to_ratatui_color(self.theme.colors.success),
-            TuiMode::Visual => Theme::to_ratatui_color(self.theme.colors.warning),
-            TuiMode::Command => Theme::to_ratatui_color(self.theme.colors.error),
-            TuiMode::Watch => Theme::to_ratatui_color(self.theme.colors.accent_primary),
+            TuiMode::Normal => self.theme.accent_primary(),
+            TuiMode::Insert => self.theme.success(),
+            TuiMode::Visual => self.theme.warning(),
+            TuiMode::Command => self.theme.error(),
+            TuiMode::Watch => self.theme.accent_primary(),
         };
 
         let block = Block::default()
@@ -245,13 +243,13 @@ impl InputArea {
             spans.push(Span::styled(
                 "/",
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(self.theme.fg_user())
                     .bg(input_bg)
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
                 search_q.to_string(),
-                Style::default().fg(Color::White).bg(input_bg),
+                Style::default().fg(self.theme.foreground()).bg(input_bg),
             ));
         } else {
             let text = self.buffer.as_str();
@@ -267,7 +265,7 @@ impl InputArea {
                 for marker in &self.paste_markers {
                     if i >= marker.start && i < marker.end {
                         style = Style::default()
-                            .fg(Color::Black)
+                            .fg(self.theme.popup_bg())
                             .bg(marker.color)
                             .add_modifier(Modifier::BOLD);
                         break;
@@ -276,7 +274,7 @@ impl InputArea {
                 
                 if let Some((start, end)) = selection {
                     if i >= start && i < end {
-                        style = style.bg(Color::Rgb(60, 60, 60)).fg(Color::White);
+                        style = style.bg(self.theme.bg_cursor()).fg(self.theme.foreground());
                     }
                 }
 
@@ -361,11 +359,11 @@ impl InputArea {
             height: popup_height,
         };
 
-        let emulator_bg = EMULATOR_BG;
-        let selection_bg = Color::Rgb(12, 17, 23);
-        let border_color = BORDER_COLOR;
-        let accent = Theme::to_ratatui_color(self.theme.colors.accent_primary);
-        let desc_color = Color::Rgb(100, 110, 120);
+        let emulator_bg = self.theme.background();
+        let selection_bg = self.theme.popup_bg();
+        let border_color = self.theme.border();
+        let accent = self.theme.accent_primary();
+        let desc_color = self.theme.fg_dim();
 
         f.render_widget(Clear, popup_area);
 
@@ -408,20 +406,20 @@ impl InputArea {
 
                         let base_style = if is_selected {
                             Style::default()
-                                .fg(Color::White)
+                                .fg(self.theme.foreground())
                                 .bg(selection_bg)
                                 .add_modifier(Modifier::BOLD)
                         } else {
-                            Style::default().fg(Color::Gray).bg(emulator_bg)
+                            Style::default().fg(self.theme.fg_muted()).bg(emulator_bg)
                         };
                         let highlight_style = if is_selected {
                             Style::default()
-                                .fg(Color::Yellow)
+                                .fg(self.theme.fg_bold())
                                 .bg(selection_bg)
                                 .add_modifier(Modifier::BOLD)
                         } else {
                             Style::default()
-                                .fg(Color::Yellow)
+                                .fg(self.theme.fg_bold())
                                 .bg(emulator_bg)
                                 .add_modifier(Modifier::BOLD)
                         };
@@ -432,22 +430,22 @@ impl InputArea {
                     } else {
                         let style = if is_selected {
                             Style::default()
-                                .fg(Color::White)
+                                .fg(self.theme.foreground())
                                 .bg(selection_bg)
                                 .add_modifier(Modifier::BOLD)
                         } else {
-                            Style::default().fg(Color::Gray).bg(emulator_bg)
+                            Style::default().fg(self.theme.fg_muted()).bg(emulator_bg)
                         };
                         spans.push(Span::styled(label.to_string(), style));
                     }
                 } else {
                     let style = if is_selected {
                         Style::default()
-                            .fg(Color::White)
+                            .fg(self.theme.foreground())
                             .bg(selection_bg)
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(Color::Gray).bg(emulator_bg)
+                        Style::default().fg(self.theme.fg_muted()).bg(emulator_bg)
                     };
                     spans.push(Span::styled(label.to_string(), style));
                 };
@@ -459,9 +457,9 @@ impl InputArea {
                         Style::default().fg(desc_color).bg(emulator_bg)
                     };
                     let sep_style = if is_selected {
-                        Style::default().fg(Color::Rgb(60, 60, 60)).bg(selection_bg)
+                        Style::default().fg(self.theme.bg_cursor()).bg(selection_bg)
                     } else {
-                        Style::default().fg(BORDER_COLOR).bg(emulator_bg)
+                        Style::default().fg(self.theme.border()).bg(emulator_bg)
                     };
                     spans.push(Span::styled(" \u{2502} ".to_string(), sep_style));
                     spans.push(Span::styled(desc.to_string(), desc_style));

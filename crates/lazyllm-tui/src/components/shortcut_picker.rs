@@ -2,7 +2,6 @@ use lazyllm_core::config::ShortcutMode;
 use lazyllm_core::shortcut::{ShortcutAction, key_event_to_string};
 use lazyllm_core::theme::Theme;
 use lazyllm_core::config::IconConfig;
-use super::{ BORDER_COLOR, BG_EMULATOR, FG_DIM};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
@@ -161,11 +160,11 @@ impl ShortcutPicker {
             let style = if is_active {
                 Style::default().fg(accent).bg(selection_bg).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(theme.fg_dim()).bg(Color::Black)
+                Style::default().fg(theme.fg_dim()).bg(theme.popup_bg())
             };
             let tab = Span::styled(format!(" {} ", label), style);
             let sep = if i < self.mode_labels.len() - 1 {
-                Span::styled(" │ ", Style::default().fg(theme.fg_dim()).bg(Color::Black))
+                Span::styled(" │ ", Style::default().fg(theme.fg_dim()).bg(theme.popup_bg()))
             } else {
                 Span::styled(" ", Style::default().bg(theme.popup_bg()))
             };
@@ -189,19 +188,19 @@ impl ShortcutPicker {
             let action_style = if is_selected {
                 Style::default().fg(theme.foreground()).bg(selection_bg).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(theme.fg_muted()).bg(Color::Black)
+                Style::default().fg(theme.fg_muted()).bg(theme.popup_bg())
             };
 
             let binding_style = if is_selected {
                 Style::default().fg(accent).bg(selection_bg).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(theme.fg_bold()).bg(Color::Black)
+                Style::default().fg(theme.fg_bold()).bg(theme.popup_bg())
             };
 
             let desc_style = if is_selected {
                 Style::default().fg(theme.fg_dim()).bg(selection_bg)
             } else {
-                Style::default().fg(theme.fg_dim()).bg(Color::Black)
+                Style::default().fg(theme.fg_dim()).bg(theme.popup_bg())
             };
 
             let spans = vec![

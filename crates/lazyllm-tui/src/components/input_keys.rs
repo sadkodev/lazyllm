@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
 
 use super::{TuiMode, AgentMode};
-use super::{EMULATOR_BG, SELECTION_BG, BORDER_COLOR};
 use lazyllm_app::use_cases::shortcut_management::ShortcutEngine;
 use lazyllm_core::config::{CommandsConfig, ShortcutConfig, ShortcutMode};
 use lazyllm_core::context::{ContextTrigger, Suggestion};

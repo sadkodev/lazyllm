@@ -25,7 +25,7 @@ impl BarModule for PwdModule {
         self.pwd.clone()
     }
 
-    fn color(&self) -> Color {
-        Theme::to_ratatui_color(self.theme.colors.accent_secondary)
+    fn color(&self, theme: &Theme) -> Color {
+        Theme::to_ratatui_color(theme.colors.accent_secondary)
     }
 }

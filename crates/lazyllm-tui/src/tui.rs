@@ -186,7 +186,7 @@ impl Tui {
             model_picker: ModelPicker::new(),
             mcp_picker: McpPicker::new(),
             action_menu: ActionMenu::new("Selection Actions", action_items),
-            thinking_bar: ThinkingBar::new(),
+            thinking_bar: ThinkingBar::new(theme.clone()),
             header: Header {
                 data: HeaderData {
                     name: "LazyLLM".to_string(),
@@ -616,7 +616,7 @@ impl Tui {
                             .render(f, f.area(), input_rows, &self.status_bar.theme);
                         let question = ratatui::widgets::Paragraph::new("Are you sure you want to quit?")
                             .alignment(ratatui::layout::Alignment::Center)
-                            .style(ratatui::style::Style::default().fg(ratatui::style::Color::White).bg(ratatui::style::Color::Black));
+                            .style(ratatui::style::Style::default().fg(self.status_bar.theme.foreground()).bg(self.status_bar.theme.popup_bg()));
                         f.render_widget(question, inner);
                     }
                 }

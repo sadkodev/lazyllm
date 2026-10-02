@@ -1,6 +1,5 @@
 use lazyllm_core::config::IconConfig;
 use lazyllm_core::theme::Theme;
-use super::{ EMULATOR_BG, POPUP_BORDER, BG_EMULATOR};
 
 use ratatui::{
     Frame,
@@ -58,8 +57,8 @@ impl ActionMenu {
             .map(|(i, item)| {
                 let style = if i == self.selected_idx {
                     Style::default()
-                        .bg(Color::Black)
-                        .fg(Color::Yellow)
+                        .bg(theme.popup_bg())
+                        .fg(theme.fg_bold())
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.fg_muted()).bg(theme.popup_bg())

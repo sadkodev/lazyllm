@@ -1,3 +1,4 @@
+use lazyllm_core::theme::Theme;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -6,7 +7,6 @@ use syntect::easy::HighlightLines;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::SyntaxSet;
 use crate::icons::{ICON_LIST_BULLET, ICON_TERMINAL, ICON_TOOL_ACTION, ICON_HEADING, BOX_TOP_LEFT, BOX_TOP_RIGHT, BOX_BOTTOM_LEFT, BOX_BOTTOM_RIGHT, BOX_HORIZONTAL, BOX_VERTICAL};
-use crate::components::theme_tokens::*;
 use ratatui::style::Modifier as Mod;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -17,13 +17,15 @@ const BOX_INNER_PADDING: usize = 4;
 pub struct MarkdownRenderer {
     ps: SyntaxSet,
     ts: ThemeSet,
+    theme: Theme,
 }
 
 impl MarkdownRenderer {
-    pub fn new() -> Self {
+    pub fn new(theme: Theme) -> Self {
         Self {
             ps: SyntaxSet::load_defaults_newlines(),
             ts: ThemeSet::load_defaults(),
+            theme,
         }
     }
 
@@ -60,7 +62,7 @@ impl MarkdownRenderer {
 
             if trimmed.starts_with("```") {
                 if !table_buffer.is_empty() {
-                    lines.extend(Self::render_table_owned(&table_buffer, content_width));
+                    lines.extend(Self::render_table_owned(&table_buffer, content_width, &self.theme));
                     table_buffer.clear();
                 }
                 in_code_block = true;
@@ -87,7 +89,7 @@ impl MarkdownRenderer {
             }
 
             if !table_buffer.is_empty() {
-                lines.extend(Self::render_table_owned(&table_buffer, content_width));
+                lines.extend(Self::render_table_owned(&table_buffer, content_width, &self.theme));
                 table_buffer.clear();
             }
 
@@ -95,26 +97,26 @@ impl MarkdownRenderer {
                 let remainder = &raw_line[2..];
                 lines.push(Line::from(vec![Span::styled(
                     format!("{}{}", ICON_HEADING, remainder),
-                    Style::default().fg(FG_H1).add_modifier(Modifier::BOLD),
+                    Style::default().fg(self.theme.fg_h1()).add_modifier(Modifier::BOLD),
                 )]));
             } else if raw_line.starts_with("## ") {
                 let remainder = &raw_line[3..];
                 lines.push(Line::from(vec![Span::styled(
                     format!("{}{}", ICON_HEADING, remainder),
-                    Style::default().fg(FG_H2).add_modifier(Modifier::BOLD),
+                    Style::default().fg(self.theme.fg_h2()).add_modifier(Modifier::BOLD),
                 )]));
             } else if raw_line.starts_with("> ") {
-                lines.extend(Self::render_blockquote(&raw_line[2..], content_width));
+                lines.extend(Self::render_blockquote(&raw_line[2..], content_width, &self.theme));
             } else if raw_line.starts_with("- ") || raw_line.starts_with("* ") {
-                lines.extend(Self::wrap_list_item_owned(&raw_line[2..], ICON_LIST_BULLET, content_width));
+                lines.extend(Self::wrap_list_item_owned(&raw_line[2..], ICON_LIST_BULLET, content_width, &self.theme));
             } else if trimmed.chars().next().map_or(false, |c| c.is_ascii_digit()) && trimmed.contains(". ") {
                 let dot_pos = trimmed.find(". ").unwrap_or(1);
                 let num = &trimmed[..dot_pos];
                 let remainder = &trimmed[dot_pos + 2..];
                 let bullet = format!("{}.", num);
-                lines.extend(Self::wrap_list_item_owned(remainder, &bullet, content_width));
+                lines.extend(Self::wrap_list_item_owned(remainder, &bullet, content_width, &self.theme));
             } else {
-                lines.extend(Self::wrap_rich_text_owned(raw_line, content_width));
+                lines.extend(Self::wrap_rich_text_owned(raw_line, content_width, &self.theme));
             }
         }
 
@@ -128,7 +130,7 @@ impl MarkdownRenderer {
             lines.extend(self.render_boxed_code(&code_refs, &label, width));
         }
         if !table_buffer.is_empty() {
-            lines.extend(Self::render_table_owned(&table_buffer, content_width));
+            lines.extend(Self::render_table_owned(&table_buffer, content_width, &self.theme));
         }
 
         lines
@@ -144,7 +146,7 @@ impl MarkdownRenderer {
         pipe_count > 0
     }
 
-    fn render_table_owned(rows: &[String], content_width: usize) -> Vec<Line<'static>> {
+    fn render_table_owned(rows: &[String], content_width: usize, theme: &Theme) -> Vec<Line<'static>> {
         if rows.is_empty() {
             return Vec::new();
         }
@@ -192,14 +194,14 @@ impl MarkdownRenderer {
 
             for (col_idx, cell) in row.iter().enumerate() {
                 if col_idx > 0 {
-                    spans.push(Span::styled(" │ ", Style::default().fg(FG_DIM)));
+                    spans.push(Span::styled(" │ ", Style::default().fg(theme.fg_dim())));
                 }
                 let w = col_widths.get(col_idx).unwrap_or(&3);
                 let padded = format!("{:width$}", cell, width = *w);
                 let style = if is_header {
-                    Style::default().fg(FG_TABLE_HEADER).add_modifier(Modifier::BOLD)
+                    Style::default().fg(theme.fg_table_header()).add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(FG_TABLE_CELL)
+                    Style::default().fg(theme.fg_table_cell())
                 };
                 spans.push(Span::styled(padded, style));
             }
@@ -211,9 +213,9 @@ impl MarkdownRenderer {
                 sep_spans.push(Span::styled("  ", Style::default()));
                 for (col_idx, w) in col_widths.iter().enumerate() {
                     if col_idx > 0 {
-                        sep_spans.push(Span::styled(" ─ ", Style::default().fg(FG_DIM)));
+                        sep_spans.push(Span::styled(" ─ ", Style::default().fg(theme.fg_dim())));
                     }
-                    sep_spans.push(Span::styled("─".repeat(*w), Style::default().fg(FG_DIM)));
+                    sep_spans.push(Span::styled("─".repeat(*w), Style::default().fg(theme.fg_dim())));
                 }
                 lines.push(Line::from(sep_spans));
             }
@@ -222,14 +224,14 @@ impl MarkdownRenderer {
         lines
     }
 
-    fn render_blockquote(text: &str, content_width: usize) -> Vec<Line<'static>> {
+    fn render_blockquote(text: &str, content_width: usize, theme: &Theme) -> Vec<Line<'static>> {
         let indent = "   ┃ ";
         let indent_width = indent.width();
         let inner_width = content_width.saturating_sub(indent_width);
-        let wrapped = Self::wrap_rich_text_owned(text, inner_width);
+        let wrapped = Self::wrap_rich_text_owned(text, inner_width, theme);
         let mut lines = Vec::new();
-        let border_style = Style::default().fg(BORDER_BLOCKQUOTE);
-        let text_style = Style::default().fg(FG_BLOCKQUOTE).add_modifier(Mod::ITALIC);
+        let border_style = Style::default().fg(theme.border_blockquote());
+        let text_style = Style::default().fg(theme.fg_blockquote()).add_modifier(Mod::ITALIC);
 
         for line in &wrapped {
             let mut spans: Vec<Span<'static>> = vec![Span::styled(indent.to_string(), border_style)];
@@ -249,15 +251,15 @@ impl MarkdownRenderer {
         lines
     }
 
-    fn wrap_rich_text_owned(text: &str, max_width: usize) -> Vec<Line<'static>> {
+    fn wrap_rich_text_owned(text: &str, max_width: usize, theme: &Theme) -> Vec<Line<'static>> {
         if text.is_empty() {
             return vec![Line::raw("")];
         }
         if max_width == 0 {
-            return vec![Line::from(Self::parse_inline_spans_owned(text))];
+            return vec![Line::from(Self::parse_inline_spans_owned(text, theme))];
         }
 
-        let tokens = Self::tokenize_inline_owned(text);
+        let tokens = Self::tokenize_inline_owned(text, theme);
 
         let mut result_lines = Vec::new();
         let mut current_spans: Vec<Span<'static>> = Vec::new();
@@ -310,10 +312,10 @@ impl MarkdownRenderer {
         result_lines
     }
 
-    fn wrap_list_item_owned(text: &str, bullet: &str, max_width: usize) -> Vec<Line<'static>> {
+    fn wrap_list_item_owned(text: &str, bullet: &str, max_width: usize, theme: &Theme) -> Vec<Line<'static>> {
         if max_width == 0 {
             return vec![Line::from(vec![
-                Span::styled(bullet.to_string(), Style::default().fg(FG_SYSTEM)),
+                Span::styled(bullet.to_string(), Style::default().fg(theme.fg_system())),
                 Span::styled(text.to_string(), Style::default()),
             ])];
         }
@@ -323,7 +325,7 @@ impl MarkdownRenderer {
         let indent = "    ";
         let cont_width = max_width.saturating_sub(indent.width());
 
-        let tokens = Self::tokenize_inline_owned(text);
+        let tokens = Self::tokenize_inline_owned(text, theme);
 
         let mut result_lines = Vec::new();
         let mut is_first_line = true;
@@ -332,7 +334,7 @@ impl MarkdownRenderer {
         while token_idx < tokens.len() {
             let available = if is_first_line { first_width } else { cont_width };
             let (prefix, prefix_w) = if is_first_line {
-                (Span::styled(bullet.to_string(), Style::default().fg(FG_SYSTEM)), bullet_width)
+                (Span::styled(bullet.to_string(), Style::default().fg(theme.fg_system())), bullet_width)
             } else {
                 (Span::raw(indent), indent.width())
             };
@@ -382,14 +384,14 @@ impl MarkdownRenderer {
 
         if result_lines.is_empty() {
             result_lines.push(Line::from(vec![
-                Span::styled(bullet.to_string(), Style::default().fg(FG_SYSTEM)),
+                Span::styled(bullet.to_string(), Style::default().fg(theme.fg_system())),
             ]));
         }
 
         result_lines
     }
 
-    fn parse_inline_spans_owned(text: &str) -> Vec<Span<'static>> {
+    fn parse_inline_spans_owned(text: &str, theme: &Theme) -> Vec<Span<'static>> {
         let mut spans = Vec::new();
         let mut is_bold = false;
         let mut in_code = false;
@@ -403,7 +405,7 @@ impl MarkdownRenderer {
                     if !current.is_empty() {
                         spans.push(Span::styled(
                             format!(" {} ", current),
-                            Style::default().fg(FG_INLINE_CODE).bg(BG_INLINE_CODE),
+                            Style::default().fg(theme.fg_inline_code()).bg(theme.bg_inline_code()),
                         ));
                         current.clear();
                     }
@@ -411,7 +413,7 @@ impl MarkdownRenderer {
                 } else {
                     if !current.is_empty() {
                         let style = if is_bold {
-                            Style::default().add_modifier(Modifier::BOLD).fg(FG_BOLD)
+                            Style::default().add_modifier(Modifier::BOLD).fg(theme.fg_bold())
                         } else {
                             Style::default()
                         };
@@ -431,7 +433,7 @@ impl MarkdownRenderer {
             if c == '*' && chars.peek() == Some(&'*') {
                 if !current.is_empty() {
                     let style = if is_bold {
-                        Style::default().add_modifier(Modifier::BOLD).fg(FG_BOLD)
+                        Style::default().add_modifier(Modifier::BOLD).fg(theme.fg_bold())
                     } else {
                         Style::default()
                     };
@@ -448,9 +450,9 @@ impl MarkdownRenderer {
 
         if !current.is_empty() {
             let style = if in_code {
-                Style::default().fg(FG_INLINE_CODE).bg(BG_INLINE_CODE)
+                Style::default().fg(theme.fg_inline_code()).bg(theme.bg_inline_code())
             } else if is_bold {
-                Style::default().add_modifier(Modifier::BOLD).fg(FG_BOLD)
+                Style::default().add_modifier(Modifier::BOLD).fg(theme.fg_bold())
             } else {
                 Style::default()
             };
@@ -464,7 +466,7 @@ impl MarkdownRenderer {
         spans
     }
 
-    fn tokenize_inline_owned(text: &str) -> Vec<OwnedToken> {
+    fn tokenize_inline_owned(text: &str, theme: &Theme) -> Vec<OwnedToken> {
         let mut tokens = Vec::new();
         let mut is_bold = false;
         let mut in_code = false;
@@ -478,7 +480,7 @@ impl MarkdownRenderer {
                     if !current.is_empty() {
                         tokens.push(OwnedToken::Segment {
                             text: format!(" {} ", current),
-                            style: Style::default().fg(FG_INLINE_CODE).bg(BG_INLINE_CODE),
+                            style: Style::default().fg(theme.fg_inline_code()).bg(theme.bg_inline_code()),
                         });
                         current.clear();
                     }
@@ -486,7 +488,7 @@ impl MarkdownRenderer {
                 } else {
                     if !current.is_empty() {
                         let style = if is_bold {
-                            Style::default().add_modifier(Modifier::BOLD).fg(FG_BOLD)
+                            Style::default().add_modifier(Modifier::BOLD).fg(theme.fg_bold())
                         } else {
                             Style::default()
                         };
@@ -512,7 +514,7 @@ impl MarkdownRenderer {
             if c == '*' && chars.peek() == Some(&'*') {
                 if !current.is_empty() {
                     let style = if is_bold {
-                        Style::default().add_modifier(Modifier::BOLD).fg(FG_BOLD)
+                        Style::default().add_modifier(Modifier::BOLD).fg(theme.fg_bold())
                     } else {
                         Style::default()
                     };
@@ -533,7 +535,7 @@ impl MarkdownRenderer {
             if c.is_whitespace() {
                 if !current.is_empty() {
                     let style = if is_bold {
-                        Style::default().add_modifier(Modifier::BOLD).fg(FG_BOLD)
+                        Style::default().add_modifier(Modifier::BOLD).fg(theme.fg_bold())
                     } else {
                         Style::default()
                     };
@@ -553,9 +555,9 @@ impl MarkdownRenderer {
 
         if !current.is_empty() {
             let style = if in_code {
-                Style::default().fg(FG_INLINE_CODE).bg(BG_INLINE_CODE)
+                Style::default().fg(theme.fg_inline_code()).bg(theme.bg_inline_code())
             } else if is_bold {
-                Style::default().add_modifier(Modifier::BOLD).fg(FG_BOLD)
+                Style::default().add_modifier(Modifier::BOLD).fg(theme.fg_bold())
             } else {
                 Style::default()
             };
@@ -590,13 +592,13 @@ impl MarkdownRenderer {
         let is_diff = label.starts_with("diff") || label.starts_with("patch");
 
         let border_color = if is_terminal {
-            BORDER_TERMINAL
+            self.theme.border_terminal()
         } else if is_thinking {
-            BORDER_THINKING
+            self.theme.border_thinking()
         } else if is_tool_call {
-            BORDER_TOOL
+            self.theme.border_tool()
         } else {
-            BORDER_CODE
+            self.theme.border_code()
         };
 
         let border_style = Style::default().fg(border_color);
@@ -633,15 +635,15 @@ impl MarkdownRenderer {
             if is_diff {
                 let trimmed = line.trim_start();
                 let fg = if trimmed.starts_with("+") && !trimmed.starts_with("+++") {
-                    DIFF_ADDED
+                    self.theme.diff_added()
                 } else if trimmed.starts_with("-") && !trimmed.starts_with("---") {
-                    DIFF_REMOVED
+                    self.theme.diff_removed()
                 } else if trimmed.starts_with("@@") {
-                    DIFF_HUNK
+                    self.theme.diff_hunk()
                 } else if trimmed.starts_with("diff ") || trimmed.starts_with("--- ") || trimmed.starts_with("+++ ") || trimmed.starts_with("index ") {
-                    DIFF_META
+                    self.theme.diff_meta()
                 } else {
-                    DIFF_DEFAULT
+                    self.theme.diff_default()
                 };
                 let text = format!("  {}", line);
                 let row_w = text.chars().count();
@@ -652,7 +654,7 @@ impl MarkdownRenderer {
             } else if is_thinking {
                 let text = format!("  {}", line);
                 let row_w = text.chars().count();
-                spans.push(Span::styled(text, Style::default().fg(FG_THINKING).add_modifier(Mod::ITALIC)));
+                spans.push(Span::styled(text, Style::default().fg(self.theme.fg_thinking()).add_modifier(Mod::ITALIC)));
                 if row_w < content_width {
                     spans.push(Span::styled(" ".repeat(content_width - row_w), Style::default()));
                 }
@@ -670,7 +672,7 @@ impl MarkdownRenderer {
                     line.to_string()
                 };
 
-                spans.push(Span::styled(truncated.clone(), Style::default().fg(FG_TERMINAL)));
+                spans.push(Span::styled(truncated.clone(), Style::default().fg(self.theme.fg_terminal())));
                 let row_w = truncated.chars().count();
                 if row_w < content_width {
                     spans.push(Span::styled(" ".repeat(content_width - row_w), Style::default()));

@@ -91,7 +91,7 @@ impl BarModule for TokensModule {
         display_str
     }
 
-    fn color(&self) -> Color {
+    fn color(&self, theme: &Theme) -> Color {
         let estimated_context = if self.is_streaming {
             self.context_tokens + (self.streaming_chars / 3)
         } else {
@@ -105,11 +105,11 @@ impl BarModule for TokensModule {
         };
 
         if percentage > 0.85 {
-            Color::Red
+            theme.error()
         } else if percentage > 0.40 {
-            Color::LightYellow // Orange-ish in many themes
+            theme.warning() // Orange-ish in many themes
         } else {
-            Color::LightGreen
+            theme.success()
         }
     }
 }

@@ -59,10 +59,10 @@ impl AgentStatus {
         }
 
         let color = match self.agent_mode {
-            AgentMode::Plan => Color::Cyan,
-            AgentMode::Build => Color::Green,
-            AgentMode::Explore => Color::Yellow,
-            AgentMode::None => Color::Rgb(139, 180, 255),
+            AgentMode::Plan => self.theme.fg_user(),
+            AgentMode::Build => self.theme.success(),
+            AgentMode::Explore => self.theme.warning(),
+            AgentMode::None => self.theme.accent_secondary(),
             _ => Theme::to_ratatui_color(self.theme.colors.accent_primary),
         };
 
@@ -80,11 +80,11 @@ impl AgentStatus {
                 ),
                 Span::styled(
                     progress,
-                    Style::default().fg(Color::Gray),
+                    Style::default().fg(self.theme.fg_muted()),
                 ),
                 Span::styled(
                     format!(" → {}", self.step_name),
-                    Style::default().fg(Color::White),
+                    Style::default().fg(self.theme.foreground()),
                 ),
             ]),
         ];

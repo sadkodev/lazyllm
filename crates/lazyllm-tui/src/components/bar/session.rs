@@ -28,7 +28,7 @@ impl BarModule for SessionModule {
         format!("ID:{}", self.session_id)
     }
 
-    fn color(&self) -> Color {
-        self.theme.get_inactive()
+    fn color(&self, theme: &Theme) -> Color {
+        theme.get_inactive()
     }
 }

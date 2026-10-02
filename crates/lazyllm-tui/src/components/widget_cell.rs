@@ -1,3 +1,4 @@
+use lazyllm_core::theme::Theme;
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
@@ -22,16 +23,16 @@ impl WidgetCell {
         }
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect) {
+    pub fn render(&self, f: &mut Frame, area: Rect, theme: &Theme) {
         let text = vec![
             Line::from(vec![
-                Span::styled(format!("{} ", self.icon), Style::default().fg(Color::Gray)),
+                Span::styled(format!("{} ", self.icon), Style::default().fg(theme.fg_muted())),
                 Span::styled(&self.value, Style::default().add_modifier(Modifier::BOLD)),
             ]),
             Line::from(vec![Span::styled(
                 format!("/{}", self.label),
                 Style::default()
-                    .fg(Color::DarkGray)
+                    .fg(theme.fg_dim())
                     .add_modifier(Modifier::DIM),
             )]),
         ];
