@@ -11,8 +11,17 @@ use crate::tui::Tui;
 
 pub(crate) fn handle_visual_mode_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
     if tui.input_area.input_mode() != TuiMode::Visual { return None; }
+    // First key after entering visual mode: initialise the cursor and anchor
+    // the selection immediately (vim-style single-keypress feel).
     if tui.chat_area.cursor_y.is_none() {
-        tui.chat_area.enter_visual_mode();
+        let linewise = tui.input_area.visual_linewise_pending;
+        tui.input_area.visual_linewise_pending = false;
+        if linewise {
+            tui.chat_area.enter_visual_mode_linewise();
+        } else {
+            tui.chat_area.enter_visual_mode();
+            tui.chat_area.start_selection();
+        }
     }
     let smode = ShortcutMode::Visual;
     let action = tui.input_area.shortcut_engine.resolve(&key, smode)?;

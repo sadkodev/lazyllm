@@ -41,6 +41,8 @@ pub struct InputArea {
     pub(crate) content_lines: usize,
     pub(crate) desired_col: Option<u16>,
     pub(crate) paste_markers: Vec<PasteMarker>,
+    /// Set when entering visual mode via V (line-wise); consumed on first key.
+    pub(crate) visual_linewise_pending: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +82,7 @@ impl InputArea {
             content_lines: 1,
             desired_col: None,
             paste_markers: Vec::new(),
+            visual_linewise_pending: false,
         }
     }
 

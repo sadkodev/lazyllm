@@ -6,6 +6,7 @@ pub enum ShortcutAction {
     EnterInsert,
     EnterNormal,
     EnterVisual,
+    EnterVisualLinewise,
     EnterCommand,
     SendMessage,
     NewLine,
@@ -40,6 +41,7 @@ impl ShortcutAction {
             Self::EnterInsert => "Enter Insert",
             Self::EnterNormal => "Enter Normal",
             Self::EnterVisual => "Enter Visual",
+            Self::EnterVisualLinewise => "Enter Visual (Line)",
             Self::EnterCommand => "Enter Command",
             Self::SendMessage => "Send Message",
             Self::NewLine => "New Line",
@@ -74,6 +76,7 @@ impl ShortcutAction {
             Self::EnterInsert => "Switch to insert mode",
             Self::EnterNormal => "Switch to normal mode",
             Self::EnterVisual => "Switch to visual mode",
+            Self::EnterVisualLinewise => "Switch to line-wise visual mode",
             Self::EnterCommand => "Switch to command mode",
             Self::SendMessage => "Send the current message",
             Self::NewLine => "Insert a new line",
@@ -107,7 +110,7 @@ impl ShortcutAction {
         match self {
             Self::Quit | Self::ShowHelp | Self::ClearChat | Self::OpenModelPicker
             | Self::OpenSessions | Self::OpenShortcutEditor | Self::NextAgentMode => mode == ShortcutMode::Normal,
-            Self::EnterInsert | Self::EnterVisual | Self::EnterCommand => {
+            Self::EnterInsert | Self::EnterVisual | Self::EnterVisualLinewise | Self::EnterCommand => {
                 mode == ShortcutMode::Normal
             }
             Self::EnterNormal => matches!(
@@ -129,7 +132,7 @@ impl ShortcutAction {
         use crate::config::ShortcutMode;
         match mode {
             ShortcutMode::Normal => {
-                vec![Self::Quit, Self::EnterInsert, Self::EnterVisual, Self::EnterCommand, Self::ShowHelp, Self::ClearChat, Self::OpenModelPicker, Self::OpenSessions, Self::OpenShortcutEditor, Self::NextAgentMode]
+                vec![Self::Quit, Self::EnterInsert, Self::EnterVisual, Self::EnterVisualLinewise, Self::EnterCommand, Self::ShowHelp, Self::ClearChat, Self::OpenModelPicker, Self::OpenSessions, Self::OpenShortcutEditor, Self::NextAgentMode]
             }
             ShortcutMode::Insert => {
                 vec![Self::SendMessage, Self::NewLine, Self::EnterNormal, Self::OpenModelPicker]
@@ -168,6 +171,11 @@ pub fn parse_shortcut(s: &str) -> Result<(KeyCode, KeyModifiers), String> {
     let mut key_code = None;
 
     for part in parts {
+        // Single-character keys preserve case (`v` vs `V`, `n` vs `N`).
+        if part.chars().count() == 1 {
+            key_code = Some(KeyCode::Char(part.chars().next().unwrap()));
+            continue;
+        }
         match part.to_lowercase().as_str() {
             "shift" => modifiers.insert(KeyModifiers::SHIFT),
             "ctrl" => modifiers.insert(KeyModifiers::CONTROL),
@@ -186,7 +194,6 @@ pub fn parse_shortcut(s: &str) -> Result<(KeyCode, KeyModifiers), String> {
             "home" => key_code = Some(KeyCode::Home),
             "end" => key_code = Some(KeyCode::End),
             "space" => key_code = Some(KeyCode::Char(' ')),
-            s if s.len() == 1 => key_code = Some(KeyCode::Char(s.chars().next().unwrap())),
             _ => return Err(format!("Unknown key part: '{part}'")),
         }
     }
@@ -206,7 +213,10 @@ pub fn key_event_to_string(key: &KeyEvent) -> String {
     if key.modifiers.contains(KeyModifiers::ALT) {
         parts.push("Alt".to_string());
     }
-    if key.modifiers.contains(KeyModifiers::SHIFT) {
+    // Do not emit "Shift+" for an uppercase letter: the terminal already
+    // encodes it as the uppercase char, and parse_shortcut preserves case.
+    let is_uppercase_alpha = matches!(key.code, KeyCode::Char(c) if c.is_ascii_uppercase());
+    if key.modifiers.contains(KeyModifiers::SHIFT) && !is_uppercase_alpha {
         parts.push("Shift".to_string());
     }
     if key.modifiers.contains(KeyModifiers::SUPER) {
@@ -245,7 +255,19 @@ pub fn key_event_matches_shortcut(key: &KeyEvent, shortcut_str: &str) -> bool {
         return false;
     };
 
+    // Exact match.
     if key.code == expected_code && key.modifiers == expected_mods {
+        return true;
+    }
+
+    // Terminals encode uppercase letters inconsistently: `KeyCode::Char('V')`
+    // may arrive with SHIFT or with NONE. For alphabetic keys, compare case
+    // exactly but ignore the SHIFT modifier.
+    if let (KeyCode::Char(actual), KeyCode::Char(expected)) = (key.code, expected_code)
+        && actual == expected
+        && actual.is_alphabetic()
+        && (key.modifiers - KeyModifiers::SHIFT) == expected_mods
+    {
         return true;
     }
 
@@ -369,4 +391,51 @@ mod tests {
         assert_eq!(letter_to_ctrl_char('k'), Some('\x0b'));
         assert_eq!(letter_to_ctrl_char('z'), Some('\x1a'));
     }
+    #[test]
+    fn parse_preserves_case_for_single_chars() {
+        let (code, mods) = parse_shortcut("V").unwrap();
+        assert_eq!(code, KeyCode::Char('V'));
+        assert_eq!(mods, KeyModifiers::NONE);
+
+        let (code, mods) = parse_shortcut("v").unwrap();
+        assert_eq!(code, KeyCode::Char('v'));
+        assert_eq!(mods, KeyModifiers::NONE);
+
+        let (code, _) = parse_shortcut("N").unwrap();
+        assert_eq!(code, KeyCode::Char('N'));
+    }
+
+    #[test]
+    fn uppercase_v_and_v_do_not_match_each_other() {
+        let upper = KeyEvent::new(KeyCode::Char('V'), KeyModifiers::SHIFT);
+        let lower = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE);
+        assert!(key_event_matches_shortcut(&upper, "V"));
+        assert!(!key_event_matches_shortcut(&upper, "v"));
+        assert!(key_event_matches_shortcut(&lower, "v"));
+        assert!(!key_event_matches_shortcut(&lower, "V"));
+    }
+
+    #[test]
+    fn uppercase_matches_with_or_without_shift() {
+        // Terminals vary: some send Char('V') with NONE.
+        let v_no_shift = KeyEvent::new(KeyCode::Char('V'), KeyModifiers::NONE);
+        assert!(key_event_matches_shortcut(&v_no_shift, "V"));
+    }
+
+    #[test]
+    fn roundtrip_uppercase_letter() {
+        let key = KeyEvent::new(KeyCode::Char('V'), KeyModifiers::SHIFT);
+        let s = key_event_to_string(&key);
+        assert_eq!(s, "V");
+        let (code, mods) = parse_shortcut(&s).unwrap();
+        assert_eq!(code, KeyCode::Char('V'));
+        assert_eq!(mods, KeyModifiers::NONE);
+    }
+
+    #[test]
+    fn shift_enter_still_roundtrips() {
+        let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        assert_eq!(key_event_to_string(&key), "Shift+Enter");
+    }
+
 }

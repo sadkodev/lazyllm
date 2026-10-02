@@ -104,6 +104,11 @@ impl InputArea {
                 self.buffer.start_selection();
                 None
             }
+            ShortcutAction::EnterVisualLinewise => {
+                self.set_mode(TuiMode::Visual);
+                self.visual_linewise_pending = true;
+                None
+            }
             ShortcutAction::EnterCommand => {
                 self.set_mode(TuiMode::Command);
                 None

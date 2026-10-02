@@ -335,6 +335,7 @@ impl ShortcutConfig {
                 ShortcutAction::Quit => Some(self.normal.quit.clone()),
                 ShortcutAction::EnterInsert => Some(self.normal.enter_insert.clone()),
                 ShortcutAction::EnterVisual => Some(self.normal.enter_visual.clone()),
+                ShortcutAction::EnterVisualLinewise => Some(self.normal.enter_visual_linewise.clone()),
                 ShortcutAction::EnterCommand => Some(self.normal.enter_command.clone()),
                 ShortcutAction::ShowHelp => Some(self.normal.show_help.clone()),
                 ShortcutAction::ClearChat => Some(self.normal.clear_chat.clone()),
@@ -385,6 +386,7 @@ impl ShortcutConfig {
                 ShortcutAction::Quit => { self.normal.quit = binding; true },
                 ShortcutAction::EnterInsert => { self.normal.enter_insert = binding; true },
                 ShortcutAction::EnterVisual => { self.normal.enter_visual = binding; true },
+                ShortcutAction::EnterVisualLinewise => { self.normal.enter_visual_linewise = binding; true },
                 ShortcutAction::EnterCommand => { self.normal.enter_command = binding; true },
                 ShortcutAction::ShowHelp => { self.normal.show_help = binding; true },
                 ShortcutAction::ClearChat => { self.normal.clear_chat = binding; true },
@@ -437,6 +439,8 @@ pub struct NormalModeShortcuts {
     pub enter_insert: String,
     #[serde(default = "default_v")]
     pub enter_visual: String,
+    #[serde(default = "default_shift_v")]
+    pub enter_visual_linewise: String,
     #[serde(default = "default_colon")]
     pub enter_command: String,
     #[serde(default = "default_h")]
@@ -456,6 +460,7 @@ pub struct NormalModeShortcuts {
 fn default_q() -> String { "q".to_string() }
 fn default_i() -> String { "i".to_string() }
 fn default_v() -> String { "v".to_string() }
+fn default_shift_v() -> String { "V".to_string() }
 
 fn default_colon() -> String { ":".to_string() }
 fn default_h() -> String { "h".to_string() }
@@ -475,6 +480,7 @@ impl Default for NormalModeShortcuts {
             quit: default_q(),
             enter_insert: default_i(),
             enter_visual: default_v(),
+            enter_visual_linewise: default_shift_v(),
             enter_command: default_colon(),
             show_help: default_h(),
             clear_chat: default_ctrl_l(),
