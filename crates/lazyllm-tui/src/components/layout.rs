@@ -10,6 +10,7 @@ use std::borrow::Cow;
 
 use super::{ChatArea, Header, InputArea, StatusBar, ThinkingBar};
 use super::popup::{PopupFrame, ScrollableContent};
+use lazyllm_core::theme::Theme;
 
 pub struct LayoutManager;
 
@@ -42,13 +43,13 @@ impl LayoutManager {
     }
 
     /// Render the help screen as a scrollable popup (was fullscreen).
-    pub fn render_help_screen(f: &mut Frame, help_text: &str, input_rows: u16, scroll_offset: usize) {
+    pub fn render_help_screen(f: &mut Frame, help_text: &str, input_rows: u16, scroll_offset: usize, theme: &Theme) {
         let inner = PopupFrame::new("Help")
             .with_hint(" j/k: Scroll | Esc: Close ")
-            .render(f, f.area(), input_rows);
+            .render(f, f.area(), input_rows, theme);
 
         let total_lines = help_text.lines().count();
-        ScrollableContent::render(f, inner, help_text, scroll_offset);
+        ScrollableContent::render(f, inner, help_text, scroll_offset, theme);
 
         let _ = total_lines; // caller uses handle_key for bounds
     }
@@ -65,6 +66,7 @@ impl LayoutManager {
         title: &str,
         content: &str,
         scroll_offset: usize,
+        theme: &Theme,
     ) {
         Self::render_main_ui(
             f,
@@ -79,9 +81,9 @@ impl LayoutManager {
         let input_rows = input_area.desired_height() + 3;
         let inner = PopupFrame::new(title)
             .with_hint(" j/k: Scroll | Esc: Close ")
-            .render(f, f.area(), input_rows);
+            .render(f, f.area(), input_rows, theme);
 
-        ScrollableContent::render(f, inner, content, scroll_offset);
+        ScrollableContent::render(f, inner, content, scroll_offset, theme);
     }
 
     /// Convenience wrapper for generic "Info" popups (delegates to secondary view).
@@ -93,6 +95,7 @@ impl LayoutManager {
         status_bar: &StatusBar,
         thinking_bar: &mut ThinkingBar,
         popup_content: &str,
+        theme: &Theme,
     ) {
         Self::render_secondary_view(
             f,
@@ -104,6 +107,7 @@ impl LayoutManager {
             "Info",
             popup_content,
             0,
+            theme,
         );
     }
 
@@ -116,6 +120,7 @@ impl LayoutManager {
         status_bar: &StatusBar,
         thinking_bar: &mut ThinkingBar,
         content: &str,
+        theme: &Theme,
     ) {
         Self::render_main_ui(
             f, input_area, chat_area, header, status_bar, thinking_bar,
@@ -125,7 +130,7 @@ impl LayoutManager {
         let input_rows = input_area.desired_height() + 3;
         let inner = PopupFrame::new("Agent Actions")
             .with_hint(" Esc: Close ")
-            .render(f, f.area(), input_rows);
+            .render(f, f.area(), input_rows, theme);
 
         let inner_width = inner.width as usize;
         let visible_lines = inner.height as usize;
@@ -162,12 +167,12 @@ impl LayoutManager {
             .iter()
             .map(|line| {
                 ListItem::new(line.as_ref().to_string())
-                    .style(Style::default().fg(Color::Gray).bg(Color::Black))
+                    .style(Style::default().fg(theme.fg_dim()).bg(theme.popup_bg()))
             })
             .collect();
 
         let list = List::new(visible)
-            .style(Style::default().bg(Color::Black))
+            .style(Style::default().bg(theme.popup_bg()))
             .direction(ListDirection::BottomToTop);
 
         f.render_widget(list, inner);
@@ -180,10 +185,11 @@ impl LayoutManager {
         tool_name: &str,
         area: Rect,
         input_rows: u16,
+        theme: &Theme,
     ) {
         let inner = PopupFrame::new(&format!("Confirm Tool: {}", tool_name))
             .with_hint(" [y] Approve | [n] Block | [Esc] Cancel ")
-            .render(f, area, input_rows);
+            .render(f, area, input_rows, theme);
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -194,12 +200,12 @@ impl LayoutManager {
 
         if let Some(input) = pending_input {
             let paragraph = Paragraph::new(input.as_str())
-                .style(Style::default().fg(Color::White).bg(Color::Black));
+                .style(Style::default().fg(theme.foreground()).bg(theme.popup_bg()));
             f.render_widget(paragraph, chunks[0]);
         } else {
             let paragraph = Paragraph::new("No additional parameters.")
                 .alignment(Alignment::Center)
-                .style(Style::default().fg(Color::DarkGray).bg(Color::Black));
+                .style(Style::default().fg(theme.fg_dim()).bg(theme.popup_bg()));
             f.render_widget(paragraph, chunks[0]);
         }
     }

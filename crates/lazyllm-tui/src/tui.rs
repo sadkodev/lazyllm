@@ -395,7 +395,7 @@ impl Tui {
                 View::Help => {
                     {
                         let input_rows = input_area.desired_height() + 3;
-                        LayoutManager::render_help_screen(f, Self::get_help_text(), input_rows, self.popup_scroll);
+                        LayoutManager::render_help_screen(f, Self::get_help_text(), input_rows, self.popup_scroll, &self.status_bar.theme);
                     }
                 }
                 View::WithPopup(popup_type) => {
@@ -410,7 +410,7 @@ impl Tui {
                             chat_width,
                         );
                         let input_rows = input_area.desired_height() + 3;
-                        self.model_picker.render(f, f.area(), input_rows);
+                        self.model_picker.render(f, f.area(), input_rows, &self.status_bar.theme);
                     } else if popup_type == "action_menu" {
                         LayoutManager::render_main_ui(
                             f,
@@ -422,7 +422,7 @@ impl Tui {
                             chat_width,
                         );
                         self.action_menu
-                            .render(f, f.area(), &self.global_config.ui.icons, input_area.desired_height() + 3);
+                            .render(f, f.area(), &self.global_config.ui.icons, input_area.desired_height() + 3, &self.status_bar.theme);
                     } else if popup_type == "search" {
                         LayoutManager::render_main_ui(
                             f,
@@ -444,6 +444,7 @@ impl Tui {
                             " AI Explanation (Parallel) ",
                             &self.explanation_buffer,
                             self.popup_scroll,
+                        &self.status_bar.theme,
                         );
                     } else if popup_type == "sessions" {
                         LayoutManager::render_main_ui(
@@ -479,6 +480,7 @@ impl Tui {
                             "Info",
                             &popup_type,
                             self.popup_scroll,
+                        &self.status_bar.theme,
                         );
                     }
                 }
@@ -493,6 +495,7 @@ impl Tui {
                         &title,
                         &content,
                         self.popup_scroll,
+                    &self.status_bar.theme,
                     );
                 }
                 View::SessionList => {
@@ -519,6 +522,7 @@ impl Tui {
                         " Interactive Shell Output ",
                         &content,
                         self.popup_scroll,
+                    &self.status_bar.theme,
                     );
                 }
                 View::Watch => {
@@ -549,6 +553,7 @@ impl Tui {
                         &tool_name,
                         f.area(),
                         input_rows,
+                        &self.status_bar.theme,
                     );
                 }
                 View::PermissionPrompt => {
@@ -563,7 +568,7 @@ impl Tui {
                     );
                     if let Some(ref perm_bar) = self.permission_bar {
                         let input_rows = input_area.desired_height() + 3;
-                        perm_bar.render(f, f.area(), input_rows);
+                        perm_bar.render(f, f.area(), input_rows, &self.status_bar.theme);
                     }
                 }
                 View::ShortcutEditor => {
@@ -596,6 +601,7 @@ impl Tui {
                         status_bar,
                         thinking_bar,
                         &self.agent_action_buffer,
+                    &self.status_bar.theme,
                     );
                 }
                 View::QuitConfirm => {
@@ -607,7 +613,7 @@ impl Tui {
                         let input_rows = input_area.desired_height() + 3;
                         let inner = crate::components::popup::PopupFrame::new("Quit LazyLLM?")
                             .with_hint(" [y] Yes, quit | [n/Esc] Cancel ")
-                            .render(f, f.area(), input_rows);
+                            .render(f, f.area(), input_rows, &self.status_bar.theme);
                         let question = ratatui::widgets::Paragraph::new("Are you sure you want to quit?")
                             .alignment(ratatui::layout::Alignment::Center)
                             .style(ratatui::style::Style::default().fg(ratatui::style::Color::White).bg(ratatui::style::Color::Black));

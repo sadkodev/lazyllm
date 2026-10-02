@@ -39,7 +39,7 @@ impl SessionPicker {
 
         let inner = super::popup::PopupFrame::new("Sessions")
             .with_hint(" ↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close ")
-            .render(f, area, input_rows);
+            .render(f, area, input_rows, theme);
 
         let visible_count = (inner.height as usize).min(self.max_visible).max(5);
         let visible_sessions: Vec<_> = self
@@ -58,12 +58,12 @@ impl SessionPicker {
         let list = List::new(visible_sessions)
             .highlight_style(
                 Style::default()
-                    .bg(Color::Rgb(40, 50, 70))
-                    .fg(Color::White)
+                    .bg(theme.bg_cursor())
+                    .fg(theme.foreground())
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol(crate::icons::ICON_CURSOR)
-            .style(Style::default().bg(Color::Black));
+            .style(Style::default().bg(theme.popup_bg()));
 
         f.render_widget(list, inner);
     }
@@ -72,7 +72,7 @@ impl SessionPicker {
         &self,
         session: &Session,
         is_selected: bool,
-        _theme: &Theme,
+        theme: &Theme,
     ) -> ListItem<'_> {
         let status_icon = match session.status {
             lazyllm_core::session::SessionStatus::Active => crate::icons::ICON_SESSION_ACTIVE,
@@ -112,10 +112,10 @@ impl SessionPicker {
 
         let style = if is_selected {
             Style::default()
-                .fg(Color::Yellow)
+                .fg(theme.fg_bold())
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(theme.foreground())
         };
 
         ListItem::new(content).style(style)

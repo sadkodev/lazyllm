@@ -25,48 +25,48 @@ impl McpPicker {
     pub fn render(&self, f: &mut Frame, area: Rect, theme: &Theme, input_rows: u16) {
         let inner = super::popup::PopupFrame::new("MCP Servers")
             .with_hint(" Esc: Close | /mcp update: Reconnect ")
-            .render(f, area, input_rows);
+            .render(f, area, input_rows, theme);
 
         if self.servers.is_empty() {
-            self.render_empty(f, inner);
+            self.render_empty(f, inner, theme);
         } else {
             self.render_server_list(f, inner, theme);
         }
     }
 
-    fn render_empty(&self, f: &mut Frame, inner: Rect) {
+    fn render_empty(&self, f: &mut Frame, inner: Rect, theme: &Theme) {
 
         let text = Text::from(vec![
             Line::from(vec![
-                Span::styled("No MCP servers configured.", Style::default().fg(Color::Yellow)),
+                Span::styled("No MCP servers configured.", Style::default().fg(theme.fg_bold())),
             ]),
             Line::from(""),
             Line::from(vec![
-                Span::styled("Add to ~/.config/lazyllm/lazyllm.toml:", Style::default().fg(Color::White)),
+                Span::styled("Add to ~/.config/lazyllm/lazyllm.toml:", Style::default().fg(theme.foreground())),
             ]),
             Line::from(""),
             Line::from(vec![
-                Span::styled("[mcp]", Style::default().fg(Color::Green)),
+                Span::styled("[mcp]", Style::default().fg(theme.success())),
             ]),
             Line::from(vec![
-                Span::styled("[[mcp.servers]]", Style::default().fg(Color::Green)),
+                Span::styled("[[mcp.servers]]", Style::default().fg(theme.success())),
             ]),
             Line::from(vec![
-                Span::styled("name = \"my-server\"", Style::default().fg(Color::DarkGray)),
+                Span::styled("name = \"my-server\"", Style::default().fg(theme.fg_dim())),
             ]),
             Line::from(vec![
-                Span::styled("transport = \"http\"", Style::default().fg(Color::DarkGray)),
+                Span::styled("transport = \"http\"", Style::default().fg(theme.fg_dim())),
             ]),
             Line::from(vec![
-                Span::styled("url = \"http://localhost:3000/mcp\"", Style::default().fg(Color::DarkGray)),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Supported transports: http, sse, ws, stdio", Style::default().fg(Color::DarkGray)),
+                Span::styled("url = \"http://localhost:3000/mcp\"", Style::default().fg(theme.fg_dim())),
             ]),
             Line::from(""),
             Line::from(vec![
-                Span::styled(" Esc: Close ", Style::default().fg(Color::Yellow)),
+                Span::styled("Supported transports: http, sse, ws, stdio", Style::default().fg(theme.fg_dim())),
+            ]),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(" Esc: Close ", Style::default().fg(theme.fg_bold())),
             ]),
         ]);
 
@@ -76,34 +76,34 @@ impl McpPicker {
         );
     }
 
-    fn render_server_list(&self, f: &mut Frame, inner: Rect, _theme: &Theme) {
+    fn render_server_list(&self, f: &mut Frame, inner: Rect, theme: &Theme) {
         let total_connected = self.servers.iter().filter(|s| s.connected).count();
         let title = Line::from(format!(
             " MCP Servers ({}/{} connected) ",
             total_connected,
             self.servers.len()
         ))
-        .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
+        .style(Style::default().fg(theme.fg_user()).add_modifier(Modifier::BOLD));
 
         let items: Vec<ListItem> = self
             .servers
             .iter()
             .map(|s| {
                 let status = if s.connected {
-                    Span::styled(" connected ", Style::default().fg(Color::Green))
+                    Span::styled(" connected ", Style::default().fg(theme.success()))
                 } else {
-                    Span::styled(" disconnected ", Style::default().fg(Color::Red))
+                    Span::styled(" disconnected ", Style::default().fg(theme.error()))
                 };
 
                 let line1 = Line::from(vec![
                     Span::styled(
                         format!(" {} ", s.name),
-                        Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+                        Style::default().fg(theme.foreground()).add_modifier(Modifier::BOLD),
                     ),
                     status,
                     Span::styled(
                         format!(" {} ", s.transport),
-                        Style::default().fg(Color::DarkGray),
+                        Style::default().fg(theme.fg_dim()),
                     ),
                 ]);
 
@@ -114,14 +114,14 @@ impl McpPicker {
                 };
 
                 let line2 = Line::from(vec![
-                    Span::styled(detail, Style::default().fg(Color::DarkGray)),
+                    Span::styled(detail, Style::default().fg(theme.fg_dim())),
                     Span::styled(
                         format!("  {} tools", s.tool_count),
                         Style::default()
                             .fg(if s.tool_count > 0 {
-                                Color::Green
+                                theme.success()
                             } else {
-                                Color::DarkGray
+                                theme.fg_dim()
                             }),
                     ),
                 ]);
@@ -133,12 +133,12 @@ impl McpPicker {
         let list = List::new(items)
             .highlight_style(
                 Style::default()
-                    .bg(Color::Rgb(40, 50, 70))
-                    .fg(Color::White)
+                    .bg(theme.bg_cursor())
+                    .fg(theme.foreground())
                     .add_modifier(Modifier::BOLD),
             );
 
-        let list = list.style(Style::default().bg(Color::Black));
+        let list = list.style(Style::default().bg(theme.popup_bg()));
         f.render_widget(list, inner);
     }
 }

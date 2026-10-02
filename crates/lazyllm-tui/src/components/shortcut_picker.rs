@@ -2,7 +2,7 @@ use lazyllm_core::config::ShortcutMode;
 use lazyllm_core::shortcut::{ShortcutAction, key_event_to_string};
 use lazyllm_core::theme::Theme;
 use lazyllm_core::config::IconConfig;
-use super::{ BORDER_COLOR, BG_EMULATOR, BG_CURSOR, FG_DIM};
+use super::{ BORDER_COLOR, BG_EMULATOR, FG_DIM};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
@@ -139,10 +139,10 @@ impl ShortcutPicker {
 
         let inner = super::popup::PopupFrame::new("Shortcuts")
             .with_hint(&hint_text)
-            .render(f, area, input_rows);
+            .render(f, area, input_rows, theme);
 
         let accent = Theme::to_ratatui_color(theme.colors.accent_primary);
-        let selection_bg = BG_CURSOR;
+        let selection_bg = theme.bg_cursor();
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -161,20 +161,20 @@ impl ShortcutPicker {
             let style = if is_active {
                 Style::default().fg(accent).bg(selection_bg).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::DarkGray).bg(Color::Black)
+                Style::default().fg(theme.fg_dim()).bg(Color::Black)
             };
             let tab = Span::styled(format!(" {} ", label), style);
             let sep = if i < self.mode_labels.len() - 1 {
-                Span::styled(" │ ", Style::default().fg(Color::DarkGray).bg(Color::Black))
+                Span::styled(" │ ", Style::default().fg(theme.fg_dim()).bg(Color::Black))
             } else {
-                Span::styled(" ", Style::default().bg(Color::Black))
+                Span::styled(" ", Style::default().bg(theme.popup_bg()))
             };
             vec![tab, sep]
         }).collect();
 
         f.render_widget(
             Paragraph::new(Line::from(mode_tabs))
-                .style(Style::default().bg(Color::Black)),
+                .style(Style::default().bg(theme.popup_bg())),
             mode_area,
         );
 
@@ -187,21 +187,21 @@ impl ShortcutPicker {
                 .unwrap_or_else(|| "—".to_string());
 
             let action_style = if is_selected {
-                Style::default().fg(Color::White).bg(selection_bg).add_modifier(Modifier::BOLD)
+                Style::default().fg(theme.foreground()).bg(selection_bg).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::Gray).bg(Color::Black)
+                Style::default().fg(theme.fg_muted()).bg(Color::Black)
             };
 
             let binding_style = if is_selected {
                 Style::default().fg(accent).bg(selection_bg).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::Yellow).bg(Color::Black)
+                Style::default().fg(theme.fg_bold()).bg(Color::Black)
             };
 
             let desc_style = if is_selected {
-                Style::default().fg(Color::DarkGray).bg(selection_bg)
+                Style::default().fg(theme.fg_dim()).bg(selection_bg)
             } else {
-                Style::default().fg(Color::DarkGray).bg(Color::Black)
+                Style::default().fg(theme.fg_dim()).bg(Color::Black)
             };
 
             let spans = vec![
@@ -215,7 +215,7 @@ impl ShortcutPicker {
         }).collect();
 
         let list = List::new(items)
-            .style(Style::default().bg(Color::Black));
+            .style(Style::default().bg(theme.popup_bg()));
         f.render_widget(list, list_area);
     }
 }

@@ -1,4 +1,5 @@
 use lazyllm_core::config::IconConfig;
+use lazyllm_core::theme::Theme;
 use super::{ EMULATOR_BG, POPUP_BORDER, BG_EMULATOR};
 
 use ratatui::{
@@ -45,10 +46,10 @@ impl ActionMenu {
         self.items.get(self.selected_idx)
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect, icons: &IconConfig, input_rows: u16) {
+    pub fn render(&self, f: &mut Frame, area: Rect, icons: &IconConfig, input_rows: u16, theme: &Theme) {
         let inner = super::popup::PopupFrame::new(&self.title)
             .with_hint(" jk: Navigate | Enter: Select | Esc: Close ")
-            .render(f, area, input_rows);
+            .render(f, area, input_rows, theme);
 
         let items: Vec<ListItem> = self
             .items
@@ -61,7 +62,7 @@ impl ActionMenu {
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::Gray).bg(Color::Black)
+                    Style::default().fg(theme.fg_muted()).bg(theme.popup_bg())
                 };
 
                 ListItem::new(format!(
@@ -73,7 +74,7 @@ impl ActionMenu {
             .collect();
 
         let list = List::new(items)
-            .style(Style::default().bg(Color::Black));
+            .style(Style::default().bg(theme.popup_bg()));
 
         f.render_widget(list, inner);
     }

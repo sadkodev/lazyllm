@@ -1,6 +1,7 @@
 use lazyllm_app::ports::llm_provider::ModelInfo;
 use lazyllm_core::config::IconConfig;
 use lazyllm_core::model::ModelProvider;
+use lazyllm_core::theme::Theme;
 
 use ratatui::{
     Frame,
@@ -37,14 +38,14 @@ impl ModelPicker {
         self.providers.insert(provider, models);
     }
 
-    pub fn render(&mut self, f: &mut Frame, area: Rect, input_rows: u16) {
+    pub fn render(&mut self, f: &mut Frame, area: Rect, input_rows: u16, theme: &Theme) {
         if area.height < 10 || area.width < 30 {
             return;
         }
 
         let inner = super::popup::PopupFrame::new("Model Picker")
             .with_hint(" Tab/hl: Switch Side | jk: Navigate | Enter: Select | Esc: Close ")
-            .render(f, area, input_rows);
+            .render(f, area, input_rows, theme);
 
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
@@ -62,15 +63,15 @@ impl ModelPicker {
             .map(|(i, p)| {
                 let style = if !self.is_selecting_model && i == self.selected_provider_idx {
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme.fg_bold())
                         .add_modifier(Modifier::BOLD)
-                        .bg(Color::Rgb(30, 40, 70))
+                        .bg(theme.bg_selection())
                 } else if i == self.selected_provider_idx {
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme.fg_bold())
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::Gray)
+                    Style::default().fg(theme.fg_muted())
                 };
                 ListItem::new(format!(" - {}", p)).style(style)
             })
@@ -95,11 +96,11 @@ impl ModelPicker {
             .map(|(i, m)| {
                 let style = if self.is_selecting_model && i == self.selected_model_idx {
                     Style::default()
-                        .bg(Color::Rgb(40, 40, 80))
-                        .fg(Color::White)
+                        .bg(theme.bg_cursor())
+                        .fg(theme.foreground())
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::White)
+                    Style::default().fg(theme.foreground())
                 };
 
                 let ctx_info = match m.context_length {
@@ -128,7 +129,7 @@ impl ModelPicker {
         super::footer_hint::render_footer_hint(
             f, area, inner,
             " Tab / hl: Switch Side | jk: Navigate | Enter: Select | Esc: Close ",
-            Color::DarkGray,
+            theme.fg_dim(),
         );
     }
 

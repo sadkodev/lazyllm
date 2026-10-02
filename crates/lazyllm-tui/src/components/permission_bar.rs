@@ -7,6 +7,7 @@ use ratatui::{
 };
 
 use lazyllm_core::security::RiskLevel;
+use lazyllm_core::theme::Theme;
 use crate::components::popup::PopupFrame;
 
 pub struct PermissionBar {
@@ -25,7 +26,7 @@ impl PermissionBar {
         Self { tool_name, args_preview: preview, risk_level }
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect, input_rows: u16) {
+    pub fn render(&self, f: &mut Frame, area: Rect, input_rows: u16, theme: &Theme) {
         let risk_icon = match self.risk_level {
             RiskLevel::Medium => "\u{26a1}",
             RiskLevel::High => "\u{26a0}",
@@ -37,31 +38,31 @@ impl PermissionBar {
             RiskLevel::Medium => Color::Yellow,
             RiskLevel::High => Color::LightRed,
             RiskLevel::Critical => Color::Red,
-            _ => Color::Cyan,
+            _ => theme.fg_user(),
         };
 
         let inner = PopupFrame::new(&format!("{} Permission Required", risk_icon))
             .with_hint(" [y] Allow once | [a] Always | [n] Never | [Esc] Deny ")
-            .render(f, area, input_rows);
+            .render(f, area, input_rows, theme);
 
         let lines = vec![
             Line::from(vec![
-                Span::styled(" Tool: ", Style::default().fg(Color::White).bg(Color::Black)),
-                Span::styled(&self.tool_name, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD).bg(Color::Black)),
+                Span::styled(" Tool: ", Style::default().fg(theme.foreground()).bg(theme.popup_bg())),
+                Span::styled(&self.tool_name, Style::default().fg(theme.fg_user()).add_modifier(Modifier::BOLD).bg(theme.popup_bg())),
             ]),
             Line::from(vec![
-                Span::styled(" Args: ", Style::default().fg(Color::White).bg(Color::Black)),
-                Span::styled(&self.args_preview, Style::default().fg(Color::DarkGray).bg(Color::Black)),
+                Span::styled(" Args: ", Style::default().fg(theme.foreground()).bg(theme.popup_bg())),
+                Span::styled(&self.args_preview, Style::default().fg(theme.fg_dim()).bg(theme.popup_bg())),
             ]),
             Line::from(""),
             Line::from(vec![
-                Span::styled(" Risk: ", Style::default().fg(Color::White).bg(Color::Black)),
-                Span::styled(format!("{:?}", self.risk_level), Style::default().fg(risk_color).add_modifier(Modifier::BOLD).bg(Color::Black)),
+                Span::styled(" Risk: ", Style::default().fg(theme.foreground()).bg(theme.popup_bg())),
+                Span::styled(format!("{:?}", self.risk_level), Style::default().fg(risk_color).add_modifier(Modifier::BOLD).bg(theme.popup_bg())),
             ]),
         ];
 
         let paragraph = Paragraph::new(lines)
-            .style(Style::default().bg(Color::Black))
+            .style(Style::default().bg(theme.popup_bg()))
             .alignment(Alignment::Left)
             .wrap(Wrap { trim: true });
 
