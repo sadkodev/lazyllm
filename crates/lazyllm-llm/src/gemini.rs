@@ -55,6 +55,10 @@ impl GeminiProvider {
 
 #[async_trait]
 impl LlmProvider for GeminiProvider {
+    async fn model_profile(&self) -> lazyllm_core::model_profile::ModelProfile {
+        lazyllm_core::model_profile::ModelProfile::frontier(&self.model)
+    }
+
     async fn generate_response_stream(
         &self,
         request: &LlmRequest,

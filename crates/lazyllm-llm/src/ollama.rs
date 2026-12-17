@@ -10,6 +10,7 @@ use lazyllm_core::events::ModelInfo;
 use crate::model_info_cache::{ModelInfoCache, CachedModelInfo, ContextSource};
 use tracing::{info, warn, error};
 use lazyllm_core::llm::{LlmError, LlmRequest, NativeToolCall, StreamChunk};
+use lazyllm_core::model_profile::ModelProfile;
 
 pub fn resolve_context_limit_by_family(model_name: &str) -> usize {
         let base = model_name.split(':').next().unwrap_or(model_name);
@@ -38,6 +39,7 @@ pub struct OllamaProvider {
     client: reqwest::Client,
     cached_context_limit: Option<usize>,
     model_info_cache: std::sync::RwLock<ModelInfoCache>,
+    profile: tokio::sync::OnceCell<ModelProfile>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -89,6 +91,11 @@ struct OllamaChatRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<Value>,
     stream: bool,
+    /// Reasoning switch. Ollama reads it ONLY at the top level (it ignores
+    /// `options.thinking`). Omitted for models without the capability, which
+    /// reject `think: true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    think: Option<bool>,
     options: Option<OllamaOptions>,
 }
 
@@ -100,79 +107,56 @@ struct OllamaOptions {
     top_p: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     top_k: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    thinking: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
-struct OllamaChatStreamResponse {
-    message: OllamaStreamMessage,
-    #[serde(default)]
+/// One parsed NDJSON line of an Ollama `/api/chat` stream.
+#[derive(Debug, Default)]
+struct StreamLine {
+    content: String,
+    thinking: String,
+    tool_calls: Vec<OllamaToolCall>,
     done: bool,
-    #[serde(default)]
+    done_reason: Option<String>,
     prompt_eval_count: Option<u64>,
-    #[serde(default)]
     eval_count: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
-#[allow(dead_code)]
-struct OllamaStreamMessage {
-    #[serde(default)]
-    role: Option<String>,
-    #[serde(default)]
-    content: String,
-    #[serde(default)]
-    tool_calls: Option<Vec<OllamaToolCall>>,
-}
-
-fn parse_stream_line(line: &str) -> Option<(String, Vec<OllamaToolCall>, bool, Option<u64>, Option<u64>)> {
-    if let Ok(response) = serde_json::from_str::<OllamaChatStreamResponse>(line) {
-        let content = response.message.content;
-        let tool_calls = response.message.tool_calls.unwrap_or_default();
-        let done = response.done;
-        let input_tokens = response.prompt_eval_count;
-        let output_tokens = response.eval_count;
-        return Some((content, tool_calls, done, input_tokens, output_tokens));
-    }
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
-        let content = value.get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_str())
+fn parse_stream_line(line: &str) -> Option<StreamLine> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    let message = value.get("message");
+    let text = |key: &str| {
+        message
+            .and_then(|m| m.get(key))
+            .and_then(Value::as_str)
             .unwrap_or("")
-            .to_string();
-        let done = value.get("done")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        let input_tokens = value.get("prompt_eval_count")
-            .and_then(serde_json::Value::as_u64);
-        let output_tokens = value.get("eval_count")
-            .and_then(serde_json::Value::as_u64);
-        let tool_calls = value.get("message")
-            .and_then(|m| m.get("tool_calls"))
-            .and_then(|tc| tc.as_array())
-            .map(|arr| {
-                arr.iter().filter_map(|item| {
-                    let func = item.get("function")?;
-                    let name = func.get("name")?.as_str()?.to_string();
-                    let arguments = func.get("arguments").cloned().unwrap_or(serde_json::Value::Object(serde_json::Map::new()));
-                    let id = item.get("id").and_then(|i| i.as_str()).map(std::string::ToString::to_string);
-                    Some(OllamaToolCall {
-                        id,
-                        r#type: item.get("type").and_then(|t| t.as_str()).unwrap_or("function").to_string(),
-                        function: OllamaToolCallFunction {
-                            name,
-                            arguments,
-                        },
-                    })
-                }).collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if !content.is_empty() || !tool_calls.is_empty() || done {
-            return Some((content, tool_calls, done, input_tokens, output_tokens));
-        }
-    }
-    None
+            .to_string()
+    };
+    let tool_calls = message
+        .and_then(|m| m.get("tool_calls"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter().filter_map(|item| {
+                let func = item.get("function")?;
+                Some(OllamaToolCall {
+                    id: item.get("id").and_then(Value::as_str).map(str::to_string),
+                    r#type: item.get("type").and_then(Value::as_str).unwrap_or("function").to_string(),
+                    function: OllamaToolCallFunction {
+                        name: func.get("name")?.as_str()?.to_string(),
+                        arguments: func.get("arguments").cloned().unwrap_or_else(|| json!({})),
+                    },
+                })
+            }).collect()
+        })
+        .unwrap_or_default();
+    Some(StreamLine {
+        content: text("content"),
+        thinking: text("thinking"),
+        tool_calls,
+        done: value.get("done").and_then(Value::as_bool).unwrap_or(false),
+        done_reason: value.get("done_reason").and_then(Value::as_str).map(str::to_string),
+        prompt_eval_count: value.get("prompt_eval_count").and_then(Value::as_u64),
+        eval_count: value.get("eval_count").and_then(Value::as_u64),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -188,6 +172,10 @@ struct OllamaModelItem {
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
 struct OllamaShowResponse {
+    #[serde(default)]
+    details: Option<OllamaShowDetails>,
+    #[serde(default)]
+    capabilities: Option<Vec<String>>,
     modelfile: Option<String>,
     parameters: Option<String>,
     template: Option<String>,
@@ -195,7 +183,45 @@ struct OllamaShowResponse {
     model_info: Option<HashMap<String, Value>>,
 }
 
+#[derive(Debug, Deserialize)]
+struct OllamaShowDetails {
+    #[serde(default)]
+    parameter_size: Option<String>,
+}
+
 impl OllamaProvider {
+    /// Builds the model profile from `/api/show` (parameter size and
+    /// capabilities), falling back to the model name when unreachable.
+    async fn fetch_model_profile(&self) -> ModelProfile {
+        let url = format!("{}/api/show", self.base_url);
+        let show = async {
+            self.client
+                .post(&url)
+                .json(&json!({ "model": self.model }))
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+                .ok()?
+                .json::<OllamaShowResponse>()
+                .await
+                .ok()
+        };
+        let profile = match show.await {
+            Some(info) => ModelProfile::from_metadata(
+                &self.model,
+                info.details.as_ref().and_then(|d| d.parameter_size.as_deref()),
+                info.capabilities.as_deref(),
+            ),
+            None => ModelProfile::from_name(&self.model),
+        };
+        info!(
+            "MODEL_PROFILE | model={} | tier={} | params_b={:?} | tools={} | thinking={} | policy={:?}",
+            profile.name, profile.tier, profile.params_b, profile.supports_tools,
+            profile.supports_thinking, profile.policy()
+        );
+        profile
+    }
+
     #[must_use]
     pub fn new(base_url: String, model: String) -> Self {
         Self {
@@ -205,6 +231,7 @@ impl OllamaProvider {
             client: reqwest::Client::new(),
             cached_context_limit: None,
             model_info_cache: std::sync::RwLock::new(ModelInfoCache::load()),
+            profile: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -217,6 +244,7 @@ impl OllamaProvider {
             client: reqwest::Client::new(),
             cached_context_limit: None,
             model_info_cache: std::sync::RwLock::new(ModelInfoCache::load()),
+            profile: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -312,8 +340,10 @@ impl LlmProvider for OllamaProvider {
             num_predict: Some(request.max_tokens),
             top_p: if is_gemma4 { Some(0.95) } else { None },
             top_k: if is_gemma4 { Some(64) } else { None },
-            thinking: if request.thinking { Some(true) } else { Some(false) },
         };
+        let profile = self.model_profile().await;
+        let think = profile.supports_thinking
+            .then_some(request.thinking && profile.policy().thinking);
 
         let ollama_tools = request.tools.as_ref().map(|defs| {
             json!(defs.iter().map(|d| {
@@ -343,11 +373,12 @@ impl LlmProvider for OllamaProvider {
             tool_choice: ollama_tool_choice,
             options: Some(ollama_options),
             stream: true,
+            think,
         };
 
         info!(
-            "LLM_REQ → POST {} | model={} | msgs={} | max_tok={} | temp={:.1} | tools={} | top_p={:?} | top_k={:?}",
-            url, self.model, request.messages.len(), request.max_tokens, request.temperature,
+            "LLM_REQ → POST {} | model={} | tier={} | think={:?} | msgs={} | max_tok={} | temp={:.1} | tools={} | top_p={:?} | top_k={:?}",
+            url, self.model, profile.tier, think, request.messages.len(), request.max_tokens, request.temperature,
             request.tools.as_ref().map_or(0, std::vec::Vec::len),
             if is_gemma4 { Some(0.95_f32) } else { None::<f32> },
             if is_gemma4 { Some(64_u32) } else { None::<u32> }
@@ -403,6 +434,8 @@ impl LlmProvider for OllamaProvider {
                         buf.push_str(&text);
 
                         let mut chunk_content = String::new();
+                        let mut chunk_thinking = String::new();
+                        let mut finish_reason: Option<String> = None;
                         let mut chunk_tool_calls = Vec::new();
                         let mut is_final = false;
                         let mut input_tokens: Option<u64> = None;
@@ -413,17 +446,20 @@ impl LlmProvider for OllamaProvider {
                             let line: String = buf.drain(..=pos).collect();
                             let line = line.trim();
                             if line.is_empty() { continue; }
-                            if let Some((content, tool_calls, done, prompt_eval, eval)) = parse_stream_line(line) {
-                                chunk_content.push_str(&content);
-                                if !tool_calls.is_empty() {
-                                    info!("OLLAMA_TOOL_CALLS | count={} | names={:?}", tool_calls.len(), tool_calls.iter().map(|c| c.function.name.clone()).collect::<Vec<_>>());
+                            if let Some(parsed) = parse_stream_line(line) {
+                                chunk_content.push_str(&parsed.content);
+                                chunk_thinking.push_str(&parsed.thinking);
+                                if !parsed.tool_calls.is_empty() {
+                                    info!("OLLAMA_TOOL_CALLS | count={} | names={:?}", parsed.tool_calls.len(), parsed.tool_calls.iter().map(|c| c.function.name.clone()).collect::<Vec<_>>());
                                     let mut guard = shared_tc.lock().await;
-                                    guard.extend(tool_calls);
+                                    guard.extend(parsed.tool_calls);
                                 }
-                                if done {
+                                if parsed.done {
                                     is_final = true;
-                                    if let Some(c) = prompt_eval { input_tokens = Some(c); }
-                                    if let Some(c) = eval { output_tokens = Some(c); }
+                                    finish_reason = parsed.done_reason;
+                                    if let Some(c) = parsed.prompt_eval_count { input_tokens = Some(c); }
+                                    if let Some(c) = parsed.eval_count { output_tokens = Some(c); }
+                                    info!("OLLAMA_DONE | reason={:?} | eval={:?}", finish_reason, output_tokens);
                                 }
                             } else {
                                 warn!("OLLAMA_STREAM_PARSE_FAIL | line_len={} | preview={}", line.len(), &line.chars().take(120).collect::<String>());
@@ -446,6 +482,8 @@ impl LlmProvider for OllamaProvider {
                             is_final,
                             input_tokens,
                             output_tokens,
+                            thinking: chunk_thinking,
+                            finish_reason,
                         })
                     }
                     Err(e) => Err(LlmError::Transport(e.to_string())),
@@ -543,7 +581,12 @@ impl LlmProvider for OllamaProvider {
         fallback
     }
 
+    async fn model_profile(&self) -> ModelProfile {
+        self.profile.get_or_init(|| self.fetch_model_profile()).await.clone()
+    }
+
     async fn warm_cache(&self) {
+        let _ = self.model_profile().await;
         let ctx_len = self.fetch_model_context_length(&self.model).await;
         {
             let mut cache = self.model_info_cache.write().expect("RwLock poisoned");
@@ -559,5 +602,49 @@ impl LlmProvider for OllamaProvider {
             cache.insert(self.model.clone(), entry);
         }
         tracing::info!("CACHE_WARM | model={} | context_length={} | source=ApiShow", self.model, ctx_len);
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    #[test]
+    fn parses_thinking_and_done_reason() {
+        let thinking = parse_stream_line(r#"{"message":{"role":"assistant","content":"","thinking":"hmm"},"done":false}"#).unwrap();
+        assert_eq!(thinking.thinking, "hmm");
+        assert!(thinking.content.is_empty());
+
+        let done = parse_stream_line(r#"{"message":{"role":"assistant","content":""},"done":true,"done_reason":"length","prompt_eval_count":10,"eval_count":200}"#).unwrap();
+        assert!(done.done);
+        assert_eq!(done.done_reason.as_deref(), Some("length"));
+        assert_eq!(done.eval_count, Some(200));
+    }
+
+    #[test]
+    fn parses_tool_calls() {
+        let line = parse_stream_line(r#"{"message":{"content":"","tool_calls":[{"id":"c1","function":{"name":"read_file","arguments":{"file":"a"}}}]},"done":false}"#).unwrap();
+        assert_eq!(line.tool_calls.len(), 1);
+        assert_eq!(line.tool_calls[0].function.name, "read_file");
+        assert_eq!(line.tool_calls[0].id.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn think_is_top_level_not_in_options() {
+        let req = OllamaChatRequest {
+            model: "m".into(),
+            messages: vec![],
+            tools: None,
+            tool_choice: None,
+            stream: true,
+            think: Some(false),
+            options: Some(OllamaOptions { temperature: Some(0.3), num_predict: Some(10), top_p: None, top_k: None }),
+        };
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(v["think"], json!(false));
+        assert!(v["options"].get("thinking").is_none());
+
+        let no_cap = OllamaChatRequest { think: None, ..req };
+        assert!(serde_json::to_value(&no_cap).unwrap().get("think").is_none());
     }
 }

@@ -473,6 +473,11 @@ impl Tui {
                 AppEvent::LlmResponseChunk(chunk) => {
                     handle::stream_events::handle_llm_chunk(self, chunk)
                 }
+                AppEvent::LlmThinkingChunk(text) => {
+                    // Keep the activity indicator alive while the model reasons.
+                    self.thinking_bar.record_chunk(text.len(), 0);
+                    Ok(false)
+                }
                 AppEvent::LlmResponseEnd {
                     input_tokens,
                     output_tokens,

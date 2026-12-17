@@ -43,47 +43,70 @@ pub async fn run_chat(
         model_name, messages.len(), max_tokens
     );
 
-    let request = LlmRequest {
-        messages,
-        max_tokens,
-        temperature: 0.7,
-        tools: None,
-        tool_choice: None,
-        thinking: true,
-    };
-
-    let stream = svc.llm.provider()
-        .generate_response_stream(&request)
-        .await
-        .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
-
     let mut final_content = String::new();
     let mut total_input_tokens: u64 = 0;
     let mut total_output_tokens: u64 = 0;
 
-    use futures::StreamExt;
-    let mut stream = Box::pin(stream);
-    while let Some(chunk_result) = stream.next().await {
-        match chunk_result {
-            Ok(chunk) => {
-                if !chunk.content.is_empty() {
-                    final_content.push_str(&chunk.content);
-                    let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content)).await;
+    // Attempt 1 lets the model think (if its profile allows it). If all the
+    // budget went to reasoning and nothing was answered, attempt 2 retries
+    // without thinking so the user never gets an empty reply.
+    for attempt in 0..2 {
+        let request = LlmRequest {
+            messages: messages.clone(),
+            max_tokens,
+            temperature: 0.7,
+            tools: None,
+            tool_choice: None,
+            thinking: attempt == 0,
+        };
+
+        let stream = svc.llm.provider()
+            .generate_response_stream(&request)
+            .await
+            .map_err(|e| ChatServiceError::ProviderError(e.to_string()))?;
+
+        let mut thinking_chars = 0usize;
+        let mut finish_reason: Option<String> = None;
+        use futures::StreamExt;
+        let mut stream = Box::pin(stream);
+        while let Some(chunk_result) = stream.next().await {
+            match chunk_result {
+                Ok(chunk) => {
+                    if !chunk.thinking.is_empty() {
+                        thinking_chars += chunk.thinking.len();
+                        let _ = event_tx.send(AppEvent::LlmThinkingChunk(chunk.thinking)).await;
+                    }
+                    if chunk.finish_reason.is_some() {
+                        finish_reason = chunk.finish_reason;
+                    }
+                    if !chunk.content.is_empty() {
+                        final_content.push_str(&chunk.content);
+                        let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content)).await;
+                    }
+                    if let Some(inp) = chunk.input_tokens {
+                        total_input_tokens += inp;
+                    }
+                    if let Some(out) = chunk.output_tokens {
+                        total_output_tokens += out;
+                    }
                 }
-                if let Some(inp) = chunk.input_tokens {
-                    total_input_tokens += inp;
+                Err(e) => {
+                    if final_content.is_empty() {
+                        return Err(ChatServiceError::ProviderError(e.to_string()));
+                    }
+                    break;
                 }
-                if let Some(out) = chunk.output_tokens {
-                    total_output_tokens += out;
-                }
-            }
-            Err(e) => {
-                if final_content.is_empty() {
-                    return Err(ChatServiceError::ProviderError(e.to_string()));
-                }
-                break;
             }
         }
+
+        if final_content.trim().is_empty() && thinking_chars > 0 && attempt == 0 {
+            tracing::warn!(
+                "CHAT_STREAM_EMPTY_AFTER_THINKING | thinking_chars={} | finish={:?} | retrying without thinking",
+                thinking_chars, finish_reason
+            );
+            continue;
+        }
+        break;
     }
 
     let (cleaned, stripped_chars) = lazyllm_core::text_utils::strip_thinking_blocks(&final_content);

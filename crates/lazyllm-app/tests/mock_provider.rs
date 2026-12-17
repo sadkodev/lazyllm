@@ -108,6 +108,7 @@ pub fn text_chunk(content: &str) -> StreamChunk {
         is_final: false,
         input_tokens: None,
         output_tokens: None,
+        ..Default::default()
     }
 }
 
@@ -124,6 +125,7 @@ pub fn tool_call_chunk(tool_name: &str, args: Value) -> StreamChunk {
         is_final: false,
         input_tokens: None,
         output_tokens: None,
+        ..Default::default()
     }
 }
 
@@ -140,6 +142,7 @@ pub fn text_and_tool_chunk(text: &str, tool_name: &str, args: Value) -> StreamCh
         is_final: false,
         input_tokens: None,
         output_tokens: None,
+        ..Default::default()
     }
 }
 
@@ -152,6 +155,7 @@ pub fn final_chunk(input_tokens: u64, output_tokens: u64) -> StreamChunk {
         is_final: true,
         input_tokens: Some(input_tokens),
         output_tokens: Some(output_tokens),
+        ..Default::default()
     }
 }
 
@@ -194,6 +198,7 @@ pub fn response_with_tools(calls: Vec<(&str, Value)>) -> MockResponse {
             is_final: false,
             input_tokens: None,
             output_tokens: None,
+            ..Default::default()
         },
         final_chunk(100, 50),
     ]

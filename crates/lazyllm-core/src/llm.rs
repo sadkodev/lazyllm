@@ -62,13 +62,17 @@ pub struct LlmResponse {
     pub usage: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct StreamChunk {
     pub content: String,
     pub tool_calls: Vec<NativeToolCall>,
     pub is_final: bool,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    /// Reasoning text from the model's thinking channel (not part of the answer).
+    pub thinking: String,
+    /// Why generation stopped, on the final chunk: "stop", "length", ...
+    pub finish_reason: Option<String>,
 }
 
 impl StreamChunk {
@@ -79,6 +83,7 @@ impl StreamChunk {
             is_final: false,
             input_tokens: None,
             output_tokens: None,
+            ..Default::default()
         }
     }
 
@@ -90,6 +95,7 @@ impl StreamChunk {
             is_final: true,
             input_tokens,
             output_tokens,
+            ..Default::default()
         }
     }
 }

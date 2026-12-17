@@ -4,7 +4,6 @@ use tracing::{info, warn};
 
 use lazyllm_llm::provider::LlmProvider;
 use crate::tool_executor::ToolExecutor;
-use lazyllm_tools::tool_executor::ToolRequest;
 use lazyllm_core::llm::{LlmError, LlmMessage, LlmRequest, NativeToolCall, ToolDefinition};
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::security::RiskLevel;
@@ -14,7 +13,11 @@ use lazyllm_core::permissions::ToolPermissions;
 use crate::agent_hook::{AgentHook, HookAction, ChunkHookAction, ToolHookAction, ResultHookAction};
 use crate::agents::critic::CriticAgent;
 use crate::loop_guard::{LoopCheck, LoopGuard};
-use std::sync::Mutex;
+use lazyllm_core::model_profile::{HarnessPolicy, ModelProfile};
+use lazyllm_core::tool::ToolResult;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 const MAX_TOOL_ITERATIONS: usize = 50;
@@ -25,13 +28,79 @@ const TOOL_RESULT_MAX_CHARS: usize = 8 * 1024;
 const MAX_IDENTICAL_CALLS: usize = 5;
 const DEFAULT_PERMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Tools that never modify the workspace: they run in parallel and need no
-/// permission. `shell_command` is gated by its own internal Guardian.
-const READ_TOOLS: &[&str] = &[
-    "read_file", "nvim_read_file", "shell_command", "research", "skill", "nvim_get_diagnostics",
-];
+/// Harness-level tool that fans work out to parallel read-only sub-agents.
+pub const DELEGATE_TOOL: &str = "delegate";
+/// Tools a sub-agent may use: read-only by construction.
+const SUBAGENT_TOOLS: &[&str] = &["read_file", "nvim_read_file", "shell_command", "nvim_get_diagnostics", "skill"];
+const SUBAGENT_MAX_ITERATIONS: usize = 12;
+const SUBAGENT_TOOL_BUDGET: u32 = 40;
+const SUBAGENT_PROMPT: &str = "You are a read-only research sub-agent working for a coding agent. Investigate the task below with your tools (read files; read-only shell commands such as ls, grep, find, git log). Do not modify anything. Batch independent tool calls in one turn. Finish with a concise report of what you found, citing file paths and line numbers, and say what you could not determine. No preamble.";
+const DELEGATE_HINT: &str = "For several independent investigations (e.g. understand modules A, B and C), call `delegate` ONCE with one task per question: each task runs as a parallel read-only sub-agent with its own context and returns a report.";
 /// Read tools whose results may be served from the per-run read cache.
 const CACHEABLE_TOOLS: &[&str] = &["read_file", "nvim_read_file"];
+/// How a tool call touches the workspace; decides what may run concurrently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Access {
+    /// Reads a path (`None` = unknown/any path).
+    Read(Option<String>),
+    /// Writes a path (`None` = unknown/any path).
+    Write(Option<String>),
+    /// Must run alone (mutating shell commands, editor commands, unknown tools).
+    Exclusive,
+}
+
+impl Access {
+    fn of(call: &NativeToolCall) -> Self {
+        let path = || {
+            ["file", "path", "filepath", "filename"]
+                .iter()
+                .find_map(|k| call.arguments.get(*k).and_then(Value::as_str))
+                .map(|p| p.trim().trim_start_matches("./").to_string())
+        };
+        match call.name.as_str() {
+            "read_file" | "nvim_read_file" => Self::Read(path()),
+            "nvim_get_diagnostics" | "skill" | "research" | DELEGATE_TOOL => Self::Read(None),
+            "shell_command" => {
+                let cmd = call.arguments.get("command").and_then(Value::as_str).unwrap_or("");
+                if lazyllm_core::shell_effect::is_read_only_command(cmd) {
+                    Self::Read(None)
+                } else {
+                    Self::Exclusive
+                }
+            }
+            "write_file" | "replace_in_file" => Self::Write(path()),
+            _ => Self::Exclusive,
+        }
+    }
+
+    fn mutates(&self) -> bool {
+        !matches!(self, Self::Read(_))
+    }
+
+    fn conflicts(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Exclusive, _) | (_, Self::Exclusive) => true,
+            (Self::Read(_), Self::Read(_)) => false,
+            (Self::Write(a), Self::Read(b) | Self::Write(b)) | (Self::Read(b), Self::Write(a)) => {
+                a.is_none() || b.is_none() || a == b
+            }
+        }
+    }
+}
+
+/// Everything tool execution needs from the current run.
+#[derive(Clone, Copy)]
+struct ToolCtx<'a> {
+    provider: &'a dyn LlmProvider,
+    tool_executor: &'a ToolExecutor,
+    tool_definitions: &'a [ToolDefinition],
+    allowed_tools: &'a Option<Vec<String>>,
+    event_tx: &'a mpsc::Sender<AppEvent>,
+    tool_permissions: Option<&'a Arc<tokio::sync::Mutex<ToolPermissions>>>,
+    profile: &'a ModelProfile,
+    policy: HarnessPolicy,
+}
+
 /// Tools that modify files and therefore require user permission.
 const PERMISSION_TOOLS: &[&str] = &[
     "write_file", "replace_in_file", "nvim_replace_lines", "nvim_insert", "nvim_exec_command",
@@ -68,6 +137,12 @@ pub struct AgentLoop {
     /// How long to wait for the user to answer a tool permission request
     /// before auto-denying it.
     permission_timeout: std::time::Duration,
+    /// Model profile; resolved from the provider when not set explicitly.
+    profile: Option<ModelProfile>,
+    /// Whether this loop may expose `delegate` (false for sub-agents).
+    delegation_enabled: bool,
+    /// Per-run tool result size limit, set from the model policy.
+    tool_result_max_chars: AtomicUsize,
 }
 
 impl AgentLoop {
@@ -83,7 +158,24 @@ impl AgentLoop {
             loop_guard: Mutex::new(LoopGuard::default_config()),
             cancel_token: None,
             permission_timeout: DEFAULT_PERMISSION_TIMEOUT,
+            profile: None,
+            delegation_enabled: true,
+            tool_result_max_chars: AtomicUsize::new(TOOL_RESULT_MAX_CHARS),
         }
+    }
+
+    /// Use this model profile instead of asking the provider.
+    #[must_use]
+    pub fn with_profile(mut self, profile: ModelProfile) -> Self {
+        self.profile = Some(profile);
+        self
+    }
+
+    /// Allow or forbid the `delegate` tool (sub-agents never delegate).
+    #[must_use]
+    pub fn with_delegation(mut self, enabled: bool) -> Self {
+        self.delegation_enabled = enabled;
+        self
     }
 
     pub fn with_hook(mut self, hook: Box<dyn AgentHook>) -> Self {
@@ -140,14 +232,15 @@ impl AgentLoop {
         self
     }
 
-    fn truncate_tool_result(content: &str) -> String {
-        if content.len() <= TOOL_RESULT_MAX_CHARS {
+    fn truncate_tool_result(&self, content: &str) -> String {
+        let limit = self.tool_result_max_chars.load(Ordering::Relaxed);
+        if content.len() <= limit {
             content.to_string()
         } else {
-            // Keep the first MAX_TOOL_RESULT_MAX_CHARS bytes (rounded down to a
-            // char boundary to avoid splitting UTF-8 sequences) and append a
-            // clear marker so the model knows the output was truncated.
-            let boundary = content.ceil_char_boundary(TOOL_RESULT_MAX_CHARS);
+            // Keep the first `limit` bytes (rounded to a char boundary to avoid
+            // splitting UTF-8 sequences) and append a clear marker so the model
+            // knows the output was truncated.
+            let boundary = content.ceil_char_boundary(limit);
             format!(
                 "{}\n\n[TRUNCATED: showing first {} of {} bytes.                  Use a more specific tool/query to see the rest if needed.]",
                 &content[..boundary],
@@ -212,6 +305,30 @@ impl AgentLoop {
             },
         };
 
+        // Model-aware policy: thinking, parallelism, delegation, result size.
+        let profile = match &self.profile {
+            Some(p) => p.clone(),
+            None => provider.model_profile().await,
+        };
+        let policy = profile.policy();
+        self.tool_result_max_chars.store(policy.tool_result_max_chars, Ordering::Relaxed);
+        let mut tool_definitions = tool_definitions;
+        let delegation = policy.delegation && self.delegation_enabled && !tool_definitions.is_empty();
+        if delegation {
+            tool_definitions.push(Self::delegate_definition(policy.max_subagents));
+        }
+        let mut operating_hint = profile.operating_hint().to_string();
+        if delegation {
+            operating_hint.push('\n');
+            operating_hint.push_str(DELEGATE_HINT);
+        }
+        info!(
+            "AGENT_PROFILE | model={} | tier={} | thinking={} | parallel={} | delegation={} | result_max={}",
+            profile.name, profile.tier, policy.thinking, policy.max_parallel_tools, delegation, policy.tool_result_max_chars
+        );
+        // Set when a thinking response came back empty: answer without it.
+        let mut thinking_disabled = false;
+
         let mut final_content = String::new();
         let mut total_input_tokens: u64 = 0;
         let mut total_output_tokens: u64 = 0;
@@ -254,12 +371,12 @@ impl AgentLoop {
             }
 
             let request = LlmRequest {
-                messages: chat_history.iter().chain(work.iter()).cloned().collect(),
+                messages: Self::request_messages(chat_history, work, &operating_hint),
                 max_tokens: self.max_tokens_per_iteration,
                 temperature: 0.3,
                 tools: if tool_definitions.is_empty() { None } else { Some(tool_definitions.clone()) },
                 tool_choice: None,
-            thinking: true,
+                thinking: policy.thinking && !thinking_disabled,
             };
 
             info!("AGENT_LOOP | iteration={} | msgs={} | tools={} | mode={:?}", iteration, chat_history.len() + work.len(), tool_definitions.len(), agent_mode);
@@ -268,6 +385,8 @@ impl AgentLoop {
 
             let mut iteration_content = String::new();
             let mut iteration_tool_calls: Vec<NativeToolCall> = Vec::new();
+            let mut thinking_chars: usize = 0;
+            let mut finish_reason: Option<String> = None;
 
             let stream = Box::pin(stream);
             tokio::pin!(stream);
@@ -275,6 +394,13 @@ impl AgentLoop {
             while let Some(chunk_result) = stream.next().await {
                 match chunk_result {
                     Ok(chunk) => {
+                        if !chunk.thinking.is_empty() {
+                            thinking_chars += chunk.thinking.len();
+                            let _ = event_tx.send(AppEvent::LlmThinkingChunk(chunk.thinking.clone())).await;
+                        }
+                        if chunk.finish_reason.is_some() {
+                            finish_reason.clone_from(&chunk.finish_reason);
+                        }
                         if !chunk.content.is_empty() {
                             if let Some(ref hook) = self.hook {
                                 match hook.on_text_chunk(&chunk.content, &iteration_content) {
@@ -316,6 +442,17 @@ impl AgentLoop {
                 && iteration_content.is_empty() && iteration_tool_calls.is_empty() {
                     return Err(LlmError::Transient("Stream error with no content or tool calls received".into()));
                 }
+
+            // The model spent its whole budget reasoning and produced nothing:
+            // retry this turn without thinking instead of returning empty.
+            if iteration_content.trim().is_empty() && iteration_tool_calls.is_empty() && thinking_chars > 0 && !thinking_disabled {
+                warn!(
+                    "AGENT_LOOP_EMPTY_AFTER_THINKING | iteration={} | thinking_chars={} | finish={:?} | retrying without thinking",
+                    iteration, thinking_chars, finish_reason
+                );
+                thinking_disabled = true;
+                continue;
+            }
 
             // ── CostGuard: check total token budget ──
             if let Some(budget) = self.max_total_tokens {
@@ -373,7 +510,9 @@ impl AgentLoop {
                     || (has_fake_output && (iteration_content.contains("ls") || iteration_content.contains("cat") || iteration_content.contains("find") || iteration_content.contains("pwd") || iteration_content.contains("grep") || iteration_content.contains("echo")))
                     || (mentions_tools && iteration_content.len() > 100);
                 
-                if simulates {
+                // Only meaningful when the model actually has tools to call;
+                // in CHAT mode a code block is just a normal answer.
+                if simulates && !tool_definitions.is_empty() {
                     text_only_count += 1;
                     warn!("AGENT_LOOP_SIMULATION | iter={} | count={} | model wrote pseudo-commands instead of tool calls", iteration, text_only_count);
                     
@@ -478,51 +617,19 @@ impl AgentLoop {
                 }
             }
 
-            // Execute in call order: runs of consecutive read tools go in one
-            // parallel batch; write tools run one at a time, with permission.
-            let mut tool_budget_exceeded = false;
-            let mut idx = 0;
-            while idx < iteration_tool_calls.len() {
-                if READ_TOOLS.contains(&iteration_tool_calls[idx].name.as_str()) {
-                    let mut batch = Vec::new();
-                    while idx < iteration_tool_calls.len()
-                        && READ_TOOLS.contains(&iteration_tool_calls[idx].name.as_str())
-                    {
-                        if outcomes[idx].is_none() {
-                            batch.push(idx);
-                        }
-                        idx += 1;
-                    }
-                    if !batch.is_empty() {
-                        tool_budget_exceeded |= self.execute_read_batch(
-                            &iteration_tool_calls,
-                            &batch,
-                            &mut outcomes,
-                            &mut read_cache,
-                            tool_executor,
-                            allowed_tools,
-                            event_tx,
-                            &mut guidance,
-                        ).await;
-                    }
-                } else {
-                    if outcomes[idx].is_none() {
-                        let (outcome, exceeded) = self.execute_write(
-                            &iteration_tool_calls[idx],
-                            tool_executor,
-                            &tool_definitions,
-                            allowed_tools,
-                            event_tx,
-                            tool_permissions.as_ref(),
-                            &mut read_cache,
-                            &mut guidance,
-                        ).await;
-                        outcomes[idx] = Some(outcome);
-                        tool_budget_exceeded |= exceeded;
-                    }
-                    idx += 1;
-                }
-            }
+            let ctx = ToolCtx {
+                provider,
+                tool_executor,
+                tool_definitions: &tool_definitions,
+                allowed_tools,
+                event_tx,
+                tool_permissions: tool_permissions.as_ref(),
+                profile: &profile,
+                policy,
+            };
+            let tool_budget_exceeded = self
+                .execute_tool_calls(&iteration_tool_calls, &mut outcomes, &mut read_cache, &mut guidance, ctx)
+                .await;
 
             Self::push_tool_results(work, &iteration_tool_calls, outcomes, "Not executed.");
             for content in guidance {
@@ -706,90 +813,6 @@ impl AgentLoop {
         matches!(check, LoopCheck::DepthExceeded { .. })
     }
 
-    /// Runs a batch of read-only calls (`batch` = indices into `calls`)
-    /// concurrently and stores one outcome per call. Returns `true` if the
-    /// per-turn tool budget was exhausted.
-    #[allow(clippy::too_many_arguments)]
-    async fn execute_read_batch(
-        &self,
-        calls: &[NativeToolCall],
-        batch: &[usize],
-        outcomes: &mut [Option<ToolOutcome>],
-        read_cache: &mut std::collections::HashMap<String, String>,
-        tool_executor: &ToolExecutor,
-        allowed_tools: &Option<Vec<String>>,
-        event_tx: &mpsc::Sender<AppEvent>,
-        guidance: &mut Vec<String>,
-    ) -> bool {
-        let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
-        let batch_start = std::time::Instant::now();
-
-        // Serve cache hits instantly; execute the rest.
-        let mut to_execute: Vec<usize> = Vec::new();
-        for &i in batch {
-            let call = &calls[i];
-            let cached = CACHEABLE_TOOLS.contains(&call.name.as_str())
-                .then(|| read_cache.get(&Self::cache_key(call)))
-                .flatten();
-            if let Some(content) = cached {
-                info!("AGENT_LOOP_READ_CACHE_HIT | {}", call.name);
-                let content = Self::truncate_tool_result(content);
-                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                    tool_name: call.name.clone(),
-                    output: content.clone(),
-                    is_error: false,
-                    duration_ms: 0,
-                    diff: None,
-                }).await;
-                outcomes[i] = Some(ToolOutcome::ok(content));
-            } else {
-                to_execute.push(i);
-            }
-        }
-
-        let mut budget_exceeded = false;
-        if !to_execute.is_empty() {
-            let requests: Vec<ToolRequest> = to_execute.iter()
-                .map(|&i| ToolRequest {
-                    tool_name: calls[i].name.clone(),
-                    input: calls[i].arguments.clone(),
-                })
-                .collect();
-            let allowed_slice: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
-            // Results come back in request order, so they zip 1:1 with `to_execute`.
-            let results = tool_executor.execute_parallel(requests, allowed_slice.as_deref()).await;
-            let duration_ms = u64::try_from(batch_start.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-            let mut invalidate_cache = false;
-            for (&i, (_, result)) in to_execute.iter().zip(results) {
-                let call = &calls[i];
-                let content = Self::truncate_tool_result(&result.output);
-                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                    tool_name: call.name.clone(),
-                    output: content.clone(),
-                    is_error: result.is_error,
-                    duration_ms,
-                    diff: None,
-                }).await;
-                if !result.is_error && CACHEABLE_TOOLS.contains(&call.name.as_str()) {
-                    read_cache.insert(Self::cache_key(call), result.output.clone());
-                }
-                // A shell command may have modified files: cached reads are stale.
-                if call.name == "shell_command" {
-                    invalidate_cache = true;
-                }
-                budget_exceeded |= self.guard_tool_execution(call, &result.output, guidance);
-                outcomes[i] = Some(ToolOutcome { content, is_error: result.is_error });
-            }
-            if invalidate_cache {
-                read_cache.clear();
-            }
-        }
-
-        let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
-        budget_exceeded
-    }
-
     /// Asks the user for permission to run `call`. Returns `None` if allowed,
     /// or the outcome to report to the model if not.
     async fn request_permission(
@@ -864,85 +887,228 @@ impl AgentLoop {
         }
     }
 
-    /// Runs one write (or otherwise non-read) tool call, including permission
-    /// and hooks. Returns its outcome and whether the tool budget ran out.
-    #[allow(clippy::too_many_arguments)]
-    async fn execute_write(
+    /// Chat history plus work messages, with the model's operating hint
+    /// appended to the system prompt (never persisted).
+    fn request_messages(chat_history: &[LlmMessage], work: &[LlmMessage], hint: &str) -> Vec<LlmMessage> {
+        let mut messages: Vec<LlmMessage> = Vec::with_capacity(chat_history.len() + work.len() + 1);
+        messages.extend_from_slice(chat_history);
+        if !hint.is_empty() {
+            match messages.first_mut() {
+                Some(first) if first.role == MessageRole::System => {
+                    first.content.push_str("\n\n");
+                    first.content.push_str(hint);
+                }
+                _ => messages.insert(0, LlmMessage {
+                    role: MessageRole::System,
+                    content: hint.to_string(),
+                    tool_call_id: None, tool_name: None, tool_calls: None,
+                }),
+            }
+        }
+        messages.extend_from_slice(work);
+        messages
+    }
+
+    fn delegate_definition(max_subagents: usize) -> ToolDefinition {
+        ToolDefinition {
+            name: DELEGATE_TOOL.to_string(),
+            description: format!(
+                "Run up to {max_subagents} independent read-only investigations IN PARALLEL as sub-agents. Each sub-agent gets its own fresh context, can read files and run read-only shell commands, and returns a concise report. Use it to explore several modules or questions at once."
+            ),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "description": "One entry per independent investigation.",
+                        "maxItems": max_subagents,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "goal": { "type": "string", "description": "What the sub-agent must find out." },
+                                "context": { "type": "string", "description": "Optional hints: files, symbols, constraints." }
+                            },
+                            "required": ["goal"]
+                        }
+                    }
+                },
+                "required": ["tasks"]
+            }),
+        }
+    }
+
+    /// Accepts `{"tasks": [{"goal", "context"?} | "goal", ...]}` or a single
+    /// `{"goal": ...}`. Returns `(goal, context)` pairs.
+    fn parse_delegate_tasks(arguments: &Value) -> Vec<(String, String)> {
+        let item = |v: &Value| -> Option<(String, String)> {
+            if let Some(goal) = v.as_str() {
+                return Some((goal.to_string(), String::new()));
+            }
+            let goal = ["goal", "task", "description", "prompt", "query", "question"]
+                .iter()
+                .find_map(|k| v.get(*k).and_then(Value::as_str))?;
+            let context = v.get("context").and_then(Value::as_str).unwrap_or("");
+            Some((goal.to_string(), context.to_string()))
+        };
+        let tasks: Vec<(String, String)> = match arguments.get("tasks") {
+            Some(Value::Array(items)) => items.iter().filter_map(item).collect(),
+            // Some models send the array JSON-encoded as a string.
+            Some(Value::String(encoded)) => serde_json::from_str::<Value>(encoded)
+                .ok()
+                .and_then(|v| v.as_array().map(|a| a.iter().filter_map(item).collect()))
+                .unwrap_or_default(),
+            _ => item(arguments).into_iter().collect(),
+        };
+        tasks.into_iter().filter(|(goal, _)| !goal.trim().is_empty()).collect()
+    }
+
+    /// Splits pending calls into waves: calls in one wave run concurrently;
+    /// a call that conflicts with anything in the current wave starts the
+    /// next one, so dependent calls keep their order.
+    fn plan_waves(calls: &[NativeToolCall], pending: &[usize]) -> Vec<Vec<usize>> {
+        let mut waves: Vec<Vec<usize>> = Vec::new();
+        let mut current: Vec<(usize, Access)> = Vec::new();
+        for &i in pending {
+            let access = Access::of(&calls[i]);
+            if current.iter().any(|(_, a)| a.conflicts(&access)) {
+                waves.push(current.drain(..).map(|(idx, _)| idx).collect());
+            }
+            current.push((i, access));
+        }
+        if !current.is_empty() {
+            waves.push(current.into_iter().map(|(idx, _)| idx).collect());
+        }
+        waves
+    }
+
+    /// Executes this turn's tool calls and stores one outcome per call.
+    ///
+    /// 1. Sequential pre-pass in call order: read-cache hits, permission
+    ///    requests (all asked up front) and `on_tool_call` hooks.
+    /// 2. Remaining calls run in dependency-ordered waves, each wave with up
+    ///    to `policy.max_parallel_tools` calls in flight.
+    /// 3. Results are post-processed in call order.
+    ///
+    /// Returns `true` when the per-turn tool budget was exhausted.
+    async fn execute_tool_calls(
         &self,
-        call: &NativeToolCall,
-        tool_executor: &ToolExecutor,
-        tool_definitions: &[ToolDefinition],
-        allowed_tools: &Option<Vec<String>>,
-        event_tx: &mpsc::Sender<AppEvent>,
-        tool_permissions: Option<&std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>>,
+        calls: &[NativeToolCall],
+        outcomes: &mut [Option<ToolOutcome>],
         read_cache: &mut std::collections::HashMap<String, String>,
         guidance: &mut Vec<String>,
-    ) -> (ToolOutcome, bool) {
-        let tool_risk = tool_executor.find_tool(&call.name)
-            .map_or(RiskLevel::High, |t| t.risk_level());
+        ctx: ToolCtx<'_>,
+    ) -> bool {
+        let mut mutated_earlier = false;
+        for (i, call) in calls.iter().enumerate() {
+            let access = Access::of(call);
+            if outcomes[i].is_some() {
+                mutated_earlier |= access.mutates();
+                continue;
+            }
+            // Cache hit — unless an earlier call this turn may change the file.
+            if !mutated_earlier && CACHEABLE_TOOLS.contains(&call.name.as_str())
+                && let Some(content) = read_cache.get(&Self::cache_key(call))
+            {
+                info!("AGENT_LOOP_READ_CACHE_HIT | {}", call.name);
+                let content = self.truncate_tool_result(content);
+                self.emit_tool_result(ctx, &call.name, &content, false, 0, None).await;
+                outcomes[i] = Some(ToolOutcome::ok(content));
+                continue;
+            }
+            mutated_earlier |= access.mutates();
 
-        let report_blocked = |outcome: ToolOutcome| async {
-            let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                tool_name: call.name.clone(),
-                output: outcome.content.clone(),
-                is_error: true,
-                duration_ms: 0,
-                diff: None,
-            }).await;
-            (outcome, false)
-        };
-
-        if PERMISSION_TOOLS.contains(&call.name.as_str())
-            && let Some(denied) = self.request_permission(call, tool_risk, event_tx, tool_permissions).await
-        {
-            return report_blocked(denied).await;
-        }
-
-        if let Some(ref hook) = self.hook {
-            match hook.on_tool_call(&call.name, &call.arguments, tool_risk) {
-                ToolHookAction::Skip { reason } => {
-                    warn!("AGENT_LOOP | hook skipped {}: {}", call.name, reason);
-                    return report_blocked(ToolOutcome::error(format!("Tool '{}' skipped: {reason}", call.name))).await;
+            let tool_risk = ctx.tool_executor.find_tool(&call.name).map_or(RiskLevel::High, |t| t.risk_level());
+            if PERMISSION_TOOLS.contains(&call.name.as_str())
+                && let Some(denied) = self.request_permission(call, tool_risk, ctx.event_tx, ctx.tool_permissions).await
+            {
+                self.emit_tool_result(ctx, &call.name, &denied.content, true, 0, None).await;
+                outcomes[i] = Some(denied);
+                continue;
+            }
+            if let Some(ref hook) = self.hook {
+                let blocked = match hook.on_tool_call(&call.name, &call.arguments, tool_risk) {
+                    ToolHookAction::Skip { reason } => Some(format!("Tool '{}' skipped: {reason}", call.name)),
+                    ToolHookAction::Deny { reason } => Some(format!("Tool '{}' denied by hook: {reason}", call.name)),
+                    ToolHookAction::Continue => None,
+                };
+                if let Some(msg) = blocked {
+                    warn!("AGENT_LOOP | hook blocked {}: {}", call.name, msg);
+                    self.emit_tool_result(ctx, &call.name, &msg, true, 0, None).await;
+                    outcomes[i] = Some(ToolOutcome::error(msg));
                 }
-                ToolHookAction::Deny { reason } => {
-                    return report_blocked(ToolOutcome::error(format!("Tool '{}' denied by hook: {reason}", call.name))).await;
-                }
-                ToolHookAction::Continue => {}
             }
         }
 
-        let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
-        let tool_start = std::time::Instant::now();
-        let allowed_list: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
-        let result = tool_executor.execute_single(&call.name, call.arguments.clone(), allowed_list.as_deref()).await;
-        let duration_ms = u64::try_from(tool_start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
+        let pending: Vec<usize> = (0..calls.len()).filter(|&i| outcomes[i].is_none()).collect();
+        let mut budget_exceeded = false;
+        for wave in Self::plan_waves(calls, &pending) {
+            info!(
+                "AGENT_TOOL_WAVE | calls={} | max_parallel={} | tools={:?}",
+                wave.len(), ctx.policy.max_parallel_tools,
+                wave.iter().map(|&i| calls[i].name.as_str()).collect::<Vec<_>>()
+            );
+            let _ = ctx.event_tx.send(AppEvent::SetToolActive(true)).await;
+            let results: Vec<(usize, Option<ToolResult>, u64)> = futures::stream::iter(wave)
+                .map(|i| async move {
+                    let started = std::time::Instant::now();
+                    let result = self.execute_call(&calls[i], ctx).await;
+                    (i, result, u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
+                })
+                .buffered(ctx.policy.max_parallel_tools.max(1))
+                .collect()
+                .await;
+            let _ = ctx.event_tx.send(AppEvent::SetToolActive(false)).await;
 
-        // The workspace may have changed: cached reads are stale.
-        read_cache.clear();
+            for (i, result, duration_ms) in results {
+                let (outcome, exceeded) = self.finish_call(&calls[i], result, duration_ms, read_cache, guidance, ctx).await;
+                outcomes[i] = Some(outcome);
+                budget_exceeded |= exceeded;
+            }
+        }
+        budget_exceeded
+    }
 
+    async fn execute_call(&self, call: &NativeToolCall, ctx: ToolCtx<'_>) -> Option<ToolResult> {
+        if call.name == DELEGATE_TOOL {
+            return Some(self.run_delegate(call, ctx).await);
+        }
+        let allowed_list: Option<Vec<Vec<String>>> = ctx.allowed_tools.as_ref().map(|v| vec![v.clone()]);
+        ctx.tool_executor.execute_single(&call.name, call.arguments.clone(), allowed_list.as_deref()).await
+    }
+
+    /// Post-processes one executed call: cache, UI event, loop guard, result
+    /// hook. Returns the outcome and whether the tool budget ran out.
+    async fn finish_call(
+        &self,
+        call: &NativeToolCall,
+        result: Option<ToolResult>,
+        duration_ms: u64,
+        read_cache: &mut std::collections::HashMap<String, String>,
+        guidance: &mut Vec<String>,
+        ctx: ToolCtx<'_>,
+    ) -> (ToolOutcome, bool) {
         let (full_output, is_error) = match result {
             Some(r) => (r.output, r.is_error),
             None => {
-                let available = tool_definitions.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
+                let available = ctx.tool_definitions.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
                 (format!("Tool '{}' is not available. Available tools: {}", call.name, available), true)
             }
         };
-        let content = Self::truncate_tool_result(&full_output);
 
+        if Access::of(call).mutates() {
+            // The workspace may have changed: cached reads are stale.
+            read_cache.clear();
+        } else if !is_error && CACHEABLE_TOOLS.contains(&call.name.as_str()) {
+            read_cache.insert(Self::cache_key(call), full_output.clone());
+        }
+
+        let content = self.truncate_tool_result(&full_output);
         let diff = if (call.name == "write_file" || call.name == "replace_in_file") && !is_error {
-            Self::git_diff(tool_executor.root_path(), call).await
+            Self::git_diff(ctx.tool_executor.root_path(), call).await
         } else {
             None
         };
-
-        let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-            tool_name: call.name.clone(),
-            output: content.clone(),
-            is_error,
-            duration_ms,
-            diff,
-        }).await;
+        self.emit_tool_result(ctx, &call.name, &content, is_error, duration_ms, diff).await;
 
         let budget_exceeded = self.guard_tool_execution(call, &full_output, guidance);
 
@@ -952,6 +1118,137 @@ impl AgentLoop {
             Some(ResultHookAction::Continue) | None => content,
         };
         (ToolOutcome { content, is_error }, budget_exceeded)
+    }
+
+    async fn emit_tool_result(
+        &self,
+        ctx: ToolCtx<'_>,
+        tool_name: &str,
+        output: &str,
+        is_error: bool,
+        duration_ms: u64,
+        diff: Option<String>,
+    ) {
+        let _ = ctx.event_tx.send(AppEvent::AgentLoopToolResult {
+            tool_name: tool_name.to_string(),
+            output: output.to_string(),
+            is_error,
+            duration_ms,
+            diff,
+        }).await;
+    }
+
+    /// Runs each delegated task as an independent read-only sub-agent, all
+    /// concurrently, and returns their reports as one tool result.
+    ///
+    /// Returns a boxed `Send` future: sub-agents run `AgentLoop::run`, which
+    /// can reach this function again, and the explicit box breaks the
+    /// recursive auto-trait (`Send`) inference.
+    fn run_delegate<'a>(
+        &'a self,
+        call: &'a NativeToolCall,
+        ctx: ToolCtx<'a>,
+    ) -> futures::future::BoxFuture<'a, ToolResult> {
+        Box::pin(async move {
+            let tasks = Self::parse_delegate_tasks(&call.arguments);
+            if tasks.is_empty() {
+                let received = serde_json::to_string(&call.arguments).unwrap_or_default();
+                warn!("AGENT_DELEGATE_BAD_ARGS | {}", &received[..received.ceil_char_boundary(300.min(received.len()))]);
+                return ToolResult::error(format!(
+                    "Invalid input: expected {{\"tasks\": [{{\"goal\": \"...\", \"context\": \"...\"}}, ...]}}. Received: {}",
+                    &received[..received.ceil_char_boundary(300.min(received.len()))]
+                ));
+            }
+            if tasks.len() > ctx.policy.max_subagents {
+                return ToolResult::error(format!(
+                    "Too many tasks ({}); at most {} sub-agents per delegate call. Merge or split across calls.",
+                    tasks.len(), ctx.policy.max_subagents
+                ));
+            }
+
+            let sub_defs: Vec<ToolDefinition> = ctx.tool_definitions.iter()
+                .filter(|d| SUBAGENT_TOOLS.contains(&d.name.as_str()))
+                .cloned()
+                .collect();
+            let sub_allowed: Option<Vec<String>> = Some(sub_defs.iter().map(|d| d.name.clone()).collect());
+            info!("AGENT_DELEGATE | tasks={} | tools={:?}", tasks.len(), sub_allowed);
+            let started = std::time::Instant::now();
+
+            let runs = tasks.iter().enumerate().map(|(i, (goal, context))| {
+                let sub_defs = &sub_defs;
+                let sub_allowed = &sub_allowed;
+                async move {
+                    let mut sub = AgentLoop::new()
+                        .with_max_iterations(SUBAGENT_MAX_ITERATIONS)
+                        .with_tool_budget(SUBAGENT_TOOL_BUDGET)
+                        .with_max_tokens(self.max_tokens_per_iteration)
+                        .with_permission_timeout(self.permission_timeout)
+                        .with_profile(ctx.profile.clone())
+                        .with_delegation(false);
+                    if let Some(token) = &self.cancel_token {
+                        sub = sub.with_cancel_token(token.child_token());
+                    }
+                    let mut task_text = format!("TASK: {goal}");
+                    if !context.trim().is_empty() {
+                        task_text.push_str("\nCONTEXT: ");
+                        task_text.push_str(context);
+                    }
+                    let history = vec![
+                        LlmMessage { role: MessageRole::System, content: SUBAGENT_PROMPT.to_string(), tool_call_id: None, tool_name: None, tool_calls: None },
+                        LlmMessage { role: MessageRole::User, content: task_text, tool_call_id: None, tool_name: None, tool_calls: None },
+                    ];
+                    let mut work = Vec::new();
+
+                    // Forward only tool activity to the UI, labelled per sub-agent;
+                    // the sub-agent's text stream stays private.
+                    let (sub_tx, mut sub_rx) = mpsc::channel::<AppEvent>(64);
+                    let parent_tx = ctx.event_tx.clone();
+                    let label = i + 1;
+                    let forwarder = tokio::spawn(async move {
+                        while let Some(event) = sub_rx.recv().await {
+                            if let AppEvent::AgentLoopToolResult { tool_name, output, is_error, duration_ms, diff } = event {
+                                let _ = parent_tx.send(AppEvent::AgentLoopToolResult {
+                                    tool_name: format!("sub{label}:{tool_name}"),
+                                    output, is_error, duration_ms, diff,
+                                }).await;
+                            }
+                        }
+                    });
+
+                    let result = sub.run(
+                        ctx.provider, ctx.tool_executor, &history, &mut work, sub_defs, sub_allowed,
+                        // `None` mode: a sub-agent may answer without tools; its
+                    // tool set comes from the explicit `sub_allowed` list.
+                    &sub_tx, None, AgentMode::None,
+                    ).await;
+                    drop(sub_tx);
+                    let _ = forwarder.await;
+                    info!("AGENT_DELEGATE_DONE | task={} | ok={}", label, result.is_ok());
+                    (goal.clone(), result)
+                }
+            });
+            let results = futures::future::join_all(runs).await;
+
+            let failures = results.iter().filter(|(_, r)| r.is_err()).count();
+            let mut report = format!(
+                "{} sub-agent(s) ran in parallel in {:.1}s.\n",
+                results.len(), started.elapsed().as_secs_f64()
+            );
+            for (i, (goal, result)) in results.into_iter().enumerate() {
+                report.push_str(&format!("\n### Task {}: {goal}\n", i + 1));
+                match result {
+                    Ok(r) if !r.content.trim().is_empty() => report.push_str(r.content.trim()),
+                    Ok(_) => report.push_str("(no findings)"),
+                    Err(e) => report.push_str(&format!("(sub-agent failed: {e})")),
+                }
+                report.push('\n');
+            }
+            if failures == tasks.len() {
+                ToolResult::error(report)
+            } else {
+                ToolResult::success(report)
+            }
+        })
     }
 
     /// `git diff` for the file a write tool touched, for the UI.

@@ -37,9 +37,18 @@ pub async fn run_headless(
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<AppEvent>(256);
 
     let consumer = tokio::spawn(async move {
+        let mut thinking_shown = false;
         while let Some(event) = event_rx.recv().await {
             match event {
+                AppEvent::LlmThinkingChunk(_) => {
+                    if !thinking_shown {
+                        print!("[thinking] ");
+                        let _ = io::stdout().flush();
+                        thinking_shown = true;
+                    }
+                }
                 AppEvent::LlmResponseChunk(chunk) => {
+                    thinking_shown = false;
                     print!("{chunk}");
                     let _ = io::stdout().flush();
                 }
