@@ -54,6 +54,8 @@ pub struct ThinkingBar {
     pub tool_name: Option<String>,
     /// Debug metrics visible in status bar
     pub debug_info: Option<String>,
+    /// Why the stream is silent (from the activity log), shown in WAITING.
+    pub waiting_detail: String,
     /// Total raw bytes received (including thinking tags, formatting)
     pub raw_bytes: usize,
     /// Total visible characters sent to chat buffer
@@ -76,6 +78,7 @@ impl Default for ThinkingBar {
             tool_start: None,
             tool_name: None,
             debug_info: None,
+            waiting_detail: String::new(),
             raw_bytes: 0,
             visible_chars: 0,
             chunk_count: 0,
@@ -168,7 +171,7 @@ impl ThinkingBar {
     pub fn render(&mut self, f: &mut Frame, area: Rect) {
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(65), Constraint::Percentage(35)])
+            .constraints([Constraint::Min(0), Constraint::Length(26)])
             .split(area);
 
         let mut spans: Vec<Span> = Vec::new();
@@ -211,10 +214,17 @@ impl ThinkingBar {
                         Style::default().fg(self.theme.fg_dim()),
                     ));
                 }
-                if let Some(wait) = self.waiting_secs() {
+                let silent = self.waiting_secs().or_else(|| self.elapsed_secs());
+                if let Some(wait) = silent {
                     spans.push(Span::styled(
-                        format!(" | no response {}", Self::format_duration(wait)),
+                        format!(" · silent {}", Self::format_duration(wait)),
                         Style::default().fg(self.theme.bar_runtime()),
+                    ));
+                }
+                if !self.waiting_detail.is_empty() {
+                    spans.push(Span::styled(
+                        format!(" · {}", self.waiting_detail),
+                        Style::default().fg(self.theme.fg_dim()),
                     ));
                 }
             }
@@ -274,7 +284,7 @@ impl ThinkingBar {
         // key hints live in the status bar.
         let right_text: &str = match self.debug_info {
             Some(ref debug) => debug,
-            None if self.is_active || self.tool_active => "Esc cancel ",
+            None if self.is_active || self.tool_active => "T activity · Esc cancel ",
             None => "",
         };
 

@@ -13,6 +13,16 @@ pub(crate) fn handle_stop_signal(tui: &mut Tui) -> io::Result<bool> {
         tui.header.data.status = CallStatus::Idle;
         tui.thinking_bar.end_request();
         tui.thinking_bar.end_tool();
+        tui.status_bar.is_streaming = false;
+        tui.activity.on_cancel();
+        // Keep what already arrived, then ignore the rest of the stream.
+        let partial = tui.chat_area.ai_buffer_content();
+        tui.chat_area.clear_ai_buffer();
+        if !tui.is_waiting_explanation && !partial.trim().is_empty() {
+            tui.chat_area.push_message(ChatMessageType::AI, partial);
+        }
+        tui.is_waiting_explanation = false;
+        tui.discard_stream = true;
         tui.chat_area.push_message(
             ChatMessageType::System,
             "Request cancelled by user".to_string(),
@@ -29,6 +39,13 @@ pub(crate) fn handle_tick(tui: &mut Tui) -> io::Result<bool> {
     let mut changed = false;
 
     let tool_timed_out = tui.thinking_bar.tick();
+    if tui.activity.tick() {
+        changed = true;
+    }
+    // The open activity panel shows live timers.
+    if tui.current_view == crate::components::View::Activity && tui.activity.phase().is_live() {
+        changed = true;
+    }
     if tool_timed_out {
         changed = true;
         if let Some(token) = tui.active_cancel_token.take() {
@@ -132,6 +149,11 @@ pub(crate) fn read_git_branch(start: &std::path::Path) -> Option<String> {
 }
 
 pub(crate) fn handle_error(tui: &mut Tui, e: String) -> io::Result<bool> {
+    if std::mem::take(&mut tui.discard_stream) {
+        // Error raised while a cancelled request was shutting down.
+        return Ok(false);
+    }
+    tui.activity.on_error(&e);
     tui.status_bar.hint = format!("Error: {}", e);
     tui.header.data.status = CallStatus::Error(e.clone());
     let elapsed = tui.thinking_bar.request_start.map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0);

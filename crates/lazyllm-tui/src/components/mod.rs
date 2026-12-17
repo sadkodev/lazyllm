@@ -22,10 +22,13 @@ pub enum View {
     ConfirmAction(String),
     PermissionPrompt,
     AgentActionPopup,
+    /// Live log of the current request (`T`).
+    Activity,
     QuitConfirm,
 }
 
 pub mod action_menu;
+pub mod activity;
 pub mod agent_status;
 pub mod bar;
 pub mod chat;

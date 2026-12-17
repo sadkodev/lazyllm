@@ -7,7 +7,7 @@ use crate::tool_executor::ToolExecutor;
 use lazyllm_core::llm::{LlmError, LlmMessage, LlmRequest, NativeToolCall, ToolDefinition};
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::security::RiskLevel;
-use lazyllm_core::events::{AppEvent, PermissionResponse};
+use lazyllm_core::events::{AgentActivity, AppEvent, PermissionResponse};
 use lazyllm_core::mode::AgentMode;
 use lazyllm_core::permissions::ToolPermissions;
 use crate::agent_hook::{AgentHook, HookAction, ChunkHookAction, ToolHookAction, ResultHookAction};
@@ -408,6 +408,13 @@ impl AgentLoop {
 
             info!("AGENT_LOOP | iteration={} | msgs={} | tools={} | mode={:?}", iteration, chat_history.len() + work.len(), tool_definitions.len(), agent_mode);
 
+            let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::ModelCall {
+                iteration,
+                messages: request.messages.len(),
+                tools: tool_definitions.len(),
+                thinking: request.thinking,
+            })).await;
+
             let stream = provider.generate_response_stream(&request).await?;
 
             let mut iteration_content = String::new();
@@ -418,7 +425,23 @@ impl AgentLoop {
             let stream = Box::pin(stream);
             tokio::pin!(stream);
             let mut partial_error = None;
-            while let Some(chunk_result) = stream.next().await {
+            // Cancellation must also interrupt a stalled stream, not only be
+            // checked between iterations: otherwise Esc does nothing until
+            // the provider sends more data.
+            let mut cancelled = false;
+            loop {
+                let next = match self.cancel_token.as_ref() {
+                    Some(token) => tokio::select! {
+                        biased;
+                        () = token.cancelled() => {
+                            cancelled = true;
+                            None
+                        }
+                        n = stream.next() => n,
+                    },
+                    None => stream.next().await,
+                };
+                let Some(chunk_result) = next else { break };
                 match chunk_result {
                     Ok(chunk) => {
                         if !chunk.thinking.is_empty() {
@@ -464,6 +487,25 @@ impl AgentLoop {
                 }
             }
 
+            if cancelled {
+                info!("AGENT_LOOP | cancelled mid-stream at iter={}", iteration);
+                let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::Note(
+                    "cancelled — stream closed".into(),
+                ))).await;
+                if !iteration_content.is_empty() {
+                    final_content = iteration_content;
+                }
+                break;
+            }
+
+            let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::ModelDone {
+                iteration,
+                finish_reason: finish_reason.clone(),
+                content_chars: iteration_content.chars().count(),
+                thinking_chars,
+                tool_calls: iteration_tool_calls.len(),
+            })).await;
+
             // Stream error with nothing recovered — fatal
             if let Some(_err) = partial_error
                 && iteration_content.is_empty() && iteration_tool_calls.is_empty() {
@@ -478,6 +520,9 @@ impl AgentLoop {
                     iteration, thinking_chars, finish_reason
                 );
                 thinking_disabled = true;
+                let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::Note(
+                    "only reasoning, no answer — retrying without thinking".into(),
+                ))).await;
                 continue;
             }
 
@@ -486,6 +531,9 @@ impl AgentLoop {
                 let total = total_input_tokens + total_output_tokens;
                 if total > budget {
                     warn!("AGENT_LOOP_BUDGET_EXCEEDED | total={} | budget={}", total, budget);
+                    let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::Note(format!(
+                        "token budget exhausted ({total} > {budget}) — forcing a final summary"
+                    )))).await;
                     final_content = format!("[BudgetExceeded] Token budget exhausted ({total} > {budget}). Forcing final summary.");
                     if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
                     return Ok(AgentLoopResult {
@@ -508,6 +556,14 @@ impl AgentLoop {
                 if call.id.as_deref().is_none_or(str::is_empty) {
                     call.id = Some(format!("call_{iteration}_{idx}"));
                 }
+            }
+
+            if !iteration_tool_calls.is_empty() {
+                let calls = iteration_tool_calls
+                    .iter()
+                    .map(|c| (c.name.clone(), args_preview(&c.arguments)))
+                    .collect();
+                let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::ToolCalls(calls))).await;
             }
 
             work.push(LlmMessage {
@@ -695,6 +751,9 @@ impl AgentLoop {
 
             if iteration == self.max_iterations - 1 {
                 info!("AGENT_LOOP | max_iterations reached ({}), accepting current content", self.max_iterations);
+                let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::Note(format!(
+                    "max iterations reached ({})", self.max_iterations
+                )))).await;
                 if final_content.trim().is_empty() {
                     final_content = format!("[Reached max iterations ({})] Please ask me to continue if needed.", self.max_iterations);
                 }
@@ -1581,4 +1640,27 @@ pub struct AgentLoopResult {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub terminated_reason: Option<String>,
+}
+
+/// One-line preview of tool arguments for the activity panel.
+fn args_preview(args: &serde_json::Value) -> String {
+    const MAX: usize = 120;
+    let text = match args {
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| match v {
+                serde_json::Value::String(s) => format!("{k}={s}"),
+                other => format!("{k}={other}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => other.to_string(),
+    };
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() > MAX {
+        let cut: String = one_line.chars().take(MAX).collect();
+        format!("{cut}…")
+    } else {
+        one_line
+    }
 }

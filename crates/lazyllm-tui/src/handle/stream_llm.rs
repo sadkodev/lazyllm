@@ -12,12 +12,15 @@ use crate::event::AppEvent;
 pub(crate) fn handle_llm_chunk(tui: &mut Tui, chunk: String) -> io::Result<bool> {
     if chunk.starts_with("LOADED_MODELS:") {
         handle_models_loaded(tui, &chunk);
+    } else if tui.discard_stream {
+        // Tail of a cancelled request: not shown, not persisted.
     } else if tui.is_waiting_explanation {
         tui.explanation_buffer.push_str(&chunk);
         let cleaned_len: usize = chunk.len();
         tui.thinking_bar.record_chunk(chunk.len(), cleaned_len);
         tui.status_bar.streaming_chars += cleaned_len as u32;
     } else {
+        tui.activity.on_answer(&chunk);
         let (chunk_input, chunk_output) = tui.chat_area.append_to_ai_buffer(&chunk);
         let cleaned_len: usize = chunk.len();
         tui.thinking_bar.record_chunk(chunk.len(), cleaned_len);
@@ -72,6 +75,12 @@ fn handle_models_loaded(tui: &mut Tui, chunk: &str) {
 }
 
 pub(crate) async fn handle_llm_end(tui: &mut Tui, input_tokens: u32, output_tokens: u32) -> io::Result<bool> {
+    if std::mem::take(&mut tui.discard_stream) {
+        // End of a request the user already cancelled.
+        tui.chat_area.clear_ai_buffer();
+        return Ok(false);
+    }
+    tui.activity.on_end(input_tokens, output_tokens);
     if tui.is_waiting_explanation {
         tui.is_waiting_explanation = false;
         tui.thinking_bar.end_request();

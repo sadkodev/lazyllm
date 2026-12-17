@@ -122,6 +122,10 @@ async fn handle_llm_message(
     tui.header.data.status = CallStatus::Active;
     tui.input_area.set_input_mode(TuiMode::Normal);
     tui.thinking_bar.start_request();
+    tui.discard_stream = false;
+    let model = tui.header.data.model.clone();
+    let url = tui.ollama_url();
+    tui.activity.begin(&model, url.as_deref());
 
     spawn_llm_request(tui, clean_text, role_label).await
 }

@@ -13,15 +13,21 @@ use crate::handle::input_normal_keys;
 pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Result<bool> {
     // Esc cancels a running request — except while navigating the chat,
     // where Esc drops the selection / leaves navigation instead.
+    // Esc in an open popup closes the popup; it never cancels behind it.
     if tui.header.data.status == CallStatus::Active
         && key.code == event::KeyCode::Esc
         && tui.input_area.input_mode() != TuiMode::Visual
+        && tui.current_view == View::Normal
     {
         handle::stream_events::handle_stop_signal(tui)?;
         return Ok(false);
     }
 
     if let Some(result) = input_normal_keys::handle_quit_confirm_keys(tui, key) {
+        return result;
+    }
+
+    if let Some(result) = input_normal_keys::handle_activity_keys(tui, key) {
         return result;
     }
 

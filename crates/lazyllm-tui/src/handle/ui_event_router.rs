@@ -176,6 +176,7 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
             Ok(false)
         }
         AppEvent::SetToolActive(active) => {
+            tui.activity.on_tools_running(active);
             if active {
                 tui.thinking_bar.start_tool("tool");
             } else {
@@ -192,6 +193,7 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
             Ok(false)
         }
         AppEvent::AgentLoopToolResult { tool_name, output, is_error, duration_ms, diff } => {
+            tui.activity.on_tool_result(&tool_name, is_error, duration_ms, &output);
             handle_tool_result(tui, tool_name, output, is_error, duration_ms, diff);
             Ok(false)
         }

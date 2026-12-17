@@ -321,3 +321,67 @@ async fn repeated_calls_are_answered_without_executing() {
     );
     assert_eq!(result.terminated_reason.as_deref(), Some("LoopDetected"));
 }
+
+/// Cancelling must interrupt a stream that went silent, not wait for the
+/// provider to send more data (Esc used to do nothing until then).
+#[tokio::test]
+async fn cancel_interrupts_a_stalled_stream() {
+    use lazyllm_core::events::AgentActivity;
+    use tokio_util::sync::CancellationToken;
+
+    let provider = MockProvider::new(vec![vec![text_chunk("partial answer")]]).with_stall();
+    let exec = executor(vec![]);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let token = CancellationToken::new();
+    let agent = AgentLoop::new().with_cancel_token(token.clone());
+
+    let canceller = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        canceller.cancel();
+    });
+    let result = tokio::time::timeout(Duration::from_secs(5), run(agent, &provider, &exec, &[], None, &tx))
+        .await
+        .expect("cancel must end a stalled stream");
+    assert_eq!(result.content, "partial answer");
+
+    drop(tx);
+    let mut saw_call = false;
+    let mut saw_cancel = false;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AppEvent::AgentActivity(AgentActivity::ModelCall { .. }) => saw_call = true,
+            AppEvent::AgentActivity(AgentActivity::Note(n)) if n.contains("cancelled") => saw_cancel = true,
+            _ => {}
+        }
+    }
+    assert!(saw_call, "ModelCall activity emitted");
+    assert!(saw_cancel, "cancellation reported to the activity log");
+}
+
+/// Tool calls are announced (with an argument preview) before they run.
+#[tokio::test]
+async fn tool_calls_are_announced_to_the_activity_log() {
+    use lazyllm_core::events::AgentActivity;
+
+    let provider = MockProvider::new(vec![
+        response_with_tool("", "echo", json!({"text": "hola"})),
+        response_text_only("listo"),
+    ]);
+    let exec = executor(vec![Arc::new(EchoTool::new("echo"))]);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let result = run(AgentLoop::new(), &provider, &exec, &["echo"], None, &tx).await;
+    assert_eq!(result.content, "listo");
+    drop(tx);
+    let mut announced = None;
+    let mut done = 0;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AppEvent::AgentActivity(AgentActivity::ToolCalls(calls)) => announced = Some(calls),
+            AppEvent::AgentActivity(AgentActivity::ModelDone { .. }) => done += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(announced, Some(vec![("echo".to_string(), "text=hola".to_string())]));
+    assert_eq!(done, 2, "one ModelDone per model call");
+}

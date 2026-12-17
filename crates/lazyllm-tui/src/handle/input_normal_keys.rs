@@ -168,6 +168,32 @@ pub(crate) fn handle_agent_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Op
     Some(Ok(false))
 }
 
+/// `T` (Normal mode) toggles the activity panel; inside it j/k scroll the
+/// timeline and Esc / q / T close it.
+pub(crate) fn handle_activity_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
+    let is_t = key.code == event::KeyCode::Char('T')
+        && !key.modifiers.intersects(event::KeyModifiers::CONTROL | event::KeyModifiers::ALT);
+    if tui.current_view == View::Activity {
+        match key.code {
+            event::KeyCode::Esc | event::KeyCode::Char('q') => tui.current_view = View::Normal,
+            _ if is_t => tui.current_view = View::Normal,
+            event::KeyCode::Char('k') | event::KeyCode::Up => tui.activity.scroll_by(1),
+            event::KeyCode::Char('j') | event::KeyCode::Down => tui.activity.scroll_by(-1),
+            event::KeyCode::PageUp => tui.activity.scroll_by(10),
+            event::KeyCode::PageDown => tui.activity.scroll_by(-10),
+            event::KeyCode::Char('G') | event::KeyCode::End => tui.activity.scroll = 0,
+            _ => {}
+        }
+        return Some(Ok(false));
+    }
+    if is_t && tui.current_view == View::Normal && tui.input_area.input_mode() == TuiMode::Normal {
+        tui.activity.scroll = 0;
+        tui.current_view = View::Activity;
+        return Some(Ok(false));
+    }
+    None
+}
+
 /// Handle scroll keys (j/k/↑/↓/PgUp/PgDn/g/G) and Esc for scrollable popup
 /// views (Help, Secondary, Shell). Returns Some if the key was consumed.
 pub(crate) fn handle_popup_scroll_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {

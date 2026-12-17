@@ -20,6 +20,26 @@ pub struct McpServerItem {
     pub tool_count: usize,
 }
 
+/// What the agent harness is doing, for the activity panel (`T`).
+/// Informational only: nothing depends on these to work.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentActivity {
+    /// A model call was sent.
+    ModelCall { iteration: usize, messages: usize, tools: usize, thinking: bool },
+    /// The model finished a call.
+    ModelDone {
+        iteration: usize,
+        finish_reason: Option<String>,
+        content_chars: usize,
+        thinking_chars: usize,
+        tool_calls: usize,
+    },
+    /// The model asked for these tools: (name, short argument preview).
+    ToolCalls(Vec<(String, String)>),
+    /// Anything else worth knowing: retries, guards, cancellation.
+    Note(String),
+}
+
 #[allow(dead_code)]
 pub enum AppEvent {
     Input(crossterm::event::KeyEvent),
@@ -28,6 +48,8 @@ pub enum AppEvent {
     LlmResponseChunk(String),
     /// Reasoning text streamed on the model's thinking channel (not part of the answer).
     LlmThinkingChunk(String),
+    /// Progress of the agent harness (model calls, tool calls, retries).
+    AgentActivity(AgentActivity),
     LlmResponseEnd { input_tokens: u32, output_tokens: u32 },
     StopSignal,
     SendMessage(String),

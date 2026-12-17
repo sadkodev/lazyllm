@@ -24,6 +24,8 @@ pub struct MockProvider {
     responses: Vec<MockResponse>,
     call_count: AtomicUsize,
     context_limit: usize,
+    /// After its chunks, the stream never ends (a stalled provider).
+    stall: bool,
     /// Captured requests for inspection in tests.
     pub captured_requests: Mutex<Vec<LlmRequest>>,
 }
@@ -35,8 +37,17 @@ impl MockProvider {
             responses,
             call_count: AtomicUsize::new(0),
             context_limit: 32768,
+            stall: false,
             captured_requests: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Streams stay open forever after their chunks, like a provider that
+    /// stops sending mid-answer.
+    #[allow(dead_code)]
+    pub fn with_stall(mut self) -> Self {
+        self.stall = true;
+        self
     }
 
     pub fn with_context_limit(mut self, limit: usize) -> Self {
@@ -72,6 +83,10 @@ impl LlmProvider for MockProvider {
         };
 
         let stream = futures::stream::iter(chunks.into_iter().map(Ok));
+        if self.stall {
+            use futures::StreamExt;
+            return Ok(Box::pin(stream.chain(futures::stream::pending())));
+        }
         Ok(Box::pin(stream))
     }
 

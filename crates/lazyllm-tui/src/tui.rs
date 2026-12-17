@@ -92,6 +92,13 @@ pub struct Tui {
     pub(crate) needs_redraw: bool,
     /// Number of ticks since start (100 ms each); used to throttle slow refreshes.
     pub(crate) tick_count: u64,
+    /// Step-by-step log of the current request (`T`).
+    pub(crate) activity: crate::components::activity::ActivityLog,
+    /// The active provider is Ollama (its daemon can be health-checked).
+    pub(crate) provider_is_ollama: bool,
+    /// Set by a cancel: late chunks of the cancelled request are dropped
+    /// until its end/error event arrives.
+    pub(crate) discard_stream: bool,
     /// Last text yanked from the chat (`p` pastes it into the prompt).
     pub(crate) yank_register: String,
     /// One-shot status message (e.g. "3 lines yanked").
@@ -273,6 +280,9 @@ impl Tui {
             permission_bar: None,
             needs_redraw: true,
             tick_count: 0,
+            activity: crate::components::activity::ActivityLog::new(),
+            provider_is_ollama: config.default_provider.eq_ignore_ascii_case("ollama"),
+            discard_stream: false,
             yank_register: String::new(),
             notice: None,
             popup_rows: 0,
@@ -406,6 +416,7 @@ impl Tui {
     /// Draw one frame: the base UI exactly once, then the active overlay.
     fn render(&mut self) -> io::Result<()> {
         let mut popup_rows = self.popup_rows;
+        self.thinking_bar.waiting_detail = self.activity.waiting_detail();
         self.terminal_manager.terminal_mut().draw(|f| {
             let areas = LayoutManager::render_main_ui(
                 f,
@@ -464,6 +475,7 @@ impl Tui {
                         perm_bar.render(f, region, theme);
                     }
                 }
+                View::Activity => popup_rows = self.activity.render(f, region, theme),
                 View::QuitConfirm => LayoutManager::render_quit_popup(f, region, theme),
             }
         })?;
@@ -482,8 +494,17 @@ impl Tui {
                     handle::stream_events::handle_llm_chunk(self, chunk)
                 }
                 AppEvent::LlmThinkingChunk(text) => {
-                    // Keep the activity indicator alive while the model reasons.
-                    self.thinking_bar.record_chunk(text.len(), 0);
+                    if !self.discard_stream {
+                        // Keep the activity indicator alive while the model reasons.
+                        self.thinking_bar.record_chunk(text.len(), 0);
+                        self.activity.on_reasoning(&text);
+                    }
+                    Ok(false)
+                }
+                AppEvent::AgentActivity(activity) => {
+                    if !self.discard_stream {
+                        self.activity.on_agent(activity);
+                    }
                     Ok(false)
                 }
                 AppEvent::LlmResponseEnd {
@@ -662,9 +683,11 @@ impl Tui {
         provider: lazyllm_core::model::ModelProvider,
         model_name: String,
     ) {
+        let is_ollama = provider == lazyllm_core::model::ModelProvider::Ollama;
         match self.model_ctrl.switch_model(provider, &model_name).await {
             Ok(result) => {
                 self.header.data.model = result.model_name.clone();
+                self.provider_is_ollama = is_ollama;
                 self.chat_area.push_message(
                     ChatMessageType::System,
                     format!(
@@ -729,6 +752,18 @@ impl Tui {
             parts.push(format!("{line}:{col}"));
         }
         parts.join("   ")
+    }
+
+    /// Base URL of the Ollama daemon, when the active provider is Ollama.
+    pub(crate) fn ollama_url(&self) -> Option<String> {
+        if !self.provider_is_ollama {
+            return None;
+        }
+        self.global_config
+            .providers
+            .values()
+            .find(|p| p.provider_type.eq_ignore_ascii_case("ollama"))
+            .map(|p| p.base_url.clone())
     }
 
     pub(crate) fn update_status_bar(&mut self) {
@@ -817,6 +852,8 @@ Normal Mode (Esc):
   Ctrl+l: Clear Chat History
   Ctrl+k: Open Shortcut Editor
   Enter: Open Model Picker
+  T: Activity — what the current request is doing (model calls,
+     reasoning, tool calls, silence and whether Ollama still answers)
 
 Insert Mode (i):
   Enter: Send Message
