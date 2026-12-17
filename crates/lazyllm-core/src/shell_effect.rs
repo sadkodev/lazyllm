@@ -224,3 +224,67 @@ mod tests {
         assert!(!is_pipe_allowed("curl"));
     }
 }
+
+/// Commands that only read the workspace, so they can run concurrently with
+/// other reads. Conservative: anything not recognised is treated as mutating.
+const READ_ONLY_COMMANDS: &[&str] = &[
+    "ls", "cat", "head", "tail", "grep", "rg", "ag", "find", "fd", "wc", "tree", "pwd", "echo",
+    "which", "file", "stat", "du", "df", "sort", "uniq", "cut", "tr", "jq", "less", "more",
+    "basename", "dirname", "realpath", "readlink", "diff", "cmp", "md5sum", "sha256sum", "date",
+    "whoami", "uname", "sed", "awk", "nl", "column", "printf", "true",
+];
+const READ_ONLY_GIT: &[&str] = &[
+    "status", "log", "diff", "show", "ls-files", "grep", "blame", "rev-parse", "describe",
+    "shortlog", "cat-file", "ls-tree", "remote",
+];
+
+/// True when every stage of `command` is a known read-only command (no output
+/// redirection, no command substitution, no in-place edits).
+#[must_use]
+pub fn is_read_only_command(command: &str) -> bool {
+    let cmd = command.trim();
+    if cmd.is_empty() || cmd.len() > MAX_COMMAND_BYTES {
+        return false;
+    }
+    // Redirection, substitution, subshells and backgrounding can all mutate.
+    if cmd.contains(['>', '`', '\n', '(', ')']) || cmd.contains("$(") {
+        return false;
+    }
+    cmd.split(['|', ';', '&']).map(str::trim).filter(|s| !s.is_empty()).all(read_only_stage)
+}
+
+fn read_only_stage(stage: &str) -> bool {
+    let mut words = stage.split_whitespace();
+    let Some(exe) = words.next() else { return false };
+    if exe.contains('=') || !READ_ONLY_COMMANDS.contains(&exe) && exe != "git" {
+        return false;
+    }
+    let args: Vec<&str> = words.collect();
+    match exe {
+        "git" => args.first().is_some_and(|sub| READ_ONLY_GIT.contains(sub)),
+        "sed" => !args.iter().any(|a| a.starts_with("-i") || *a == "--in-place"),
+        "awk" => !args.iter().any(|a| a.contains("system") || a.contains("print >")),
+        "find" => !args.iter().any(|a| matches!(*a, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fls")),
+        "sort" => !args.iter().any(|a| a.starts_with("-o") || *a == "--output"),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::is_read_only_command;
+
+    #[test]
+    fn recognises_read_only_commands() {
+        for cmd in ["ls -la", "grep -rn foo src | head -20", "git status", "git log --oneline -5", "find . -name '*.rs'", "cat a.txt && wc -l a.txt", "sed -n 1,20p x.rs", "tree -L 2"] {
+            assert!(is_read_only_command(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn rejects_mutating_or_unknown_commands() {
+        for cmd in ["cargo build", "rm -rf x", "echo hi > f", "sed -i s/a/b/ f", "find . -delete", "git commit -m x", "git checkout .", "ls $(rm x)", "npm install", "make", "FOO=1 ls", "sort -o out in", "touch a", ""] {
+            assert!(!is_read_only_command(cmd), "{cmd}");
+        }
+    }
+}

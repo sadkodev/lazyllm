@@ -127,7 +127,7 @@ fn display_assistant_message(tui: &mut Tui, clean_content: &str) {
     if clean_content.is_empty() {
         tui.chat_area.push_message(
             ChatMessageType::System,
-            format!("{} The model returned an empty response (all tokens consumed by thinking). Try a more specific question.", ICON_INFO)
+            format!("{} The model returned an empty response. Try rephrasing, or switch to a larger model.", ICON_INFO)
         );
     }
     tui.chat_area.clear_ai_buffer();

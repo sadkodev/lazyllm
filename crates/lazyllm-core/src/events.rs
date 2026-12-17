@@ -26,6 +26,8 @@ pub enum AppEvent {
     Paste(String),
     Mouse(crossterm::event::MouseEvent),
     LlmResponseChunk(String),
+    /// Reasoning text streamed on the model's thinking channel (not part of the answer).
+    LlmThinkingChunk(String),
     LlmResponseEnd { input_tokens: u32, output_tokens: u32 },
     StopSignal,
     SendMessage(String),
