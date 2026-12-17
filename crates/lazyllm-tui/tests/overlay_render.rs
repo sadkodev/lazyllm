@@ -145,3 +145,70 @@ fn text_popups_render_and_report_visible_rows() {
     let pos_prev = out.find("line 198").unwrap();
     assert!(pos_prev < pos_last, "newest line should be below older ones");
 }
+
+mod chrome {
+    use super::*;
+    use lazyllm_core::config::LinebarConfig;
+    use lazyllm_core::mode::AgentMode;
+    use lazyllm_tui::components::header::{CallStatus, HeaderData, HEADER_ROWS};
+    use lazyllm_tui::components::{Header, StatusBar, TuiMode};
+
+    fn header() -> Header {
+        Header {
+            data: HeaderData {
+                name: "LazyLLM".into(),
+                version: "0.9.15".into(),
+                model: "qwen3-coder:30b".into(),
+                agents_count: 3,
+                skills_count: 7,
+                mcp_count: 2,
+                status: CallStatus::Idle,
+                spinner_frame: 0,
+                nvim_connected: true,
+                active_agent: Some("reviewer".into()),
+                agent_mode: AgentMode::Build,
+            },
+            theme: Theme::default(),
+            icons: IconConfig::default(),
+            nvim_integration: true,
+        }
+    }
+
+    fn status_bar(hint: &str) -> StatusBar {
+        StatusBar {
+            mode: TuiMode::Insert,
+            hint: hint.into(),
+            session_id: "0123456789".into(),
+            pwd: "/mnt/nvme-1/labs/lazyllm/crates/lazyllm-tui".into(),
+            git_branch: "ui-overlays".into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            context_tokens: 45_400,
+            max_context_tokens: 128_000,
+            theme: Theme::default(),
+            config: LinebarConfig::default(),
+            icons: IconConfig::default(),
+            streaming_chars: 0,
+            is_streaming: false,
+            workspace: String::new(),
+        }
+    }
+
+    #[test]
+    fn header_and_status_bar_fit_on_wide_and_narrow_terminals() {
+        let h = header();
+        let sb = status_bar("Enter: Send | Shift+Enter: NewLine | Esc: Normal");
+        for w in [140u16, 80, 50] {
+            let out = screen(w, HEADER_ROWS + 6, |f, _| {
+                let a = f.area();
+                h.render(f, Rect { height: HEADER_ROWS, ..a });
+                sb.render(f, Rect { y: a.height - 1, height: 1, ..a });
+            });
+            let status_line = out.lines().last().unwrap();
+            assert!(status_line.contains("INSERT"), "{out}");
+            assert!(status_line.contains("45.4K/128.0K"), "{out}");
+            assert!(!status_line.contains("rust 1.85") && !status_line.contains("ID:"), "{out}");
+            assert!(out.lines().next().unwrap().contains("BUILD"), "{out}");
+        }
+    }
+}

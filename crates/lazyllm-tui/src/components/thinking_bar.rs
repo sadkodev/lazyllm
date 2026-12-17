@@ -183,8 +183,6 @@ impl ThinkingBar {
                         Style::default().fg(self.theme.warning()),
                     ));
                     spans.push(Span::styled(format!("({})", elapsed), Style::default().fg(self.theme.fg_dim())));
-                } else {
-                    spans.push(Span::styled("IDLE", Style::default().fg(self.theme.fg_dim())));
                 }
             }
             ModelState::Active => {
@@ -198,22 +196,9 @@ impl ThinkingBar {
                         Style::default().fg(self.theme.fg_dim()),
                     ));
                 }
-                if self.chunk_count > 0 {
-                    spans.push(Span::styled(
-                        format!(" {}chunks", self.chunk_count),
-                        Style::default().fg(self.theme.fg_dim()),
-                    ));
-                }
                 if let Some(rate) = self.render_rate() {
                     spans.push(Span::styled(
                         format!(" {}", rate),
-                        Style::default().fg(self.theme.fg_dim()),
-                    ));
-                }
-                if self.raw_bytes > self.visible_chars + 100 {
-                    let hidden_pct = ((self.raw_bytes - self.visible_chars) as f64 / self.raw_bytes as f64 * 100.0) as u8;
-                    spans.push(Span::styled(
-                        format!(" ~{}%thinking", hidden_pct),
                         Style::default().fg(self.theme.fg_dim()),
                     ));
                 }
@@ -285,9 +270,12 @@ impl ThinkingBar {
         f.render_widget(status_paragraph, chunks[0]);
 
         // Right side: hints or debug info
+        // Only offer "cancel" while there is something to cancel; general
+        // key hints live in the status bar.
         let right_text: &str = match self.debug_info {
             Some(ref debug) => debug,
-            None => "ESC: Cancel | TAB: Agent | Ctrl+Alt: Stdout",
+            None if self.is_active || self.tool_active => "Esc cancel ",
+            None => "",
         };
 
         let hints = Span::styled(right_text, Style::default().fg(self.theme.fg_dim()));

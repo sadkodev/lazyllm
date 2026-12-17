@@ -1,15 +1,25 @@
+//! Top bar: identity, agent mode, model and active agent on the left; only
+//! actionable state (errors, nvim link) on the right.
+//!
+//! Request progress lives in the thinking bar and counts (agents, skills,
+//! MCP) in their own popups, so the header shows each fact exactly once.
+
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
+use unicode_width::UnicodeWidthStr;
 
-use crate::icons::*;
+use crate::icons::ICON_LAZYLLM;
 use lazyllm_core::config::IconConfig;
 use lazyllm_core::mode::AgentMode;
 use lazyllm_core::theme::Theme;
+
+/// Rows used by the header: one content row plus a gradient rule.
+pub const HEADER_ROWS: u16 = 2;
 
 fn lerp_color(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> Color {
     Color::Rgb(
@@ -59,238 +69,209 @@ pub struct Header {
 }
 
 impl Header {
-    pub fn render(&self, f: &mut Frame, area: Rect) {
-        let accent = Theme::to_ratatui_color(self.theme.colors.foreground);
-        let bg = Theme::to_ratatui_color(self.theme.colors.background);
-
-        let (mode_label, mode_color) = match self.data.agent_mode {
-            AgentMode::None => ("CHAT", accent),
+    fn mode_badge(&self) -> (&'static str, Color) {
+        match self.data.agent_mode {
+            AgentMode::None => ("CHAT", self.theme.accent_primary()),
             AgentMode::Plan => ("PLAN", self.theme.fg_user()),
             AgentMode::Build => ("BUILD", self.theme.success()),
             AgentMode::Explore => ("EXPLORE", self.theme.warning()),
-        };
+        }
+    }
 
-        let content_height = area.height.saturating_sub(1);
-        let content_area = Rect {
-            x: area.x,
-            y: area.y,
-            width: area.width,
-            height: content_height,
-        };
+    pub fn render(&self, f: &mut Frame, area: Rect) {
+        if area.height == 0 {
+            return;
+        }
+        let theme = &self.theme;
+        let bg = theme.background();
+        let (mode_label, mode_color) = self.mode_badge();
+        let base = Style::default().bg(bg);
+        let dim = base.fg(theme.fg_dim());
 
-        let gradient_y = area.y + content_height;
-
-        let main_chunks = if self.nvim_integration {
-            Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(20),
-                    Constraint::Percentage(50),
-                    Constraint::Percentage(18),
-                    Constraint::Percentage(12),
-                ])
-                .split(content_area)
-        } else {
-            Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(22),
-                    Constraint::Percentage(58),
-                    Constraint::Percentage(20),
-                ])
-                .split(content_area)
-        };
-
-        // 1. APP IDENTITY + MODE BADGE
-        let app_title = vec![
-            Line::from(vec![
-                Span::styled(format!(" {} ", BANNER_1), Style::default().fg(accent)),
-                Span::styled(
-                    format!(" {} ", mode_label),
-                    Style::default()
-                        .fg(self.theme.background())
-                        .bg(mode_color)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]),
-            Line::from(vec![Span::styled(
-                format!("  v{}", self.data.version),
+        // Right side: only state the user can act on.
+        let mut right: Vec<Span> = Vec::new();
+        if let CallStatus::Error(_) = self.data.status {
+            right.push(Span::styled(
+                format!(" {}error ", self.icons.error),
                 Style::default()
-                    .fg(self.theme.fg_dim())
-                    .add_modifier(Modifier::DIM),
-            )]),
-        ];
-        f.render_widget(
-            Paragraph::new(app_title).alignment(Alignment::Left),
-            main_chunks[0],
-        );
-
-        // 2. WIDGETS PANEL
-        let widget_chunks = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Ratio(1, 4),
-                Constraint::Ratio(1, 4),
-                Constraint::Ratio(1, 4),
-                Constraint::Ratio(1, 4),
-            ])
-            .split(main_chunks[1]);
-
-        let agent_value = if let Some(ref name) = self.data.active_agent {
-            name.clone()
-        } else {
-            format!("{}", self.data.agents_count)
-        };
-        let agent_label = if self.data.active_agent.is_some() {
-            "agent"
-        } else {
-            "agents"
-        };
-        super::widget_cell::WidgetCell::new(&self.icons.agent, agent_value, agent_label)
-            .render(f, widget_chunks[0], &self.theme);
-        super::widget_cell::WidgetCell::new(
-            &self.icons.skill,
-            format!("{}", self.data.skills_count),
-            "skill",
-        )
-        .render(f, widget_chunks[1], &self.theme);
-        super::widget_cell::WidgetCell::new(
-            &self.icons.mcp,
-            format!("{}", self.data.mcp_count),
-            "mcp",
-        )
-        .render(f, widget_chunks[2], &self.theme);
-        super::widget_cell::WidgetCell::new(&self.icons.model, &self.data.model, "model")
-            .render(f, widget_chunks[3], &self.theme);
-
+                    .fg(bg)
+                    .bg(theme.error())
+                    .add_modifier(Modifier::BOLD),
+            ));
+            right.push(Span::styled(" d details ", dim));
+        }
         if self.nvim_integration {
-            // 3. NVIM CONNECTION PANEL
-            let (nvim_icon, nvim_text, nvim_color) = if self.data.nvim_connected {
-                (self.icons.nvim.as_str(), "NVIM", self.theme.success())
+            let (dot, color) = if self.data.nvim_connected {
+                ("\u{25cf}", theme.success())
             } else {
-                (self.icons.nvim.as_str(), "OFF", self.theme.error())
+                ("\u{25cb}", theme.fg_dim())
             };
+            right.push(Span::styled(format!(" {dot}"), base.fg(color)));
+            right.push(Span::styled(" nvim ", dim));
+        }
+        let right_w: usize = right.iter().map(|s| s.content.width()).sum();
 
-            let nvim_lines = vec![
-                Line::from(vec![
-                    Span::styled(format!("{} ", nvim_icon), Style::default().fg(nvim_color)),
-                    Span::styled(
-                        nvim_text,
-                        Style::default().fg(nvim_color).add_modifier(Modifier::BOLD),
-                    ),
-                ]),
-                Line::from(vec![Span::styled(
-                    "nvim",
-                    Style::default()
-                        .fg(self.theme.fg_dim())
-                        .add_modifier(Modifier::DIM),
-                )]),
-            ];
-            f.render_widget(
-                Paragraph::new(nvim_lines).alignment(Alignment::Center),
-                main_chunks[2],
-            );
+        // Left side: identity · mode · model · agent.
+        let mut left: Vec<Span> = vec![
+            Span::styled(
+                format!(" {}{} ", ICON_LAZYLLM, self.data.name.to_lowercase()),
+                base.fg(theme.accent_primary()).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} ", mode_label),
+                Style::default()
+                    .fg(bg)
+                    .bg(mode_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ", base),
+        ];
+        let fixed_w: usize = left.iter().map(|s| s.content.width()).sum();
 
-            // 4. STATUS PANEL
-            let (status_icon, status_text, status_color) = match &self.data.status {
-                CallStatus::Idle => (self.icons.ready.as_str(), "READY", self.theme.success()),
-                CallStatus::Active => {
-                    let frame = SPINNER_FRAMES[self.data.spinner_frame % SPINNER_FRAMES.len()];
-                    (frame, "CALLING", self.theme.warning())
-                }
-                CallStatus::Error(_) => (self.icons.error.as_str(), "ERROR", self.theme.error()),
-            };
+        let agent = self
+            .data
+            .active_agent
+            .as_deref()
+            .map(|a| format!("  {}{}", self.icons.agent, a))
+            .unwrap_or_default();
+        let model_prefix = format!("{}", self.icons.model);
+        let budget = (area.width as usize).saturating_sub(fixed_w + right_w + 1);
 
-            let status_lines = vec![
-                Line::from(vec![
-                    Span::styled(
-                        format!("{} ", status_icon),
-                        Style::default().fg(status_color),
-                    ),
-                    Span::styled(
-                        status_text,
-                        Style::default()
-                            .fg(status_color)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]),
-                Line::from(vec![Span::styled(
-                    "status",
-                    Style::default()
-                        .fg(self.theme.fg_dim())
-                        .add_modifier(Modifier::DIM),
-                )]),
-            ];
-            f.render_widget(
-                Paragraph::new(status_lines).alignment(Alignment::Right),
-                main_chunks[3],
-            );
+        // Drop the agent before truncating the model name.
+        let agent = if model_prefix.width() + self.data.model.width() + agent.width() <= budget {
+            agent
         } else {
-            // No NVIM panel — status goes in slot [2]
-            let (status_icon, status_text, status_color) = match &self.data.status {
-                CallStatus::Idle => (self.icons.ready.as_str(), "READY", self.theme.success()),
-                CallStatus::Active => {
-                    let frame = SPINNER_FRAMES[self.data.spinner_frame % SPINNER_FRAMES.len()];
-                    (frame, "CALLING", self.theme.warning())
-                }
-                CallStatus::Error(_) => (self.icons.error.as_str(), "ERROR", self.theme.error()),
-            };
-
-            let status_lines = vec![
-                Line::from(vec![
-                    Span::styled(
-                        format!("{} ", status_icon),
-                        Style::default().fg(status_color),
-                    ),
-                    Span::styled(
-                        status_text,
-                        Style::default()
-                            .fg(status_color)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]),
-                Line::from(vec![Span::styled(
-                    "status",
-                    Style::default()
-                        .fg(self.theme.fg_dim())
-                        .add_modifier(Modifier::DIM),
-                )]),
-            ];
-            f.render_widget(
-                Paragraph::new(status_lines).alignment(Alignment::Right),
-                main_chunks[2],
-            );
+            String::new()
+        };
+        let model_room = budget.saturating_sub(model_prefix.width() + agent.width());
+        left.push(Span::styled(model_prefix, base.fg(theme.fg_muted())));
+        left.push(Span::styled(
+            truncate_width(&self.data.model, model_room),
+            base.fg(theme.foreground()).add_modifier(Modifier::BOLD),
+        ));
+        if !agent.is_empty() {
+            left.push(Span::styled(agent, base.fg(theme.fg_muted())));
         }
 
-        // GRADIENT BOTTOM BORDER — mode_color → bg, left to right
+        let left_w: usize = left.iter().map(|s| s.content.width()).sum();
+        let gap = (area.width as usize).saturating_sub(left_w + right_w);
+        left.push(Span::styled(" ".repeat(gap), base));
+        left.extend(right);
+
+        f.render_widget(
+            Paragraph::new(Line::from(left)).style(base),
+            Rect { height: 1, ..area },
+        );
+
+        if area.height >= 2 {
+            self.render_rule(f, Rect { y: area.y + 1, height: 1, ..area }, mode_color, bg);
+        }
+    }
+
+    /// Thin rule fading from the mode colour into the background.
+    fn render_rule(&self, f: &mut Frame, area: Rect, from: Color, to: Color) {
         let width = area.width as usize;
-        let start_rgb = color_to_rgb(mode_color);
-        let end_rgb = color_to_rgb(bg);
+        if width == 0 {
+            return;
+        }
+        let (a, b) = (color_to_rgb(from), color_to_rgb(to));
         let steps = 8.min(width);
         let step_width = width / steps;
-        let mut spans: Vec<Span> = Vec::with_capacity(steps + 1);
+        let mut spans: Vec<Span> = Vec::with_capacity(steps);
         for i in 0..steps {
-            let t = i as f32 / (steps.saturating_sub(1)) as f32;
-            let c = lerp_color(start_rgb, end_rgb, t);
-            let char_count = if i < steps - 1 {
-                step_width
-            } else {
-                width - i * step_width
-            };
+            let t = i as f32 / (steps.saturating_sub(1)).max(1) as f32;
+            let n = if i < steps - 1 { step_width } else { width - i * step_width };
             spans.push(Span::styled(
-                "\u{2500}".repeat(char_count),
-                Style::default().fg(c),
+                "\u{2500}".repeat(n),
+                Style::default().fg(lerp_color(a, b, t)).bg(to),
             ));
         }
-        let gradient_line = Line::from(spans);
-        f.render_widget(
-            Paragraph::new(gradient_line),
-            Rect {
-                x: area.x,
-                y: gradient_y,
-                width: area.width,
-                height: 1,
+        f.render_widget(Paragraph::new(Line::from(spans)), area);
+    }
+}
+
+/// `s` cut to at most `max` display columns, with `…` when shortened.
+fn truncate_width(s: &str, max: usize) -> String {
+    if s.width() <= max {
+        return s.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for ch in s.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w + cw + 1 > max {
+            break;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn header(model: &str, agent: Option<&str>) -> Header {
+        Header {
+            data: HeaderData {
+                name: "LazyLLM".into(),
+                version: "0.0.0".into(),
+                model: model.into(),
+                agents_count: 3,
+                skills_count: 7,
+                mcp_count: 2,
+                status: CallStatus::Idle,
+                spinner_frame: 0,
+                nvim_connected: true,
+                active_agent: agent.map(String::from),
+                agent_mode: AgentMode::Build,
             },
-        );
+            theme: Theme::default(),
+            icons: IconConfig::default(),
+            nvim_integration: false,
+        }
+    }
+
+    fn row0(h: &Header, w: u16) -> String {
+        let mut term = Terminal::new(TestBackend::new(w, HEADER_ROWS)).unwrap();
+        term.draw(|f| h.render(f, f.area())).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..w).map(|x| buf[(x, 0)].symbol().to_string()).collect()
+    }
+
+    #[test]
+    fn shows_mode_model_and_agent_but_no_counts_or_version() {
+        let out = row0(&header("qwen3-coder:30b", Some("reviewer")), 100);
+        assert!(out.contains("BUILD") && out.contains("qwen3-coder:30b") && out.contains("reviewer"), "{out}");
+        assert!(!out.contains("0.0.0") && !out.contains("READY") && !out.contains("skill"), "{out}");
+    }
+
+    #[test]
+    fn narrow_terminal_drops_agent_then_truncates_model() {
+        let out = row0(&header("a-very-long-model-name:70b-instruct", Some("reviewer")), 40);
+        assert!(!out.contains("reviewer"), "{out}");
+        assert!(out.contains('…'), "{out}");
+        assert!(out.contains("BUILD"), "{out}");
+    }
+
+    #[test]
+    fn error_state_is_shown_on_the_right() {
+        let mut h = header("m", None);
+        h.data.status = CallStatus::Error("boom".into());
+        let out = row0(&h, 80);
+        assert!(out.contains("error") && out.contains("d details"), "{out}");
+    }
+
+    #[test]
+    fn truncate_width_respects_columns() {
+        assert_eq!(truncate_width("abcdef", 10), "abcdef");
+        assert_eq!(truncate_width("abcdef", 4), "abc…");
+        assert_eq!(truncate_width("abcdef", 0), "");
     }
 }

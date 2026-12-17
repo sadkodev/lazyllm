@@ -844,7 +844,7 @@ impl Default for LinebarConfig {
         Self {
             left: vec!["mode".into(), "pwd".into(), "git".into()],
             center: vec!["hints".into()],
-            right: vec!["tokens".into(), "session".into()],
+            right: vec!["tokens".into()],
         }
     }
 }

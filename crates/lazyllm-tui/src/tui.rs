@@ -414,8 +414,9 @@ impl Tui {
             match &self.current_view {
                 View::Normal | View::Settings | View::Watch | View::Search => {}
                 View::Help => {
+                    let title = format!("Help · v{}", self.header.data.version);
                     popup_rows = LayoutManager::render_text_popup(
-                        f, region, "Help", Self::get_help_text(), self.popup_scroll, theme,
+                        f, region, &title, Self::get_help_text(), self.popup_scroll, theme,
                     );
                 }
                 View::Explanation => {

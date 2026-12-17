@@ -38,7 +38,7 @@ impl LayoutManager {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3),                           // Header
+                Constraint::Length(super::header::HEADER_ROWS),  // Header
                 Constraint::Min(1),                              // Chat
                 Constraint::Length(pipeline_rows),               // Agent pipeline
                 Constraint::Length(1),                           // Thinking bar
