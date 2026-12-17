@@ -3,9 +3,8 @@ use lazyllm_core::theme::Theme;
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    widgets::{Block, Borders, Clear, List, ListItem},
+    layout::Rect,
+    text::{Line, Span},
 };
 
 pub struct ActionItem {
@@ -30,10 +29,16 @@ impl ActionMenu {
     }
 
     pub fn next(&mut self) {
+        if self.items.is_empty() {
+            return;
+        }
         self.selected_idx = (self.selected_idx + 1) % self.items.len();
     }
 
     pub fn prev(&mut self) {
+        if self.items.is_empty() {
+            return;
+        }
         if self.selected_idx == 0 {
             self.selected_idx = self.items.len() - 1;
         } else {
@@ -45,36 +50,29 @@ impl ActionMenu {
         self.items.get(self.selected_idx)
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect, icons: &IconConfig, input_rows: u16, theme: &Theme) {
-        let inner = super::popup::PopupFrame::new(&self.title)
-            .with_hint(" jk: Navigate | Enter: Select | Esc: Close ")
-            .render(f, area, input_rows, theme);
+    pub fn render(&self, f: &mut Frame, region: Rect, _icons: &IconConfig, theme: &Theme) {
+        use super::popup::{PopupFrame, PopupSize, SelectList, style};
 
-        let items: Vec<ListItem> = self
+        let inner = PopupFrame::new(&self.title)
+            .size(PopupSize::Small)
+            .content_rows(self.items.len().min(12) as u16)
+            .with_hint("j/k move · Enter select · Esc close")
+            .render(f, region, theme);
+
+        let label_w = self.items.iter().map(|i| i.label.chars().count()).max().unwrap_or(0);
+        let rows: Vec<Line> = self
             .items
             .iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let style = if i == self.selected_idx {
-                    Style::default()
-                        .bg(theme.popup_bg())
-                        .fg(theme.fg_bold())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.fg_muted()).bg(theme.popup_bg())
-                };
-
-                ListItem::new(format!(
-                    " {}  {:<10}  •  {}",
-                    icons.cursor, item.label, item.description
-                ))
-                .style(style)
+            .map(|item| {
+                Line::from(vec![
+                    Span::raw(format!("{:<label_w$}", item.label)),
+                    Span::styled(format!("  {}", item.description), style::dim(theme)),
+                ])
             })
             .collect();
 
-        let list = List::new(items)
-            .style(Style::default().bg(theme.popup_bg()));
-
-        f.render_widget(list, inner);
+        SelectList::new(rows)
+            .selected(Some(self.selected_idx))
+            .render(f, inner, theme);
     }
 }

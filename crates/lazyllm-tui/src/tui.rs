@@ -91,6 +91,8 @@ pub struct Tui {
     pub(crate) needs_redraw: bool,
     /// Number of ticks since start (100 ms each); used to throttle slow refreshes.
     pub(crate) tick_count: u64,
+    /// Visible content rows of the last text popup (for scroll bounds).
+    pub(crate) popup_rows: u16,
 }
 
 #[allow(dead_code)]
@@ -265,6 +267,7 @@ impl Tui {
             permission_bar: None,
             needs_redraw: true,
             tick_count: 0,
+            popup_rows: 0,
         })
     }
     fn load_master_prompt() -> String {
@@ -392,268 +395,70 @@ impl Tui {
         self.terminal_manager.shutdown()
     }
 
+    /// Draw one frame: the base UI exactly once, then the active overlay.
     fn render(&mut self) -> io::Result<()> {
-        let current_view = &self.current_view;
-        let input_area = &mut self.input_area;
-        let chat_area = &mut self.chat_area;
-        let header = &self.header;
-        let status_bar = &self.status_bar;
-        let thinking_bar = &mut self.thinking_bar;
-
+        let mut popup_rows = self.popup_rows;
         self.terminal_manager.terminal_mut().draw(|f| {
-            let chat_width = f.area().width;
-            match current_view {
-                View::Normal | View::Settings => {
-                    LayoutManager::render_main_ui(
-                        f,
-                        input_area,
-                        chat_area,
-                        header,
-                        status_bar,
-                        thinking_bar,
-                        chat_width,
-                    );
-                    // Render agent pipeline status if active
-                    if self.agent_status.is_active {
-                        let area = ratatui::layout::Rect {
-                            x: 0,
-                            y: f.area().height - 4,
-                            width: f.area().width,
-                            height: 1,
-                        };
-                        self.agent_status.render(f, area);
-                    }
-                }
+            let areas = LayoutManager::render_main_ui(
+                f,
+                &mut self.input_area,
+                &mut self.chat_area,
+                &self.header,
+                &self.status_bar,
+                &mut self.thinking_bar,
+                &self.agent_status,
+            );
+            let region = areas.overlay;
+            let theme = &self.status_bar.theme;
+
+            match &self.current_view {
+                View::Normal | View::Settings | View::Watch | View::Search => {}
                 View::Help => {
-                    {
-                        let input_rows = input_area.desired_height() + 3;
-                        LayoutManager::render_help_screen(f, Self::get_help_text(), input_rows, self.popup_scroll, &self.status_bar.theme);
-                    }
+                    popup_rows = LayoutManager::render_text_popup(
+                        f, region, "Help", Self::get_help_text(), self.popup_scroll, theme,
+                    );
                 }
-                View::WithPopup(popup_type) => {
-                    if popup_type == "model_picker" {
-                        LayoutManager::render_main_ui(
-                            f,
-                            input_area,
-                            chat_area,
-                            header,
-                            status_bar,
-                            thinking_bar,
-                            chat_width,
-                        );
-                        let input_rows = input_area.desired_height() + 3;
-                        self.model_picker.render(f, f.area(), input_rows, &self.status_bar.theme);
-                    } else if popup_type == "action_menu" {
-                        LayoutManager::render_main_ui(
-                            f,
-                            input_area,
-                            chat_area,
-                            header,
-                            status_bar,
-                            thinking_bar,
-                            chat_width,
-                        );
-                        self.action_menu
-                            .render(f, f.area(), &self.global_config.ui.icons, input_area.desired_height() + 3, &self.status_bar.theme);
-                    } else if popup_type == "search" {
-                        LayoutManager::render_main_ui(
-                            f,
-                            input_area,
-                            chat_area,
-                            header,
-                            status_bar,
-                            thinking_bar,
-                            chat_width,
-                        );
-                    } else if popup_type == "explanation" {
-                        LayoutManager::render_secondary_view(
-                            f,
-                            input_area,
-                            chat_area,
-                            header,
-                            status_bar,
-                            thinking_bar,
-                            " AI Explanation (Parallel) ",
-                            &self.explanation_buffer,
-                            self.popup_scroll,
-                        &self.status_bar.theme,
-                        );
-                    } else if popup_type == "sessions" {
-                        LayoutManager::render_main_ui(
-                            f,
-                            input_area,
-                            chat_area,
-                            header,
-                            status_bar,
-                            thinking_bar,
-                            chat_width,
-                        );
-                        self.session_picker
-                            .render(f, f.area(), &self.status_bar.theme, input_area.desired_height() + 3);
-                    } else if popup_type == "mcp_list" {
-                        LayoutManager::render_main_ui(
-                            f,
-                            input_area,
-                            chat_area,
-                            header,
-                            status_bar,
-                            thinking_bar,
-                            chat_width,
-                        );
-                        self.mcp_picker.render(f, f.area(), &self.status_bar.theme, input_area.desired_height() + 3);
-                    } else {
-                        LayoutManager::render_secondary_view(
-                            f,
-                            input_area,
-                            chat_area,
-                            header,
-                            status_bar,
-                            thinking_bar,
-                            "Info",
-                            &popup_type,
-                            self.popup_scroll,
-                        &self.status_bar.theme,
-                        );
-                    }
+                View::Explanation => {
+                    popup_rows = LayoutManager::render_text_popup(
+                        f, region, "AI Explanation", &self.explanation_buffer, self.popup_scroll, theme,
+                    );
                 }
                 View::Secondary(title, content) => {
-                    LayoutManager::render_secondary_view(
-                        f,
-                        input_area,
-                        chat_area,
-                        header,
-                        status_bar,
-                        thinking_bar,
-                        &title,
-                        &content,
-                        self.popup_scroll,
-                    &self.status_bar.theme,
+                    popup_rows = LayoutManager::render_text_popup(
+                        f, region, title.trim(), content, self.popup_scroll, theme,
                     );
-                }
-                View::SessionList => {
-                    LayoutManager::render_main_ui(
-                        f,
-                        input_area,
-                        chat_area,
-                        header,
-                        status_bar,
-                        thinking_bar,
-                        chat_width,
-                    );
-                    self.session_picker
-                        .render(f, f.area(), &self.status_bar.theme, input_area.desired_height() + 3);
                 }
                 View::Shell(content) => {
-                    LayoutManager::render_secondary_view(
-                        f,
-                        input_area,
-                        chat_area,
-                        header,
-                        status_bar,
-                        thinking_bar,
-                        " Interactive Shell Output ",
-                        &content,
-                        self.popup_scroll,
-                    &self.status_bar.theme,
+                    popup_rows = LayoutManager::render_text_popup(
+                        f, region, "Shell Output", content, self.popup_scroll, theme,
                     );
                 }
-                View::Watch => {
-                    LayoutManager::render_main_ui(
-                        f,
-                        input_area,
-                        chat_area,
-                        header,
-                        status_bar,
-                        thinking_bar,
-                        chat_width,
-                    );
+                View::ModelPicker => self.model_picker.render(f, region, theme),
+                View::ActionMenu => {
+                    self.action_menu.render(f, region, &self.global_config.ui.icons, theme)
                 }
-                View::ConfirmAction(tool_name) => {
-                    LayoutManager::render_main_ui(
-                        f,
-                        input_area,
-                        chat_area,
-                        header,
-                        status_bar,
-                        thinking_bar,
-                        chat_width,
-                    );
-                    let input_rows = input_area.desired_height() + 3;
-                    LayoutManager::render_confirmation_popup(
-                        f,
-                        self.pending_tool_input.as_ref(),
-                        &tool_name,
-                        f.area(),
-                        input_rows,
-                        &self.status_bar.theme,
-                    );
-                }
-                View::PermissionPrompt => {
-                    LayoutManager::render_main_ui(
-                        f,
-                        input_area,
-                        chat_area,
-                        header,
-                        status_bar,
-                        thinking_bar,
-                        chat_width,
-                    );
-                    if let Some(ref perm_bar) = self.permission_bar {
-                        let input_rows = input_area.desired_height() + 3;
-                        perm_bar.render(f, f.area(), input_rows, &self.status_bar.theme);
-                    }
-                }
+                View::McpList => self.mcp_picker.render(f, region, theme),
+                View::SessionList => self.session_picker.render(f, region, theme),
                 View::ShortcutEditor => {
-                    LayoutManager::render_main_ui(
-                        f,
-                        input_area,
-                        chat_area,
-                        header,
-                        status_bar,
-                        thinking_bar,
-                        chat_width,
-                    );
                     let mode = self.shortcut_picker.current_mode;
-                    let bindings = input_area.shortcut_engine.all_bindings_for_mode(mode);
-                    self.shortcut_picker.render(
-                        f,
-                        f.area(),
-                        &self.status_bar.theme,
-                        &self.status_bar.icons,
-                        &bindings,
-                        input_area.desired_height() + 3,
-                    );
+                    let bindings = self.input_area.shortcut_engine.all_bindings_for_mode(mode);
+                    self.shortcut_picker.render(f, region, theme, &self.status_bar.icons, &bindings);
                 }
                 View::AgentActionPopup => {
-                    LayoutManager::render_agent_action_popup(
-                        f,
-                        input_area,
-                        chat_area,
-                        header,
-                        status_bar,
-                        thinking_bar,
-                        &self.agent_action_buffer,
-                    &self.status_bar.theme,
-                    );
+                    LayoutManager::render_agent_action_popup(f, region, &self.agent_action_buffer, theme)
                 }
-                View::QuitConfirm => {
-                    LayoutManager::render_main_ui(
-                        f, input_area, chat_area, header, status_bar, thinking_bar,
-                        chat_width,
-                    );
-                    {
-                        let input_rows = input_area.desired_height() + 3;
-                        let inner = crate::components::popup::PopupFrame::new("Quit LazyLLM?")
-                            .with_hint(" [y] Yes, quit | [n/Esc] Cancel ")
-                            .render(f, f.area(), input_rows, &self.status_bar.theme);
-                        let question = ratatui::widgets::Paragraph::new("Are you sure you want to quit?")
-                            .alignment(ratatui::layout::Alignment::Center)
-                            .style(ratatui::style::Style::default().fg(self.status_bar.theme.foreground()).bg(self.status_bar.theme.popup_bg()));
-                        f.render_widget(question, inner);
+                View::ConfirmAction(tool_name) => LayoutManager::render_confirmation_popup(
+                    f, region, self.pending_tool_input.as_ref(), tool_name, theme,
+                ),
+                View::PermissionPrompt => {
+                    if let Some(ref perm_bar) = self.permission_bar {
+                        perm_bar.render(f, region, theme);
                     }
                 }
+                View::QuitConfirm => LayoutManager::render_quit_popup(f, region, theme),
             }
         })?;
+        self.popup_rows = popup_rows;
         Ok(())
     }
 
@@ -685,8 +490,8 @@ impl Tui {
     pub(crate) async fn open_sessions_popup(&mut self) {
         match self.session_ctrl.open_sessions_popup().await {
             Ok(sessions) => {
-                self.session_ctrl.picker.set_sessions(sessions);
-                self.current_view = View::WithPopup("sessions".to_string());
+                self.session_picker.set_sessions(sessions);
+                self.current_view = View::SessionList;
             }
             Err(e) => {
                 self.chat_area.push_message(
@@ -908,7 +713,10 @@ impl Tui {
             }
             (View::Normal, TuiMode::Command) => "Enter: Execute | Esc: Cancel".to_string(),
             (View::Help, _) => "Esc: Back to Normal".to_string(),
-            (View::WithPopup(_), _) => "Enter/Esc: Close".to_string(),
+            (
+                View::ModelPicker | View::ActionMenu | View::McpList | View::Explanation,
+                _,
+            ) => "Enter/Esc: Close".to_string(),
             (View::PermissionPrompt, _) => {
                 "[y] Allow once | [a] Always allow | [n] Never | [Esc] Deny once".to_string()
             }
@@ -923,7 +731,7 @@ impl Tui {
         let mut hint_text = hint_text;
         // Sync agent mode to header
         self.header.data.agent_mode = self.input_area.agent_mode();
-        if matches!(&self.current_view, View::WithPopup(p) if p == "model_picker") {
+        if self.current_view == View::ModelPicker {
             hint_text = format!(
                 "{} | Enter: Select | Esc: Normal",
                 self.input_area
@@ -934,7 +742,7 @@ impl Tui {
                     .clone()
             );
         } else if matches!(&self.current_view, View::SessionList)
-            || matches!(&self.current_view, View::WithPopup(p) if p == "sessions")
+            || false
         {
             hint_text =
                 "↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close".to_string();

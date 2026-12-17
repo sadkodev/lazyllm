@@ -6,9 +6,11 @@ use lazyllm_core::theme::Theme;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
+    text::{Line, Span},
+    widgets::Paragraph,
 };
+
+use super::popup::{PopupFrame, PopupSize, SelectList, render_empty, style};
 use std::collections::HashMap;
 
 pub struct ModelPicker {
@@ -38,51 +40,52 @@ impl ModelPicker {
         self.providers.insert(provider, models);
     }
 
-    pub fn render(&mut self, f: &mut Frame, area: Rect, input_rows: u16, theme: &Theme) {
-        if area.height < 10 || area.width < 30 {
-            return;
-        }
+    pub fn render(&mut self, f: &mut Frame, region: Rect, theme: &Theme) {
+        let tallest = self
+            .providers
+            .values()
+            .map(Vec::len)
+            .chain(std::iter::once(self.provider_order.len()))
+            .max()
+            .unwrap_or(0);
+        let inner = PopupFrame::new("Models")
+            .size(PopupSize::Medium)
+            .content_rows(tallest.max(4) as u16 + 1)
+            .with_hint("Tab/h/l switch column · j/k move · Enter select · Esc close")
+            .render(f, region, theme);
 
-        let inner = super::popup::PopupFrame::new("Model Picker")
-            .with_hint(" Tab/hl: Switch Side | jk: Navigate | Enter: Select | Esc: Close ")
-            .render(f, area, input_rows, theme);
-
-        let chunks = Layout::default()
+        let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage(40), // Providers
-                Constraint::Percentage(60), // Models
-            ])
+            .constraints([Constraint::Length(18), Constraint::Length(1), Constraint::Min(10)])
             .split(inner);
 
-        // 1. RENDER PROVIDERS
-        let provider_items: Vec<ListItem> = self
+        // Column headers + lists.
+        let section = |title: String, area: Rect| {
+            let rows = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(1), Constraint::Min(1)])
+                .split(area);
+            (title, rows[0], rows[1])
+        };
+
+        // 1. Providers
+        let (title, head, body) = section("PROVIDER".to_string(), cols[0]);
+        f.render_widget(Paragraph::new(title).style(style::dim(theme)), head);
+        let provider_rows: Vec<Line> = self
             .provider_order
             .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let style = if !self.is_selecting_model && i == self.selected_provider_idx {
-                    Style::default()
-                        .fg(theme.fg_bold())
-                        .add_modifier(Modifier::BOLD)
-                        .bg(theme.bg_selection())
-                } else if i == self.selected_provider_idx {
-                    Style::default()
-                        .fg(theme.fg_bold())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.fg_muted())
-                };
-                ListItem::new(format!(" - {}", p)).style(style)
-            })
+            .map(|p| Line::from(p.to_string()))
             .collect();
+        SelectList::new(provider_rows)
+            .selected(Some(self.selected_provider_idx))
+            .focused(!self.is_selecting_model)
+            .render(f, body, theme);
 
-        let provider_list = List::new(provider_items)
-            .block(Block::default().borders(Borders::ALL).title(" Providers "))
-            .highlight_symbol(crate::icons::ICON_CURSOR);
-        f.render_widget(provider_list, chunks[0]);
+        // Column divider
+        let divider: Vec<Line> = (0..cols[1].height).map(|_| Line::from("\u{2502}")).collect();
+        f.render_widget(Paragraph::new(divider).style(style::border(theme)), cols[1]);
 
-        // 2. RENDER MODELS
+        // 2. Models of the selected provider
         let current_provider = &self.provider_order[self.selected_provider_idx];
         let models: &[ModelInfo] = self
             .providers
@@ -90,47 +93,33 @@ impl ModelPicker {
             .map(Vec::as_slice)
             .unwrap_or(&[]);
 
-        let model_items: Vec<ListItem> = models
+        let (title, head, body) = section(format!("MODELS · {}", models.len()), cols[2]);
+        let body = Rect { x: body.x + 1, width: body.width.saturating_sub(1), ..body };
+        let head = Rect { x: head.x + 1, width: head.width.saturating_sub(1), ..head };
+        f.render_widget(Paragraph::new(title).style(style::dim(theme)), head);
+
+        if models.is_empty() {
+            render_empty(f, body, "No models found for this provider", theme);
+            return;
+        }
+        let model_rows: Vec<Line> = models
             .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let style = if self.is_selecting_model && i == self.selected_model_idx {
-                    Style::default()
-                        .bg(theme.bg_cursor())
-                        .fg(theme.foreground())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.foreground())
+            .map(|m| {
+                let ctx = match m.context_length {
+                    Some(len) if len >= 1_000_000 => format!("{}M", len / 1_000_000),
+                    Some(len) if len >= 1_000 => format!("{}k", len / 1_000),
+                    Some(len) => len.to_string(),
+                    None => String::new(),
                 };
-
-                let ctx_info = match m.context_length {
-                    Some(len) => {
-                        if len >= 1000000 {
-                            format!(" [{}M ctx]", len / 1000000)
-                        } else if len >= 1000 {
-                            format!(" [{}k ctx]", len / 1000)
-                        } else {
-                            format!(" [{} ctx]", len)
-                        }
-                    }
-                    None => "".to_string(),
-                };
-
-                ListItem::new(format!(" * {} {}", m.name, ctx_info)).style(style)
+                Line::from(vec![
+                    Span::raw(m.name.clone()),
+                    Span::styled(if ctx.is_empty() { String::new() } else { format!("  {ctx} ctx") }, style::dim(theme)),
+                ])
             })
             .collect();
-
-        let model_title = format!(" Models: {} ", current_provider);
-        let model_list =
-            List::new(model_items).block(Block::default().borders(Borders::ALL).title(model_title));
-        f.render_widget(model_list, chunks[1]);
-
-        // 3. FOOTER HINT
-        super::footer_hint::render_footer_hint(
-            f, area, inner,
-            " Tab / hl: Switch Side | jk: Navigate | Enter: Select | Esc: Close ",
-            theme.fg_dim(),
-        );
+        SelectList::new(model_rows)
+            .selected(self.is_selecting_model.then_some(self.selected_model_idx))
+            .render(f, body, theme);
     }
 
     pub fn next_provider(&mut self) {

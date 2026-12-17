@@ -32,7 +32,7 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
             handle_mcp_list(tui, items).await
         }
         AppEvent::OpenModelPicker => {
-            tui.current_view = View::WithPopup("model_picker".to_string());
+            tui.current_view = View::ModelPicker;
             Ok(false)
         }
         AppEvent::OpenSessions => {
@@ -76,12 +76,12 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
         AppEvent::OpenSearch => {
             tui.chat_area.set_search_query(None);
             tui.input_area.search_buffer = Some(String::new());
-            tui.current_view = View::WithPopup("search".to_string());
+            tui.current_view = View::Search;
             Ok(false)
         }
         AppEvent::OpenActionMenu => {
             if tui.chat_area.cursor_y.is_some() {
-                tui.current_view = View::WithPopup("action_menu".to_string());
+                tui.current_view = View::ActionMenu;
             }
             Ok(false)
         }
@@ -205,7 +205,7 @@ async fn handle_mcp_list(tui: &mut Tui, items: Vec<lazyllm_core::events::McpServ
         items
     };
     tui.mcp_picker.set_servers(servers);
-    tui.current_view = View::WithPopup("mcp_list".to_string());
+    tui.current_view = View::McpList;
     Ok(false)
 }
 

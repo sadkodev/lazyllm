@@ -7,10 +7,11 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
+    widgets::Paragraph,
 };
+
+use super::popup::{PopupFrame, PopupSize, SelectList, style};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerState {
@@ -117,105 +118,67 @@ impl ShortcutPicker {
     pub fn render(
         &mut self,
         f: &mut Frame,
-        area: Rect,
+        region: Rect,
         theme: &Theme,
-        icons: &IconConfig,
+        _icons: &IconConfig,
         bindings: &[(ShortcutAction, String)],
-        input_rows: u16,
     ) {
-        let hint_text = match &self.state {
-            PickerState::Browsing => {
-                if let Some(err) = &self.error_message {
-                    format!(" {} ", err)
-                } else {
-                    " ↑↓: Navigate | Tab: Mode | Enter: Rebind | Esc: Close ".to_string()
-                }
-            }
-            PickerState::Capturing { .. } => {
-                " Press new key... | Esc: Cancel ".to_string()
-            }
+        let hint_text: String = match &self.state {
+            PickerState::Browsing => match &self.error_message {
+                Some(err) => err.clone(),
+                None => "j/k move · Tab mode · Enter rebind · Esc close".to_string(),
+            },
+            PickerState::Capturing { .. } => "Press the new key… · Esc cancel".to_string(),
         };
 
-        let inner = super::popup::PopupFrame::new("Shortcuts")
+        let inner = PopupFrame::new("Shortcuts")
+            .size(PopupSize::Medium)
+            .content_rows(self.actions.len() as u16 + 2)
             .with_hint(&hint_text)
-            .render(f, area, input_rows, theme);
-
-        let accent = Theme::to_ratatui_color(theme.colors.accent_primary);
-        let selection_bg = theme.bg_cursor();
+            .render(f, region, theme);
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(3),
-                Constraint::Min(1),
-            ])
+            .constraints([Constraint::Length(2), Constraint::Min(1)])
             .split(inner);
 
-        let mode_area = chunks[0];
-        let list_area = chunks[1];
-
         // Mode tabs
-        let mode_tabs: Vec<Span> = self.mode_labels.iter().enumerate().flat_map(|(i, (mode, label))| {
-            let is_active = *mode == self.current_mode;
-            let style = if is_active {
-                Style::default().fg(accent).bg(selection_bg).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.fg_dim()).bg(theme.popup_bg())
-            };
-            let tab = Span::styled(format!(" {} ", label), style);
-            let sep = if i < self.mode_labels.len() - 1 {
-                Span::styled(" │ ", Style::default().fg(theme.fg_dim()).bg(theme.popup_bg()))
-            } else {
-                Span::styled(" ", Style::default().bg(theme.popup_bg()))
-            };
-            vec![tab, sep]
-        }).collect();
-
-        f.render_widget(
-            Paragraph::new(Line::from(mode_tabs))
-                .style(Style::default().bg(theme.popup_bg())),
-            mode_area,
-        );
+        let mut tabs: Vec<Span> = Vec::with_capacity(self.mode_labels.len() * 2);
+        for (i, (mode, label)) in self.mode_labels.iter().enumerate() {
+            if i > 0 {
+                tabs.push(Span::styled("  ", style::dim(theme)));
+            }
+            let st = if *mode == self.current_mode { style::selected(theme) } else { style::dim(theme) };
+            tabs.push(Span::styled(format!(" {} ", label), st));
+        }
+        f.render_widget(Paragraph::new(Line::from(tabs)).style(style::base(theme)), chunks[0]);
 
         // Action list
-        let items: Vec<ListItem> = self.actions.iter().enumerate().map(|(i, action)| {
-            let is_selected = i == self.selected_idx;
-            let binding = bindings.iter()
-                .find(|(a, _)| *a == *action)
-                .map(|(_, b)| b.clone())
-                .unwrap_or_else(|| "—".to_string());
-
-            let action_style = if is_selected {
-                Style::default().fg(theme.foreground()).bg(selection_bg).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.fg_muted()).bg(theme.popup_bg())
-            };
-
-            let binding_style = if is_selected {
-                Style::default().fg(accent).bg(selection_bg).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.fg_bold()).bg(theme.popup_bg())
-            };
-
-            let desc_style = if is_selected {
-                Style::default().fg(theme.fg_dim()).bg(selection_bg)
-            } else {
-                Style::default().fg(theme.fg_dim()).bg(theme.popup_bg())
-            };
-
-            let spans = vec![
-                Span::styled(if is_selected { format!(" {} ", icons.cursor) } else { "   ".to_string() }, action_style),
-                Span::styled(format!("{:<17}", action.label()), action_style),
-                Span::styled(format!(" {:>16}", binding), binding_style),
-                Span::styled("  │ ".to_string(), desc_style),
-                Span::styled(action.description().to_string(), desc_style),
-            ];
-            ListItem::new(Line::from(spans))
-        }).collect();
-
-        let list = List::new(items)
-            .style(Style::default().bg(theme.popup_bg()));
-        f.render_widget(list, list_area);
+        let capturing = matches!(self.state, PickerState::Capturing { .. });
+        let rows: Vec<Line> = self
+            .actions
+            .iter()
+            .enumerate()
+            .map(|(i, action)| {
+                let binding = if capturing && i == self.selected_idx {
+                    "…".to_string()
+                } else {
+                    bindings
+                        .iter()
+                        .find(|(a, _)| *a == *action)
+                        .map(|(_, b)| b.clone())
+                        .unwrap_or_else(|| "—".to_string())
+                };
+                Line::from(vec![
+                    Span::raw(format!("{:<18}", action.label())),
+                    Span::styled(format!("{:>14}", binding), style::accent(theme)),
+                    Span::styled(format!("   {}", action.description()), style::dim(theme)),
+                ])
+            })
+            .collect();
+        SelectList::new(rows)
+            .selected(Some(self.selected_idx))
+            .render(f, chunks[1], theme);
     }
 }
 

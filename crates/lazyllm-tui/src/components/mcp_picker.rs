@@ -3,11 +3,12 @@ use lazyllm_core::theme::Theme;
 
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    layout::Rect,
     text::{Line, Span, Text},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
+    widgets::Paragraph,
 };
+
+use super::popup::{PopupFrame, PopupSize, style};
 
 pub struct McpPicker {
     pub servers: Vec<McpServerItem>,
@@ -22,10 +23,15 @@ impl McpPicker {
         self.servers = servers;
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect, theme: &Theme, input_rows: u16) {
-        let inner = super::popup::PopupFrame::new("MCP Servers")
-            .with_hint(" Esc: Close | /mcp update: Reconnect ")
-            .render(f, area, input_rows, theme);
+    pub fn render(&self, f: &mut Frame, region: Rect, theme: &Theme) {
+        let connected = self.servers.iter().filter(|s| s.connected).count();
+        let title = format!("MCP Servers · {}/{} connected", connected, self.servers.len());
+        let rows = if self.servers.is_empty() { 10 } else { self.servers.len() as u16 };
+        let inner = PopupFrame::new(&title)
+            .size(PopupSize::Medium)
+            .content_rows(rows)
+            .with_hint("/mcp update reconnect · Esc close")
+            .render(f, region, theme);
 
         if self.servers.is_empty() {
             self.render_empty(f, inner, theme);
@@ -35,111 +41,47 @@ impl McpPicker {
     }
 
     fn render_empty(&self, f: &mut Frame, inner: Rect, theme: &Theme) {
-
+        let code = |t: &'static str| Line::from(Span::styled(t, style::muted(theme)));
         let text = Text::from(vec![
-            Line::from(vec![
-                Span::styled("No MCP servers configured.", Style::default().fg(theme.fg_bold())),
-            ]),
+            Line::from(Span::styled("No MCP servers configured.", style::accent(theme))),
             Line::from(""),
-            Line::from(vec![
-                Span::styled("Add to ~/.config/lazyllm/lazyllm.toml:", Style::default().fg(theme.foreground())),
-            ]),
+            Line::from(Span::styled("Add to ~/.config/lazyllm/lazyllm.toml:", style::base(theme))),
             Line::from(""),
-            Line::from(vec![
-                Span::styled("[mcp]", Style::default().fg(theme.success())),
-            ]),
-            Line::from(vec![
-                Span::styled("[[mcp.servers]]", Style::default().fg(theme.success())),
-            ]),
-            Line::from(vec![
-                Span::styled("name = \"my-server\"", Style::default().fg(theme.fg_dim())),
-            ]),
-            Line::from(vec![
-                Span::styled("transport = \"http\"", Style::default().fg(theme.fg_dim())),
-            ]),
-            Line::from(vec![
-                Span::styled("url = \"http://localhost:3000/mcp\"", Style::default().fg(theme.fg_dim())),
-            ]),
+            code("[[mcp.servers]]"),
+            code("name = \"my-server\""),
+            code("transport = \"http\""),
+            code("url = \"http://localhost:3000/mcp\""),
             Line::from(""),
-            Line::from(vec![
-                Span::styled("Supported transports: http, sse, ws, stdio", Style::default().fg(theme.fg_dim())),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled(" Esc: Close ", Style::default().fg(theme.fg_bold())),
-            ]),
+            Line::from(Span::styled("Transports: http, sse, ws, stdio", style::dim(theme))),
         ]);
-
-        f.render_widget(
-            Paragraph::new(text).alignment(Alignment::Left),
-            inner,
-        );
+        f.render_widget(Paragraph::new(text).style(style::base(theme)), inner);
     }
 
     fn render_server_list(&self, f: &mut Frame, inner: Rect, theme: &Theme) {
-        let total_connected = self.servers.iter().filter(|s| s.connected).count();
-        let title = Line::from(format!(
-            " MCP Servers ({}/{} connected) ",
-            total_connected,
-            self.servers.len()
-        ))
-        .style(Style::default().fg(theme.fg_user()).add_modifier(Modifier::BOLD));
-
-        let items: Vec<ListItem> = self
+        let name_w = self.servers.iter().map(|s| s.name.chars().count()).max().unwrap_or(0).min(24);
+        let lines: Vec<Line> = self
             .servers
             .iter()
             .map(|s| {
-                let status = if s.connected {
-                    Span::styled(" connected ", Style::default().fg(theme.success()))
+                let (dot, dot_style) = if s.connected {
+                    ("\u{25cf}", style::base(theme).fg(theme.success()))
                 } else {
-                    Span::styled(" disconnected ", Style::default().fg(theme.error()))
+                    ("\u{25cb}", style::base(theme).fg(theme.error()))
                 };
-
-                let line1 = Line::from(vec![
+                let tools_style = if s.tool_count > 0 { style::base(theme) } else { style::dim(theme) };
+                Line::from(vec![
+                    Span::styled(format!("{dot} "), dot_style),
+                    Span::styled(format!("{:<name_w$}", s.name), style::base(theme)),
+                    Span::styled(format!("  {:<6}", s.transport), style::accent(theme)),
+                    Span::styled(format!("  {:>3} tools", s.tool_count), tools_style),
                     Span::styled(
-                        format!(" {} ", s.name),
-                        Style::default().fg(theme.foreground()).add_modifier(Modifier::BOLD),
+                        if s.url.is_empty() { String::new() } else { format!("  {}", s.url) },
+                        style::dim(theme),
                     ),
-                    status,
-                    Span::styled(
-                        format!(" {} ", s.transport),
-                        Style::default().fg(theme.fg_dim()),
-                    ),
-                ]);
-
-                let detail = if !s.url.is_empty() {
-                    format!(" {}", s.url)
-                } else {
-                    String::new()
-                };
-
-                let line2 = Line::from(vec![
-                    Span::styled(detail, Style::default().fg(theme.fg_dim())),
-                    Span::styled(
-                        format!("  {} tools", s.tool_count),
-                        Style::default()
-                            .fg(if s.tool_count > 0 {
-                                theme.success()
-                            } else {
-                                theme.fg_dim()
-                            }),
-                    ),
-                ]);
-
-                ListItem::new(Text::from(vec![line1, line2]))
+                ])
             })
             .collect();
-
-        let list = List::new(items)
-            .highlight_style(
-                Style::default()
-                    .bg(theme.bg_cursor())
-                    .fg(theme.foreground())
-                    .add_modifier(Modifier::BOLD),
-            );
-
-        let list = list.style(Style::default().bg(theme.popup_bg()));
-        f.render_widget(list, inner);
+        f.render_widget(Paragraph::new(lines).style(style::base(theme)), inner);
     }
 }
 

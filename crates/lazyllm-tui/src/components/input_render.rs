@@ -359,9 +359,10 @@ impl InputArea {
             height: popup_height,
         };
 
-        let emulator_bg = self.theme.background();
-        let selection_bg = self.theme.popup_bg();
-        let border_color = self.theme.border();
+        // Same palette as every other overlay (see `popup::style`).
+        let emulator_bg = self.theme.popup_bg();
+        let selection_bg = self.theme.bg_selection();
+        let border_color = self.theme.popup_border();
         let accent = self.theme.accent_primary();
         let desc_color = self.theme.fg_dim();
 
@@ -495,8 +496,9 @@ impl InputArea {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(title)
-                    .border_style(Style::default().fg(border_color))
+                    .border_type(ratatui::widgets::BorderType::Rounded)
+                    .title(Span::styled(title, crate::components::popup::style::accent(&self.theme)))
+                    .border_style(Style::default().fg(border_color).bg(emulator_bg))
                     .style(Style::default().bg(emulator_bg)),
             )
             .style(Style::default().bg(emulator_bg));

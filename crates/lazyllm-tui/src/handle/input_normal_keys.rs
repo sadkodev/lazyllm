@@ -33,11 +33,11 @@ pub(crate) fn handle_visual_mode_keys(tui: &mut Tui, key: event::KeyEvent) -> Op
         ShortcutAction::OpenSearch => {
             tui.chat_area.set_search_query(None);
             tui.input_area.search_buffer = Some(String::new());
-            tui.current_view = View::WithPopup("search".to_string());
+            tui.current_view = View::Search;
         }
         ShortcutAction::OpenActionMenu => {
             if tui.chat_area.cursor_y.is_some() {
-                tui.current_view = View::WithPopup("action_menu".to_string());
+                tui.current_view = View::ActionMenu;
             }
         }
         ShortcutAction::CursorUp => {
@@ -183,7 +183,7 @@ pub(crate) fn handle_agent_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Op
 pub(crate) fn handle_popup_scroll_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
     let is_scrollable = matches!(
         tui.current_view,
-        View::Help | View::Secondary(_, _) | View::Shell(_)
+        View::Help | View::Secondary(_, _) | View::Shell(_) | View::Explanation
     );
     if !is_scrollable { return None; }
 
@@ -194,16 +194,14 @@ pub(crate) fn handle_popup_scroll_keys(tui: &mut Tui, key: event::KeyEvent) -> O
         return Some(Ok(false));
     }
 
-    // Estimate visible lines (rough — popup is ~60% of terminal height minus borders/hint)
-    let term_height = tui.terminal_manager.terminal_mut().size().map(|s| s.height).unwrap_or(40);
-    let visible = (term_height as usize)
-        .saturating_sub(8) // header(3) + thinking(1) + input(3) + status(1) approx
-        .max(1);
+    // Visible rows as measured by the last render of the popup.
+    let visible = (tui.popup_rows as usize).max(1);
 
     // Estimate total lines from the content (best effort)
     let total = match &tui.current_view {
         View::Help => Tui::get_help_text().lines().count(),
         View::Secondary(_, content) | View::Shell(content) => content.lines().count(),
+        View::Explanation => tui.explanation_buffer.lines().count(),
         _ => 0,
     };
 

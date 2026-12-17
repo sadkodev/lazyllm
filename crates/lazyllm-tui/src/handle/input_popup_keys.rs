@@ -34,54 +34,16 @@ pub(crate) async fn handle_session_list_keys(tui: &mut Tui, key: event::KeyEvent
     Some(Ok(false))
 }
 
-pub(crate) async fn handle_sessions_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    if let View::WithPopup(ref popup) = tui.current_view {
-        if popup != "sessions" || key.modifiers != event::KeyModifiers::NONE { return None; }
-    } else {
-        return None;
-    }
-    match key.code {
-        event::KeyCode::Down | event::KeyCode::Char('j') => {
-            tui.session_picker.next();
-        }
-        event::KeyCode::Up | event::KeyCode::Char('k') => {
-            tui.session_picker.prev();
-        }
-        event::KeyCode::Enter => {
-            tui.switch_to_selected_session().await;
-        }
-        event::KeyCode::Char('n') => {
-            tui.create_new_session().await;
-        }
-        event::KeyCode::Char('d') => {
-            tui.delete_selected_session().await;
-        }
-        event::KeyCode::Esc => {
-            tui.current_view = View::Normal;
-        }
-        _ => return None,
+pub(crate) fn handle_mcp_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
+    if tui.current_view != View::McpList { return None; }
+    if key.code == event::KeyCode::Esc {
+        tui.current_view = View::Normal;
     }
     Some(Ok(false))
 }
 
-pub(crate) fn handle_mcp_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    if let View::WithPopup(ref popup) = tui.current_view {
-        if popup == "mcp_list" {
-            if key.code == event::KeyCode::Esc {
-                tui.current_view = View::Normal;
-            }
-            return Some(Ok(false));
-        }
-    }
-    None
-}
-
 pub(crate) fn handle_search_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    if let View::WithPopup(ref popup) = tui.current_view {
-        if popup != "search" { return None; }
-    } else {
-        return None;
-    }
+    if tui.current_view != View::Search { return None; }
     match key.code {
         event::KeyCode::Enter | event::KeyCode::Esc => {
             tui.current_view = View::Normal;
@@ -107,11 +69,7 @@ pub(crate) fn handle_search_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> O
 }
 
 pub(crate) async fn handle_action_menu_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    if let View::WithPopup(ref popup) = tui.current_view {
-        if popup != "action_menu" || key.modifiers != event::KeyModifiers::NONE { return None; }
-    } else {
-        return None;
-    }
+    if tui.current_view != View::ActionMenu || key.modifiers != event::KeyModifiers::NONE { return None; }
     match key.code {
         event::KeyCode::Enter => {
             if let Some(item) = tui.action_menu.get_selected() {
@@ -143,7 +101,7 @@ pub(crate) async fn handle_action_menu_keys(tui: &mut Tui, key: event::KeyEvent)
 }
 
 pub(crate) async fn handle_model_picker_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    if tui.current_view != View::WithPopup("model_picker".to_string()) || key.modifiers != event::KeyModifiers::NONE {
+    if tui.current_view != View::ModelPicker || key.modifiers != event::KeyModifiers::NONE {
         return None;
     }
     match key.code {

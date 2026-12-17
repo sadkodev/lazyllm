@@ -3,11 +3,22 @@ use lazyllm_core::theme::Theme;
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::Line,
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
+    layout::Rect,
+    text::{Line, Span},
 };
+
+use super::popup::{PopupFrame, PopupSize, SelectList, render_empty, style};
+
+/// First `max` characters of `s` (char-safe; titles may be non-ASCII).
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
 
 pub struct SessionPicker {
     pub sessions: Vec<Session>,
@@ -32,93 +43,54 @@ impl SessionPicker {
         self.scroll_offset = 0;
     }
 
-    pub fn render(&mut self, f: &mut Frame, area: Rect, theme: &Theme, input_rows: u16) {
-        if area.height < 8 || area.width < 50 {
+    pub fn render(&mut self, f: &mut Frame, region: Rect, theme: &Theme) {
+        let inner = PopupFrame::new("Sessions")
+            .size(PopupSize::Medium)
+            .content_rows(self.sessions.len().max(3) as u16)
+            .with_hint("j/k move · Enter switch · n new · d delete · Esc close")
+            .render(f, region, theme);
+
+        if self.sessions.is_empty() {
+            render_empty(f, inner, "No saved sessions — press n to start one", theme);
             return;
         }
 
-        let inner = super::popup::PopupFrame::new("Sessions")
-            .with_hint(" ↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close ")
-            .render(f, area, input_rows, theme);
+        // Keep keyboard paging in sync with what actually fits.
+        self.max_visible = (inner.height as usize).max(1);
 
-        let visible_count = (inner.height as usize).min(self.max_visible).max(5);
-        let visible_sessions: Vec<_> = self
-            .sessions
-            .iter()
-            .skip(self.scroll_offset)
-            .take(visible_count)
-            .enumerate()
-            .map(|(i, s)| {
-                let idx = self.scroll_offset + i;
-                let is_selected = idx == self.selected_idx;
-                self.render_session_item(s, is_selected, theme)
-            })
-            .collect();
-
-        let list = List::new(visible_sessions)
-            .highlight_style(
-                Style::default()
-                    .bg(theme.bg_cursor())
-                    .fg(theme.foreground())
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol(crate::icons::ICON_CURSOR)
-            .style(Style::default().bg(theme.popup_bg()));
-
-        f.render_widget(list, inner);
+        let rows: Vec<Line> = self.sessions.iter().map(|s| Self::session_row(s, theme)).collect();
+        SelectList::new(rows)
+            .selected(Some(self.selected_idx))
+            .render(f, inner, theme);
     }
 
-    fn render_session_item(
-        &self,
-        session: &Session,
-        is_selected: bool,
-        theme: &Theme,
-    ) -> ListItem<'_> {
+    fn session_row(session: &Session, theme: &Theme) -> Line<'static> {
         let status_icon = match session.status {
             lazyllm_core::session::SessionStatus::Active => crate::icons::ICON_SESSION_ACTIVE,
             lazyllm_core::session::SessionStatus::Archived => crate::icons::ICON_SESSION_ARCHIVED,
             lazyllm_core::session::SessionStatus::Compacted => crate::icons::ICON_SESSION_COMPACTED,
         };
-
-        let updated = session.updated_at.format("%m-%d %H:%M").to_string();
-
-        let _compact_info = if session.compaction_count > 0 {
-            format!(" [{}x]", session.compaction_count)
+        let type_tag = if session.session_type == "chat" { "chat" } else { "code" };
+        let tokens = if session.token_count > 0 {
+            format!("  {}t", session.token_count)
         } else {
             String::new()
         };
 
-        let tokens_info = if session.token_count > 0 {
-            format!(" ({}t)", session.token_count)
-        } else {
-            String::new()
-        };
-
-        let type_tag = if session.session_type == "chat" {
-            "[CHAT]"
-        } else {
-            "[CODE]"
-        };
-
-        let content = format!(
-            "{} {} {:10} | {:8}{} | {} ",
-            status_icon,
-            type_tag,
-            &session.title[..session.title.len().min(10)],
-            &session.model_name[..session.model_name.len().min(8)],
-            tokens_info,
-            updated,
-        );
-
-        let style = if is_selected {
-            Style::default()
-                .fg(theme.fg_bold())
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.foreground())
-        };
-
-        ListItem::new(content).style(style)
+        Line::from(vec![
+            Span::raw(format!("{} ", status_icon)),
+            Span::raw(format!("{:<28}", truncate_chars(&session.title, 28))),
+            Span::styled(format!(" {:<4} ", type_tag), style::accent(theme)),
+            Span::styled(
+                format!(
+                    " {:<18}{}  {}",
+                    truncate_chars(&session.model_name, 18),
+                    tokens,
+                    session.updated_at.format("%m-%d %H:%M"),
+                ),
+                style::dim(theme),
+            ),
+        ])
     }
 
     pub fn next(&mut self) {

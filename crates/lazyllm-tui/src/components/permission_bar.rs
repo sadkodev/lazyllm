@@ -1,14 +1,14 @@
 use ratatui::{
     Frame,
-    layout::{Alignment, Rect},
-    style::{Color, Modifier, Style},
+    layout::Rect,
+    style::Modifier,
     widgets::{Paragraph, Wrap},
     text::{Line, Span},
 };
 
 use lazyllm_core::security::RiskLevel;
 use lazyllm_core::theme::Theme;
-use crate::components::popup::PopupFrame;
+use crate::components::popup::{PopupFrame, PopupSize, style};
 
 pub struct PermissionBar {
     pub tool_name: String,
@@ -26,7 +26,7 @@ impl PermissionBar {
         Self { tool_name, args_preview: preview, risk_level }
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect, input_rows: u16, theme: &Theme) {
+    pub fn render(&self, f: &mut Frame, region: Rect, theme: &Theme) {
         let risk_icon = match self.risk_level {
             RiskLevel::Medium => "\u{26a1}",
             RiskLevel::High => "\u{26a0}",
@@ -41,32 +41,31 @@ impl PermissionBar {
             _ => theme.fg_user(),
         };
 
-        let inner = PopupFrame::new(&format!("{} Permission Required", risk_icon))
-            .with_hint(" [y] Allow once | [a] Always | [n] Never | [Esc] Deny ")
-            .render(f, area, input_rows, theme);
+        let title = format!("{} Permission required", risk_icon);
+        let inner = PopupFrame::new(&title)
+            .size(PopupSize::Small)
+            .content_rows(4)
+            .with_hint("y once · a always · n never · Esc deny")
+            .render(f, region, theme);
 
+        let label = |t: &'static str| Span::styled(t, style::dim(theme));
         let lines = vec![
-            Line::from(vec![
-                Span::styled(" Tool: ", Style::default().fg(theme.foreground()).bg(theme.popup_bg())),
-                Span::styled(&self.tool_name, Style::default().fg(theme.fg_user()).add_modifier(Modifier::BOLD).bg(theme.popup_bg())),
-            ]),
-            Line::from(vec![
-                Span::styled(" Args: ", Style::default().fg(theme.foreground()).bg(theme.popup_bg())),
-                Span::styled(&self.args_preview, Style::default().fg(theme.fg_dim()).bg(theme.popup_bg())),
-            ]),
+            Line::from(vec![label("Tool  "), Span::styled(&self.tool_name, style::accent(theme))]),
+            Line::from(vec![label("Args  "), Span::styled(&self.args_preview, style::base(theme))]),
             Line::from(""),
             Line::from(vec![
-                Span::styled(" Risk: ", Style::default().fg(theme.foreground()).bg(theme.popup_bg())),
-                Span::styled(format!("{:?}", self.risk_level), Style::default().fg(risk_color).add_modifier(Modifier::BOLD).bg(theme.popup_bg())),
+                label("Risk  "),
+                Span::styled(
+                    format!("{:?}", self.risk_level),
+                    style::base(theme).fg(risk_color).add_modifier(Modifier::BOLD),
+                ),
             ]),
         ];
 
-        let paragraph = Paragraph::new(lines)
-            .style(Style::default().bg(theme.popup_bg()))
-            .alignment(Alignment::Left)
-            .wrap(Wrap { trim: true });
-
-        f.render_widget(paragraph, inner);
+        f.render_widget(
+            Paragraph::new(lines).style(style::base(theme)).wrap(Wrap { trim: false }),
+            inner,
+        );
     }
 
     pub fn desired_height() -> u16 {

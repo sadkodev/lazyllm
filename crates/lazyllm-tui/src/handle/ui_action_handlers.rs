@@ -8,7 +8,7 @@ use crate::tui::Tui;
 pub(crate) async fn handle_parallel_action_request(tui: &mut Tui, command: String, context: String) -> io::Result<bool> {
     if command == "/explain" || command == "/review" {
         tui.explanation_buffer.clear();
-        tui.current_view = View::WithPopup("explanation".to_string());
+        tui.current_view = View::Explanation;
         tui.is_waiting_explanation = true;
 
         let port = Arc::clone(&tui.chat_port);

@@ -80,9 +80,6 @@ async fn handle_session_list_or_popup(tui: &mut Tui, key: event::KeyEvent) -> Op
     if let Some(result) = input_popup_keys::handle_session_list_keys(tui, key).await {
         return Some(result);
     }
-    if let Some(result) = input_popup_keys::handle_sessions_popup_keys(tui, key).await {
-        return Some(result);
-    }
     None
 }
 

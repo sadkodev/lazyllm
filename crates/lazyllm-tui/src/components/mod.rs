@@ -3,14 +3,33 @@ pub enum TuiMode { #[default] Normal, Insert, Visual, Command, Watch }
 pub use lazyllm_core::mode::AgentMode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum View { Normal, Help, Settings, WithPopup(String), Secondary(String, String), SessionList, Watch, Shell(String), ConfirmAction(String), PermissionPrompt, ShortcutEditor, AgentActionPopup, QuitConfirm }
+pub enum View {
+    Normal,
+    Help,
+    Settings,
+    Watch,
+    /// Visual-mode search: the query is typed in the input line.
+    Search,
+    ModelPicker,
+    ActionMenu,
+    McpList,
+    SessionList,
+    ShortcutEditor,
+    /// Streaming answer of a parallel action (`explanation_buffer`).
+    Explanation,
+    Secondary(String, String),
+    Shell(String),
+    ConfirmAction(String),
+    PermissionPrompt,
+    AgentActionPopup,
+    QuitConfirm,
+}
 
 pub mod action_menu;
 pub mod agent_status;
 pub mod bar;
 pub mod chat;
 pub mod file_injection;
-pub mod footer_hint;
 pub mod header;
 pub mod input_buffer;
 pub mod input;
@@ -54,24 +73,4 @@ impl From<&TuiMode> for ShortcutMode {
             TuiMode::Command => ShortcutMode::Command,
         }
     }
-}
-
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let popup_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(r);
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(popup_layout[1])[1]
 }
