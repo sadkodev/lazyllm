@@ -1,9 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use futures::stream::{FuturesUnordered, StreamExt};
+use futures::stream::StreamExt;
 use serde_json::Value;
-use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration};
 
 use crate::tool_trait::{Tool, ToolResult};
@@ -60,6 +59,12 @@ impl ToolExecutor {
         self.tools.push(tool);
     }
 
+    /// Project root every tool runs against.
+    #[must_use]
+    pub fn root_path(&self) -> &std::path::Path {
+        &self.root_path
+    }
+
     #[must_use]
     pub fn tools(&self) -> &Vec<Arc<dyn Tool>> {
         &self.tools
@@ -110,14 +115,15 @@ impl ToolExecutor {
             return None;
         };
 
-        if let Err(reason) = tool.validate_input(&input) {
+        // Normalize first so field aliases (e.g. `path` -> `file`) can satisfy
+        // required fields; validating the raw input would reject them.
+        let normalized = tool.normalize_input(input);
+
+        if let Err(reason) = tool.validate_input(&normalized) {
             warn!("TOOL_VALIDATE_FAIL | name={} | reason={}", name, reason);
             return Some(ToolResult::error(format!("Invalid input: {reason}")));
         }
         info!("TOOL_VALIDATE | name={} | input_valid=true", name);
-
-        let normalized = tool.normalize_input(input);
-        info!("TOOL_NORMALIZE | normalized");
 
         let root = self.root_path.clone();
         let tool_clone = Arc::clone(tool);
@@ -150,89 +156,31 @@ impl ToolExecutor {
         })
     }
 
+    /// Executes several requests concurrently (at most `max_concurrent` at a
+    /// time) and returns one result per request **in the same order as the
+    /// input**, so callers can pair each result with the call that produced it.
+    ///
+    /// Every request goes through [`Self::execute_single`], so scope checks,
+    /// input normalization, validation, timeouts and logging are identical to
+    /// the sequential path.
     pub async fn execute_parallel(
         &self,
         requests: Vec<ToolRequest>,
         allowed_tools: Option<&[Vec<String>]>,
     ) -> Vec<(String, ToolResult)> {
-        if requests.is_empty() {
-            return Vec::new();
-        }
-
-        let mut results = Vec::with_capacity(requests.len());
-        let mut futures = FuturesUnordered::new();
-        let mut request_iter = requests.into_iter();
-
-        for _ in 0..self.max_concurrent {
-            if let Some(req) = request_iter.next() {
-                if let Some(tool) = self.find_tool(&req.tool_name) {
-                    let allowed = allowed_tools.map(|lists| {
-                        let mut combined = Vec::new();
-                        for list in lists { combined.extend(list.iter().cloned()); }
-                        combined
+        futures::stream::iter(requests)
+            .map(|req| async move {
+                let result = self
+                    .execute_single(&req.tool_name, req.input, allowed_tools)
+                    .await
+                    .unwrap_or_else(|| {
+                        ToolResult::error(format!("Tool '{}' not found", req.tool_name))
                     });
-                    futures.push(Self::spawn_tool(tool, &self.root_path, self.timeout_secs, req, allowed));
-                } else {
-                    let tool_name = req.tool_name.clone();
-                    results.push((
-                        tool_name,
-                        ToolResult::error(format!("Tool '{}' not found", req.tool_name)),
-                    ));
-                }
-            }
-        }
-
-        while let Some(Ok((tool_name, tool_result))) = futures.next().await {
-            results.push((tool_name, tool_result));
-
-            if let Some(req) = request_iter.next() {
-                if let Some(tool) = self.find_tool(&req.tool_name) {
-                    let allowed = allowed_tools.map(|lists| {
-                        let mut combined = Vec::new();
-                        for list in lists { combined.extend(list.iter().cloned()); }
-                        combined
-                    });
-                    futures.push(Self::spawn_tool(tool, &self.root_path, self.timeout_secs, req, allowed));
-                } else {
-                    let tool_name = req.tool_name.clone();
-                    results.push((
-                        tool_name,
-                        ToolResult::error(format!("Tool '{}' not found", req.tool_name)),
-                    ));
-                }
-            }
-        }
-
-        results
+                (req.tool_name, result)
+            })
+            .buffered(self.max_concurrent.max(1))
+            .collect()
+            .await
     }
 
-    fn spawn_tool(
-        tool: &Arc<dyn Tool>,
-        root: &std::path::Path,
-        timeout_secs: u64,
-        req: ToolRequest,
-        _allowed: Option<Vec<String>>,
-    ) -> JoinHandle<(String, ToolResult)> {
-        let tool_arc = Arc::clone(tool);
-        let root_buf = root.to_path_buf();
-        let tool_name = req.tool_name.clone();
-
-        tokio::spawn(async move {
-            let result = timeout(
-                Duration::from_secs(timeout_secs),
-                tool_arc.execute(req.input, &root_buf),
-            )
-            .await;
-
-            (
-                req.tool_name,
-                match result {
-                    Ok(r) => r,
-                    Err(_) => ToolResult::error(format!(
-                        "Tool '{tool_name}' timed out after {timeout_secs}s"
-                    )),
-                },
-            )
-        })
-    }
 }

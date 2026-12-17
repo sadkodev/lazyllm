@@ -98,13 +98,15 @@ impl TypedTool for FileReplaceTool {
         json!({ "type": "object", "properties": {} })
     }
 
-    async fn execute(&self, args: Self::Args, _root_path: &Path) -> Result<Self::Output, Self::Error> {
-                let content = std::fs::read_to_string(&args.path).map_err(|e| ToolResult::error(format!("Read error: {e}")))?;
+    async fn execute(&self, args: Self::Args, root_path: &Path) -> Result<Self::Output, Self::Error> {
+        let safe_path = lazyllm_core::sandbox::Sandbox::resolve_safe_path(root_path, &args.path)
+            .map_err(|e| ToolResult::error(format!("ERROR: {e}")))?;
+        let content = tokio::fs::read_to_string(&safe_path).await.map_err(|e| ToolResult::error(format!("Read error: {e}")))?;
         if !content.contains(&args.old_string) {
             return Err(ToolResult::error("old_string not found in file"));
         }
         let new_content = content.replace(&args.old_string, &args.new_string);
-        tokio::fs::write(&args.path, new_content).await.map_err(|e| ToolResult::error(format!("Write error: {e}")))?;
+        tokio::fs::write(&safe_path, new_content).await.map_err(|e| ToolResult::error(format!("Write error: {e}")))?;
         Ok(FileReplaceOutput { path: args.path.clone(), success: true, message: "Replaced text".into() })
     }
 }

@@ -125,6 +125,12 @@ impl Tool for ShellCommandTool {
             cmd.args(&invocation.argv[1..]);
         }
         cmd.current_dir(root_path);
+        // Run in its own process group and kill on drop, so a timeout (ours or
+        // the executor's outer one) never leaves the command — or the
+        // grandchildren of a `sh -c` pipeline — running in the background.
+        cmd.kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
         cmd.stdin(if invocation.stdin_script.is_some() { Stdio::piped() } else { Stdio::null() });
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
@@ -138,6 +144,7 @@ impl Tool for ShellCommandTool {
                 invocation.argv[0], e
             )),
         };
+        let mut group_guard = ProcessGroupGuard::new(child.id());
 
         if let Some(stdin_data) = &invocation.stdin_script
             && let Some(mut stdin_pipe) = child.stdin.take()
@@ -149,12 +156,15 @@ impl Tool for ShellCommandTool {
             std::time::Duration::from_secs(timeout_secs),
             child.wait_with_output(),
         ).await {
-            Ok(Ok(output)) => output,
+            Ok(Ok(output)) => {
+                group_guard.disarm();
+                output
+            }
             Ok(Err(e)) => return ToolResult::error(format!(
                 "ERROR: Command failed: {e}"
             )),
             Err(_) => return ToolResult::error(format!(
-                "ERROR: Command timed out after {timeout_secs}s"
+                "ERROR: Command timed out after {timeout_secs}s (process killed)"
             )),
         };
 
@@ -176,6 +186,36 @@ impl Tool for ShellCommandTool {
             ))
         } else {
             ToolResult::error_with_streams(stdout, stderr, exit_code, duration_ms)
+        }
+    }
+}
+
+/// Kills the spawned command's whole process group when dropped, unless
+/// disarmed after the command finished normally. Covers both our own timeout
+/// and the executor's outer timeout (which drops this future).
+struct ProcessGroupGuard(Option<u32>);
+
+impl ProcessGroupGuard {
+    fn new(pid: Option<u32>) -> Self {
+        Self(pid)
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.take()
+            && let Ok(pgid) = i32::try_from(pid)
+        {
+            // SAFETY: killpg only sends a signal; the group was created by us
+            // via `process_group(0)`, so pgid == the child's pid.
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
         }
     }
 }

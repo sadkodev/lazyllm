@@ -175,3 +175,26 @@ pub fn response_text_only(text: &str) -> MockResponse {
 pub fn response_simulation(text: &str) -> MockResponse {
     vec![text_chunk(text), final_chunk(100, 50)]
 }
+
+/// Build a mock response with several tool calls in one assistant turn
+/// (no provider-supplied ids, like Ollama).
+#[must_use]
+pub fn response_with_tools(calls: Vec<(&str, Value)>) -> MockResponse {
+    vec![
+        StreamChunk {
+            content: String::new(),
+            tool_calls: calls
+                .into_iter()
+                .map(|(name, args)| lazyllm_core::llm::NativeToolCall {
+                    id: None,
+                    name: name.to_string(),
+                    arguments: args,
+                })
+                .collect(),
+            is_final: false,
+            input_tokens: None,
+            output_tokens: None,
+        },
+        final_chunk(100, 50),
+    ]
+}

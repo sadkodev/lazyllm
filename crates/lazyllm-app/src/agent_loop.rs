@@ -13,7 +13,7 @@ use lazyllm_core::mode::AgentMode;
 use lazyllm_core::permissions::ToolPermissions;
 use crate::agent_hook::{AgentHook, HookAction, ChunkHookAction, ToolHookAction, ResultHookAction};
 use crate::agents::critic::CriticAgent;
-use crate::loop_guard::LoopGuard;
+use crate::loop_guard::{LoopCheck, LoopGuard};
 use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -23,6 +23,36 @@ const MAX_TOOL_ITERATIONS: usize = 50;
 /// from a single tool call.
 const TOOL_RESULT_MAX_CHARS: usize = 8 * 1024;
 const MAX_IDENTICAL_CALLS: usize = 5;
+const DEFAULT_PERMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Tools that never modify the workspace: they run in parallel and need no
+/// permission. `shell_command` is gated by its own internal Guardian.
+const READ_TOOLS: &[&str] = &[
+    "read_file", "nvim_read_file", "shell_command", "research", "skill", "nvim_get_diagnostics",
+];
+/// Read tools whose results may be served from the per-run read cache.
+const CACHEABLE_TOOLS: &[&str] = &["read_file", "nvim_read_file"];
+/// Tools that modify files and therefore require user permission.
+const PERMISSION_TOOLS: &[&str] = &[
+    "write_file", "replace_in_file", "nvim_replace_lines", "nvim_insert", "nvim_exec_command",
+];
+
+/// Result of handling one tool call: what goes back to the model.
+#[derive(Debug, Clone)]
+struct ToolOutcome {
+    content: String,
+    is_error: bool,
+}
+
+impl ToolOutcome {
+    fn ok(content: String) -> Self {
+        Self { content, is_error: false }
+    }
+
+    fn error(content: impl Into<String>) -> Self {
+        Self { content: content.into(), is_error: true }
+    }
+}
 
 pub struct AgentLoop {
     max_iterations: usize,
@@ -35,6 +65,9 @@ pub struct AgentLoop {
     /// Optional cancellation token. If set, the loop checks it between iterations
     /// and terminates early when cancelled. (Riesgo #1)
     cancel_token: Option<CancellationToken>,
+    /// How long to wait for the user to answer a tool permission request
+    /// before auto-denying it.
+    permission_timeout: std::time::Duration,
 }
 
 impl AgentLoop {
@@ -49,6 +82,7 @@ impl AgentLoop {
             max_total_tokens: None,
             loop_guard: Mutex::new(LoopGuard::default_config()),
             cancel_token: None,
+            permission_timeout: DEFAULT_PERMISSION_TIMEOUT,
         }
     }
 
@@ -86,6 +120,23 @@ impl AgentLoop {
     /// The token is checked at the start of each iteration.
     pub fn with_cancel_token(mut self, token: CancellationToken) -> Self {
         self.cancel_token = Some(token);
+        self
+    }
+
+    /// Cap the number of tool executions in one run (one user turn). When the
+    /// cap is hit the loop stops calling tools and forces a final answer.
+    #[must_use]
+    pub fn with_tool_budget(self, max_executions: u32) -> Self {
+        if let Ok(mut guard) = self.loop_guard.lock() {
+            *guard = LoopGuard::new(10, 0.92, max_executions);
+        }
+        self
+    }
+
+    /// Override how long a permission request may wait for the user.
+    #[must_use]
+    pub fn with_permission_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.permission_timeout = timeout;
         self
     }
 
@@ -170,6 +221,11 @@ impl AgentLoop {
         // File read cache: path -> (content, iteration_seen)
         // Prevents the model from re-reading the same file when it already has the full content
         let mut read_cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut terminated_reason: Option<String> = None;
+        // The guard's tool budget is per run (= per user turn).
+        if let Ok(mut guard) = self.loop_guard.lock() {
+            guard.reset();
+        }
 
         for iteration in 0..self.max_iterations {
             // Check cancellation token at the start of each iteration (Riesgo #1)
@@ -211,7 +267,7 @@ impl AgentLoop {
             let stream = provider.generate_response_stream(&request).await?;
 
             let mut iteration_content = String::new();
-            let mut iteration_tool_calls = Vec::new();
+            let mut iteration_tool_calls: Vec<NativeToolCall> = Vec::new();
 
             let stream = Box::pin(stream);
             tokio::pin!(stream);
@@ -280,6 +336,14 @@ impl AgentLoop {
 
             if !iteration_content.is_empty() {
                 final_content = iteration_content.clone();
+            }
+
+            // Give every call a unique id BEFORE recording the assistant
+            // message, so each Tool result can reference exactly one call.
+            for (idx, call) in iteration_tool_calls.iter_mut().enumerate() {
+                if call.id.as_deref().is_none_or(str::is_empty) {
+                    call.id = Some(format!("call_{iteration}_{idx}"));
+                }
             }
 
             work.push(LlmMessage {
@@ -366,462 +430,117 @@ impl AgentLoop {
             // Reset counter when model actually uses tools
             text_only_count = 0;
 
-            // Loop detection: record fingerprints FIRST, then check
-            let mut loop_calls: Vec<usize> = Vec::new();
+            // ── Tool phase ──
+            // Invariant: every call in the assistant message above gets exactly
+            // one Tool message carrying its id, in call order, with nothing in
+            // between. Harness feedback is collected in `guidance` and appended
+            // after the results.
+            let mut outcomes: Vec<Option<ToolOutcome>> =
+                (0..iteration_tool_calls.len()).map(|_| None).collect();
+            let mut guidance: Vec<String> = Vec::new();
+
+            // Calls repeated MAX_IDENTICAL_CALLS times are not executed again.
             for (idx, call) in iteration_tool_calls.iter().enumerate() {
                 let fp = Self::call_fingerprint(call);
                 let count = call_history.entry(fp).and_modify(|c| *c += 1).or_insert(1);
                 if *count >= MAX_IDENTICAL_CALLS {
-                    loop_calls.push(idx);
+                    warn!("AGENT_LOOP | repeated call blocked: {} called {} times with the same arguments", call.name, count);
+                    outcomes[idx] = Some(ToolOutcome::error(format!(
+                        "Not executed: you called '{}' {} times with the same arguments. STOP repeating this call. Use the results you already have, try a different approach, or tell the user what you found so far.",
+                        call.name, count
+                    )));
                 }
-            }
-            
-            // Check if ALL calls in this iteration are loop-detected
-            let all_loops = loop_calls.len() == iteration_tool_calls.len() && !iteration_tool_calls.is_empty();
-            
-            if all_loops {
-                // LoopGuard already injected feedback messages for the looping calls.
-                // Let the model process them and try a different approach next iteration.
-                // Don't force summary here — that breaks agentic flow.
-                warn!("AGENT_LOOP | all calls loop-detected at iter={}, letting LoopGuard redirect", iteration);
-                continue;
-            }
-            
-            // For individual loop calls, inject redirect messages
-            for &idx in &loop_calls {
-                let call = &iteration_tool_calls[idx];
-                let fp = Self::call_fingerprint(call);
-                let count = call_history.get(&fp).copied().unwrap_or(0);
-                warn!("AGENT_LOOP | loop detected: {} called {} times, injecting redirect", call.name, count);
-                work.push(LlmMessage {
-                    role: MessageRole::User,
-                    content: format!("You called the tool '{}' {} times with the same arguments and it is not working. STOP calling that tool. Try a completely different approach or tell the user what you found so far. Do NOT repeat the same tool call.", call.name, count),
-                    tool_call_id: None,
-                    tool_name: None,
-                    tool_calls: None,
-                });
-            }
-
-            if all_loops {
-                // LoopGuard already injected feedback. Don't force summary.
-                continue;
             }
 
             info!("AGENT_LOOP | iteration={} | tool_calls={}", iteration, iteration_tool_calls.len());
 
-            // Force plan output in PLAN mode after 3 exploration iterations
+            // Force plan output in PLAN mode after enough exploration iterations
             if agent_mode == AgentMode::Plan && iteration >= 5 {
-                let has_plan_output = iteration_content.contains("Step 1") 
+                let has_plan_output = iteration_content.contains("Step 1")
                     || iteration_content.contains("step 1")
                     || iteration_content.contains("Plan:")
                     || iteration_content.contains("PLAN:");
                 if !has_plan_output {
+                    Self::push_tool_results(
+                        work,
+                        &iteration_tool_calls,
+                        outcomes,
+                        "Not executed: PLAN mode exploration limit reached.",
+                    );
                     work.push(LlmMessage {
                         role: MessageRole::System,
                         content: "PLAN MODE: You have explored enough. STOP making tool calls. Now output ONLY a numbered plan. List each step with the EXACT file to modify and what to change. Do NOT re-read files or run more commands.".to_string(),
                         tool_call_id: None, tool_name: None, tool_calls: None,
                     });
-                    // Force summary now — break the loop, don't let the model keep exploring
                     info!("AGENT_LOOP | plan mode force-stop at iteration={}", iteration);
                     if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
                     break;
                 }
             }
 
-            // Partition: reads (parallel, no permission) vs writes (sequential, permission)
-            // Reads: tools that don't modify files. shell_command has its own
-            // internal Guardian that blocks dangerous commands (rm -rf, sudo, etc).
-            // Writes: tools that modify files — these require user permission.
-            let (reads, writes): (Vec<_>, Vec<_>) = iteration_tool_calls.iter()
-                .partition(|c| {
-                    matches!(
-                        c.name.as_str(),
-                        "read_file" | "nvim_read_file" | "shell_command" | "research" | "skill" | "nvim_get_diagnostics"
-                    )
-                });
-
-            // ── Phase 1: Execute ALL reads in parallel ──
-            if !reads.is_empty() {
-                let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
-                let tool_start = std::time::Instant::now();
-
-                // Separate reads into cache-hits (instant) and cache-misses (execute)
-                let mut cached_results: Vec<(String, String, bool)> = Vec::new();
-                let mut to_execute: Vec<ToolRequest> = Vec::new();
-
-                for call in &reads {
-                    let file_key = call.arguments.get("file")
-                        .or_else(|| call.arguments.get("path"))
-                        .or_else(|| call.arguments.get("filepath"))
-                        .or_else(|| call.arguments.get("filename"))
-                        .and_then(|v| v.as_str()).unwrap_or("");
-                    let file_key = std::path::PathBuf::from(file_key)
-                        .canonicalize()
-                        .unwrap_or_else(|_| std::path::PathBuf::from(file_key))
-                        .to_string_lossy()
-                        .to_string();
-
-                    if !file_key.is_empty() && read_cache.contains_key(&file_key) {
-                        cached_results.push((call.name.clone(), read_cache[&file_key].clone(), false));
-                    } else {
-                        to_execute.push(ToolRequest {
-                            tool_name: call.name.clone(),
-                            input: call.arguments.clone(),
-                        });
-                    }
-                }
-
-                // Execute cache-misses in parallel
-                if !to_execute.is_empty() {
-                    let exec_count = to_execute.len();
-                    let allowed_slice: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
-                    let parallel_results = tool_executor.execute_parallel(
-                        to_execute,
-                        allowed_slice.as_deref(),
-                    ).await;
-
-                    for (name, result) in parallel_results {
-                        let is_error = result.is_error;
-                        let full = result.output.clone();
-                        let truncated = Self::truncate_tool_result(&full);
-                        // Find the original tool call to get its id
-                        let original_call = reads.iter().find(|c| c.name == name);
-                        let real_call_id = original_call
-                            .and_then(|c| c.id.clone())
-                            .unwrap_or_else(|| format!("call_{}", call_history.len()));
-                        // Cache successful reads
-                        if !is_error {
-                            let raw = original_call
-                                .and_then(|c| c.arguments.get("file")
-                                    .or_else(|| c.arguments.get("path"))
-                                    .or_else(|| c.arguments.get("filepath"))
-                                    .or_else(|| c.arguments.get("filename"))
-                                ).and_then(|v| v.as_str()).unwrap_or("");
-                            let key = std::path::PathBuf::from(raw)
-                                .canonicalize()
-                                .unwrap_or_else(|_| std::path::PathBuf::from(raw))
-                                .to_string_lossy()
-                                .to_string();
-                            if !key.is_empty() {
-                                read_cache.insert(key, full.clone());
-                            }
+            // Execute in call order: runs of consecutive read tools go in one
+            // parallel batch; write tools run one at a time, with permission.
+            let mut tool_budget_exceeded = false;
+            let mut idx = 0;
+            while idx < iteration_tool_calls.len() {
+                if READ_TOOLS.contains(&iteration_tool_calls[idx].name.as_str()) {
+                    let mut batch = Vec::new();
+                    while idx < iteration_tool_calls.len()
+                        && READ_TOOLS.contains(&iteration_tool_calls[idx].name.as_str())
+                    {
+                        if outcomes[idx].is_none() {
+                            batch.push(idx);
                         }
-                        let dur = if is_error { 0 } else { tool_start.elapsed().as_millis() as u64 / exec_count.max(1) as u64 };
-                        let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                            tool_name: name.clone(),
-                            output: truncated,
-                            is_error,
-                            duration_ms: dur,
-                            diff: None,
-                        }).await;
-                        work.push(LlmMessage {
-                            role: MessageRole::Tool,
-                            // Truncate before adding to LLM context (Riesgo #5)
-                            content: if is_error { Self::truncate_tool_result(&result.output) } else { Self::truncate_tool_result(&full) },
-                            tool_call_id: Some(real_call_id),
-                            tool_name: Some(name.clone()),
-                            tool_calls: None,
-                        });
-
-                        // ── LoopGuard: register read-tool execution ──
-                        let input_str = serde_json::to_string(
-                            &reads.iter().find(|c| c.name == name)
-                                .map(|c| c.arguments.clone()).unwrap_or_default()
-                        ).unwrap_or_default();
-                        let loop_check = self.loop_guard.lock().unwrap().register(
-                            &name,
-                            &input_str,
-                            &full,
-                            None,
-                        );
-                        if loop_check.is_loop() {
-                            warn!("AGENT_LOOP_GUARD | {} — {}", name, loop_check.to_message());
-                            work.push(LlmMessage {
-                                role: MessageRole::System,
-                                content: loop_check.to_message(),
-                                tool_call_id: None, tool_name: None, tool_calls: None,
-                            });
-                        }
+                        idx += 1;
                     }
-                }
-
-                // Emit cached results
-                let dur = tool_start.elapsed().as_millis() as u64 / reads.len().max(1) as u64;
-                for (name, content, _error) in cached_results {
-                    let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                        tool_name: name.clone(),
-                        output: Self::truncate_tool_result(&content),
-                        is_error: false,
-                        duration_ms: dur,
-                        diff: None,
-                    }).await;
-                    let call_id = format!("call_{}", call_history.len());
-                    work.push(LlmMessage {
-                        role: MessageRole::Tool,
-                        content: Self::truncate_tool_result(&content),
-                        tool_call_id: Some(call_id),
-                        tool_name: Some(name),
-                        tool_calls: None,
-                    });
-                }
-
-                let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
-            }
-
-            // ── Phase 2: Execute writes sequentially ──
-            for call in &writes {
-                // Permission check for write operations
-                let tool_risk = tool_executor.find_tool(&call.name)
-                    .map_or(RiskLevel::High, |t| t.risk_level());
-
-                // Permission required only for tools that modify files.
-                // shell_command has its own internal Guardian that blocks
-                // dangerous commands (rm -rf, sudo, mkfs, dd, etc).
-                // read-only tools (read_file, shell_command, research, skill)
-                // are in the reads partition and never reach this code.
-                let needs_permission = matches!(
-                    call.name.as_str(),
-                    "write_file" | "replace_in_file" | "nvim_replace_lines" | "nvim_insert" | "nvim_exec_command"
-                );
-
-                if needs_permission {
-                    let mut skip_permission = false;
-                    let mut permission_allowed = false;
-                    if let Some(ref perms) = tool_permissions {
-                        let guard = perms.lock().await;
-                        match guard.check(&call.name, &tool_risk) {
-                            lazyllm_core::permissions::PermissionVerdict::Allow => {
-                                skip_permission = true;
-                                permission_allowed = true;
-                            }
-                            lazyllm_core::permissions::PermissionVerdict::Deny => {
-                                skip_permission = true;
-                                permission_allowed = false;
-                            }
-                            lazyllm_core::permissions::PermissionVerdict::Ask => {
-                                skip_permission = false;
-                            }
-                        }
-                    }
-
-                    if !skip_permission {
-                        let args_preview = serde_json::to_string(&call.arguments).unwrap_or_default();
-                        let short_preview = if args_preview.len() > 120 {
-                            format!("{}...", &args_preview[..args_preview.ceil_char_boundary(117)])
-                        } else {
-                            args_preview
-                        };
-                        let (tx, rx) = tokio::sync::oneshot::channel::<PermissionResponse>();
-                        let _ = event_tx.send(AppEvent::RequestToolPermission {
-                            tool_name: call.name.clone(),
-                            args_preview: short_preview,
-                            risk_level: tool_risk,
-                            response_tx: tx,
-                        }).await;
-                        // Diagnostic: surface the silent 120s wait that was the root
-                        // cause of the original "todo-rs" hang. Without this log, the
-                        // TUI/log panel appears idle while the agent waits on the
-                        // user's permission response.
-                        info!(
-                            "AGENT_PERMISSION_WAIT | tool={} | risk={:?} | waiting_for_user (max 120s)",
-                            call.name, tool_risk
-                        );
-
-                        match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
-                            Ok(Ok(response)) => {
-                                info!(
-                                    "AGENT_PERMISSION_RESOLVED | tool={} | allowed={} | remember={}",
-                                    call.name, response.allowed, response.remember
-                                );
-                                if response.remember
-                                    && let Some(ref perms) = tool_permissions {
-                                        let mut guard = perms.lock().await;
-                                        if response.allowed {
-                                            guard.allow_always(&call.name);
-                                        } else {
-                                            guard.deny_always(&call.name);
-                                        }
-                                    }
-                                if !response.allowed {
-                                    let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                                        tool_name: call.name.clone(),
-                                        output: "Tool execution denied by user.".to_string(),
-                                        is_error: true,
-                                        duration_ms: 0,
-                                        diff: None,
-                                    }).await;
-                                    work.push(LlmMessage {
-                                        role: MessageRole::Tool,
-                                        content: "Tool execution was denied by user.".to_string(),
-                                        tool_call_id: None,
-                                        tool_name: Some(call.name.clone()),
-                                        tool_calls: None,
-                                    });
-                                    continue;
-                                }
-                            }
-                            Ok(Err(_)) => {
-                                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                                    tool_name: call.name.clone(),
-                                    output: "Permission request cancelled.".to_string(),
-                                    is_error: true,
-                                    duration_ms: 0,
-                                    diff: None,
-                                }).await;
-                                continue;
-                            }
-                            Err(_) => {
-                                warn!("AGENT_LOOP | permission timeout (120s), auto-denying {}", call.name);
-                                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                                    tool_name: call.name.clone(),
-                                    output: "Permission request timed out (120s). Tool execution auto-denied.".to_string(),
-                                    is_error: true,
-                                    duration_ms: 0,
-                                    diff: None,
-                                }).await;
-                                work.push(LlmMessage {
-                                    role: MessageRole::Tool,
-                                    content: "Permission request timed out (120s). Tool execution auto-denied.".to_string(),
-                                    tool_call_id: None,
-                                    tool_name: Some(call.name.clone()),
-                                    tool_calls: None,
-                                });
-                                continue;
-                            }
-                        }
-                    } else if !permission_allowed {
-                        let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                            tool_name: call.name.clone(),
-                            output: "Tool execution blocked by permission policy.".to_string(),
-                            is_error: true,
-                            duration_ms: 0,
-                            diff: None,
-                        }).await;
-                        work.push(LlmMessage {
-                            role: MessageRole::Tool,
-                            content: "Tool execution was blocked by permission policy.".to_string(),
-                            tool_call_id: None,
-                            tool_name: Some(call.name.clone()),
-                            tool_calls: None,
-                        });
-                        continue;
-                    }
-                }
-
-                if let Some(ref hook) = self.hook {
-                    match hook.on_tool_call(&call.name, &call.arguments, tool_risk) {
-                        ToolHookAction::Skip { reason } => {
-                            warn!("AGENT_LOOP | hook skipped {}: {}", call.name, reason);
-                            continue;
-                        }
-                        ToolHookAction::Deny { reason } => {
-                            work.push(LlmMessage {
-                                role: MessageRole::Tool,
-                                content: format!("Tool '{}' denied by hook: {}", call.name, reason),
-                                tool_call_id: None, tool_name: Some(call.name.clone()), tool_calls: None,
-                            });
-                            continue;
-                        }
-                        ToolHookAction::Continue => {}
-                    }
-                }
-
-                let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
-                let tool_start = std::time::Instant::now();
-                let allowed_list: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
-                let result = tool_executor.execute_single(&call.name, call.arguments.clone(), allowed_list.as_deref()).await;
-                let duration_ms = tool_start.elapsed().as_millis() as u64;
-                let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
-
-                let full_output = result.as_ref().map(|r| r.output.clone()).unwrap_or_default();
-                let (output, is_error) = if let Some(r) = result { (Self::truncate_tool_result(&r.output), r.is_error) } else {
-                    let available = tool_definitions.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
-                    let msg = format!("Tool '{}' is not available. Available tools: {}", call.name, available);
-                    (msg, true)
-                };
-
-                // Git diff for write/replace
-                let diff = if (call.name == "write_file" || call.name == "replace_in_file") && !is_error {
-                    if let Some(path_val) = call.arguments.get("path").or_else(|| call.arguments.get("file")) {
-                        if let Some(path_str) = path_val.as_str() {
-                            use std::process::Command;
-                            Command::new("git").args(["diff", "--no-color", "--", path_str]).output()
-                                .ok().and_then(|o| {
-                                    let dt = String::from_utf8_lossy(&o.stdout).to_string();
-                                    if dt.trim().is_empty() { None } else { Some(dt) }
-                                })
-                        } else { None }
-                    } else { None }
-                } else { None };
-
-                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
-                    tool_name: call.name.clone(),
-                    output: output.clone(),
-                    is_error,
-                    duration_ms,
-                    diff,
-                }).await;
-
-                // Truncate agent_content for LLM context (Riesgo #5).
-// The full output is still available in the event_tx send above for UI display.
-let agent_content = if is_error { output } else { Self::truncate_tool_result(&full_output) };
-
-                // ── LoopGuard: register write-tool execution ──
-                {
-                    let input_str = serde_json::to_string(&call.arguments).unwrap_or_default();
-                    let loop_check = self.loop_guard.lock().unwrap().register(
-                        &call.name,
-                        &input_str,
-                        &agent_content,
-                        None,
-                    );
-                    if loop_check.is_loop() {
-                        warn!("AGENT_LOOP_GUARD | {} — {}", call.name, loop_check.to_message());
-                        work.push(LlmMessage {
-                            role: MessageRole::System,
-                            content: loop_check.to_message(),
-                            tool_call_id: None, tool_name: None, tool_calls: None,
-                        });
-                    }
-                }
-
-                if let Some(ref hook) = self.hook {
-                    match hook.on_tool_result(&call.name, &agent_content, is_error, duration_ms) {
-                        ResultHookAction::Suppress => {},
-                        ResultHookAction::Modify(m) => {
-                            let call_id = format!("call_{}", call_history.len());
-                            work.push(LlmMessage {
-                                role: MessageRole::Tool,
-                                content: m,
-                                tool_call_id: Some(call_id),
-                                tool_name: Some(call.name.clone()),
-                                tool_calls: None,
-                            });
-                        },
-                        ResultHookAction::Continue => {
-                            let call_id = format!("call_{}", call_history.len());
-                            work.push(LlmMessage {
-                                role: MessageRole::Tool,
-                                content: Self::truncate_tool_result(&agent_content),
-                                tool_call_id: Some(call_id),
-                                tool_name: Some(call.name.clone()),
-                                tool_calls: None,
-                            });
-                        },
+                    if !batch.is_empty() {
+                        tool_budget_exceeded |= self.execute_read_batch(
+                            &iteration_tool_calls,
+                            &batch,
+                            &mut outcomes,
+                            &mut read_cache,
+                            tool_executor,
+                            allowed_tools,
+                            event_tx,
+                            &mut guidance,
+                        ).await;
                     }
                 } else {
-                    let call_id = format!("call_{}", call_history.len());
-                    work.push(LlmMessage {
-                        role: MessageRole::Tool,
-                        content: Self::truncate_tool_result(&agent_content),
-                        tool_call_id: Some(call_id),
-                        tool_name: Some(call.name.clone()),
-                        tool_calls: None,
-                    });
+                    if outcomes[idx].is_none() {
+                        let (outcome, exceeded) = self.execute_write(
+                            &iteration_tool_calls[idx],
+                            tool_executor,
+                            &tool_definitions,
+                            allowed_tools,
+                            event_tx,
+                            tool_permissions.as_ref(),
+                            &mut read_cache,
+                            &mut guidance,
+                        ).await;
+                        outcomes[idx] = Some(outcome);
+                        tool_budget_exceeded |= exceeded;
+                    }
+                    idx += 1;
                 }
             }
 
-// Compact history if it has grown too large (Riesgo #6).
+            Self::push_tool_results(work, &iteration_tool_calls, outcomes, "Not executed.");
+            for content in guidance {
+                work.push(LlmMessage {
+                    role: MessageRole::System,
+                    content,
+                    tool_call_id: None, tool_name: None, tool_calls: None,
+                });
+            }
+
+            if tool_budget_exceeded {
+                warn!("AGENT_LOOP_TOOL_BUDGET | per-turn tool execution limit reached at iteration={}, forcing final answer", iteration);
+                terminated_reason = Some("ToolBudgetExceeded".to_string());
+                if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
+                break;
+            }
+
+            // Compact history if it has grown too large (Riesgo #6).
             self.compact_history_if_needed(work, provider, event_tx).await;
 
             // If we hit the absolute iteration ceiling, accept whatever content
@@ -923,7 +642,7 @@ let agent_content = if is_error { output } else { Self::truncate_tool_result(&fu
                 messages: std::mem::take(work),
                 input_tokens: total_input_tokens,
                 output_tokens: total_output_tokens,
-                terminated_reason: None,
+                terminated_reason: terminated_reason.clone(),
             };
             if let HookAction::Terminate { .. } = hook.on_loop_complete(&result) {
                 Ok(result)
@@ -936,9 +655,316 @@ let agent_content = if is_error { output } else { Self::truncate_tool_result(&fu
                 messages: std::mem::take(work),
                 input_tokens: total_input_tokens,
                 output_tokens: total_output_tokens,
-                terminated_reason: None,
+                terminated_reason,
             })
         }
+    }
+
+    /// Key for the per-run read cache: tool name + full arguments.
+    fn cache_key(call: &NativeToolCall) -> String {
+        format!("{}:{}", call.name, serde_json::to_string(&call.arguments).unwrap_or_default())
+    }
+
+    /// Appends one Tool message per call, in order, each carrying its call id.
+    /// Calls without an outcome get `missing` as an error result, so the
+    /// assistant→tool sequence is always complete.
+    fn push_tool_results(
+        work: &mut Vec<LlmMessage>,
+        calls: &[NativeToolCall],
+        outcomes: Vec<Option<ToolOutcome>>,
+        missing: &str,
+    ) {
+        for (call, outcome) in calls.iter().zip(outcomes) {
+            let outcome = outcome.unwrap_or_else(|| ToolOutcome::error(missing));
+            info!(
+                "AGENT_TOOL_RESULT | id={} | tool={} | is_error={} | chars={}",
+                call.id.as_deref().unwrap_or(""), call.name, outcome.is_error, outcome.content.len()
+            );
+            work.push(LlmMessage {
+                role: MessageRole::Tool,
+                content: outcome.content,
+                tool_call_id: call.id.clone(),
+                tool_name: Some(call.name.clone()),
+                tool_calls: None,
+            });
+        }
+    }
+
+    /// Registers an executed call with the `LoopGuard`. Pushes feedback into
+    /// `guidance` when a loop is detected; returns `true` when the per-turn
+    /// tool budget is exhausted and the loop must stop.
+    fn guard_tool_execution(&self, call: &NativeToolCall, output: &str, guidance: &mut Vec<String>) -> bool {
+        let input = serde_json::to_string(&call.arguments).unwrap_or_default();
+        let check = match self.loop_guard.lock() {
+            Ok(mut guard) => guard.register(&call.name, &input, output, None),
+            Err(_) => return false,
+        };
+        if check.is_loop() {
+            warn!("AGENT_LOOP_GUARD | {} — {}", call.name, check.to_message());
+            guidance.push(check.to_message());
+        }
+        matches!(check, LoopCheck::DepthExceeded { .. })
+    }
+
+    /// Runs a batch of read-only calls (`batch` = indices into `calls`)
+    /// concurrently and stores one outcome per call. Returns `true` if the
+    /// per-turn tool budget was exhausted.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_read_batch(
+        &self,
+        calls: &[NativeToolCall],
+        batch: &[usize],
+        outcomes: &mut [Option<ToolOutcome>],
+        read_cache: &mut std::collections::HashMap<String, String>,
+        tool_executor: &ToolExecutor,
+        allowed_tools: &Option<Vec<String>>,
+        event_tx: &mpsc::Sender<AppEvent>,
+        guidance: &mut Vec<String>,
+    ) -> bool {
+        let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
+        let batch_start = std::time::Instant::now();
+
+        // Serve cache hits instantly; execute the rest.
+        let mut to_execute: Vec<usize> = Vec::new();
+        for &i in batch {
+            let call = &calls[i];
+            let cached = CACHEABLE_TOOLS.contains(&call.name.as_str())
+                .then(|| read_cache.get(&Self::cache_key(call)))
+                .flatten();
+            if let Some(content) = cached {
+                info!("AGENT_LOOP_READ_CACHE_HIT | {}", call.name);
+                let content = Self::truncate_tool_result(content);
+                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                    tool_name: call.name.clone(),
+                    output: content.clone(),
+                    is_error: false,
+                    duration_ms: 0,
+                    diff: None,
+                }).await;
+                outcomes[i] = Some(ToolOutcome::ok(content));
+            } else {
+                to_execute.push(i);
+            }
+        }
+
+        let mut budget_exceeded = false;
+        if !to_execute.is_empty() {
+            let requests: Vec<ToolRequest> = to_execute.iter()
+                .map(|&i| ToolRequest {
+                    tool_name: calls[i].name.clone(),
+                    input: calls[i].arguments.clone(),
+                })
+                .collect();
+            let allowed_slice: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
+            // Results come back in request order, so they zip 1:1 with `to_execute`.
+            let results = tool_executor.execute_parallel(requests, allowed_slice.as_deref()).await;
+            let duration_ms = u64::try_from(batch_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+            let mut invalidate_cache = false;
+            for (&i, (_, result)) in to_execute.iter().zip(results) {
+                let call = &calls[i];
+                let content = Self::truncate_tool_result(&result.output);
+                let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                    tool_name: call.name.clone(),
+                    output: content.clone(),
+                    is_error: result.is_error,
+                    duration_ms,
+                    diff: None,
+                }).await;
+                if !result.is_error && CACHEABLE_TOOLS.contains(&call.name.as_str()) {
+                    read_cache.insert(Self::cache_key(call), result.output.clone());
+                }
+                // A shell command may have modified files: cached reads are stale.
+                if call.name == "shell_command" {
+                    invalidate_cache = true;
+                }
+                budget_exceeded |= self.guard_tool_execution(call, &result.output, guidance);
+                outcomes[i] = Some(ToolOutcome { content, is_error: result.is_error });
+            }
+            if invalidate_cache {
+                read_cache.clear();
+            }
+        }
+
+        let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
+        budget_exceeded
+    }
+
+    /// Asks the user for permission to run `call`. Returns `None` if allowed,
+    /// or the outcome to report to the model if not.
+    async fn request_permission(
+        &self,
+        call: &NativeToolCall,
+        tool_risk: RiskLevel,
+        event_tx: &mpsc::Sender<AppEvent>,
+        tool_permissions: Option<&std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>>,
+    ) -> Option<ToolOutcome> {
+        if let Some(perms) = tool_permissions {
+            let verdict = perms.lock().await.check(&call.name, &tool_risk);
+            match verdict {
+                lazyllm_core::permissions::PermissionVerdict::Allow => return None,
+                lazyllm_core::permissions::PermissionVerdict::Deny => {
+                    return Some(ToolOutcome::error("Tool execution was blocked by permission policy."));
+                }
+                lazyllm_core::permissions::PermissionVerdict::Ask => {}
+            }
+        }
+
+        let args_preview = serde_json::to_string(&call.arguments).unwrap_or_default();
+        let short_preview = if args_preview.len() > 120 {
+            format!("{}...", &args_preview[..args_preview.ceil_char_boundary(117)])
+        } else {
+            args_preview
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel::<PermissionResponse>();
+        if event_tx.send(AppEvent::RequestToolPermission {
+            tool_name: call.name.clone(),
+            args_preview: short_preview,
+            risk_level: tool_risk,
+            response_tx: tx,
+        }).await.is_err() {
+            // Nobody is listening: waiting would only burn the timeout.
+            warn!("AGENT_PERMISSION_NO_HANDLER | tool={} | auto-denying", call.name);
+            return Some(ToolOutcome::error("Tool execution denied: no permission handler is available."));
+        }
+        info!(
+            "AGENT_PERMISSION_WAIT | tool={} | risk={:?} | waiting_for_user (max {}s)",
+            call.name, tool_risk, self.permission_timeout.as_secs()
+        );
+
+        match tokio::time::timeout(self.permission_timeout, rx).await {
+            Ok(Ok(response)) => {
+                info!(
+                    "AGENT_PERMISSION_RESOLVED | tool={} | allowed={} | remember={}",
+                    call.name, response.allowed, response.remember
+                );
+                if response.remember
+                    && let Some(perms) = tool_permissions {
+                        let mut guard = perms.lock().await;
+                        if response.allowed {
+                            guard.allow_always(&call.name);
+                        } else {
+                            guard.deny_always(&call.name);
+                        }
+                    }
+                if response.allowed {
+                    None
+                } else {
+                    Some(ToolOutcome::error("Tool execution was denied by user."))
+                }
+            }
+            Ok(Err(_)) => Some(ToolOutcome::error("Permission request was cancelled; tool not executed.")),
+            Err(_) => {
+                warn!("AGENT_LOOP | permission timeout ({}s), auto-denying {}", self.permission_timeout.as_secs(), call.name);
+                Some(ToolOutcome::error(format!(
+                    "Permission request timed out ({}s). Tool execution auto-denied.",
+                    self.permission_timeout.as_secs()
+                )))
+            }
+        }
+    }
+
+    /// Runs one write (or otherwise non-read) tool call, including permission
+    /// and hooks. Returns its outcome and whether the tool budget ran out.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_write(
+        &self,
+        call: &NativeToolCall,
+        tool_executor: &ToolExecutor,
+        tool_definitions: &[ToolDefinition],
+        allowed_tools: &Option<Vec<String>>,
+        event_tx: &mpsc::Sender<AppEvent>,
+        tool_permissions: Option<&std::sync::Arc<tokio::sync::Mutex<ToolPermissions>>>,
+        read_cache: &mut std::collections::HashMap<String, String>,
+        guidance: &mut Vec<String>,
+    ) -> (ToolOutcome, bool) {
+        let tool_risk = tool_executor.find_tool(&call.name)
+            .map_or(RiskLevel::High, |t| t.risk_level());
+
+        let report_blocked = |outcome: ToolOutcome| async {
+            let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+                tool_name: call.name.clone(),
+                output: outcome.content.clone(),
+                is_error: true,
+                duration_ms: 0,
+                diff: None,
+            }).await;
+            (outcome, false)
+        };
+
+        if PERMISSION_TOOLS.contains(&call.name.as_str())
+            && let Some(denied) = self.request_permission(call, tool_risk, event_tx, tool_permissions).await
+        {
+            return report_blocked(denied).await;
+        }
+
+        if let Some(ref hook) = self.hook {
+            match hook.on_tool_call(&call.name, &call.arguments, tool_risk) {
+                ToolHookAction::Skip { reason } => {
+                    warn!("AGENT_LOOP | hook skipped {}: {}", call.name, reason);
+                    return report_blocked(ToolOutcome::error(format!("Tool '{}' skipped: {reason}", call.name))).await;
+                }
+                ToolHookAction::Deny { reason } => {
+                    return report_blocked(ToolOutcome::error(format!("Tool '{}' denied by hook: {reason}", call.name))).await;
+                }
+                ToolHookAction::Continue => {}
+            }
+        }
+
+        let _ = event_tx.send(AppEvent::SetToolActive(true)).await;
+        let tool_start = std::time::Instant::now();
+        let allowed_list: Option<Vec<Vec<String>>> = allowed_tools.as_ref().map(|v| vec![v.clone()]);
+        let result = tool_executor.execute_single(&call.name, call.arguments.clone(), allowed_list.as_deref()).await;
+        let duration_ms = u64::try_from(tool_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let _ = event_tx.send(AppEvent::SetToolActive(false)).await;
+
+        // The workspace may have changed: cached reads are stale.
+        read_cache.clear();
+
+        let (full_output, is_error) = match result {
+            Some(r) => (r.output, r.is_error),
+            None => {
+                let available = tool_definitions.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
+                (format!("Tool '{}' is not available. Available tools: {}", call.name, available), true)
+            }
+        };
+        let content = Self::truncate_tool_result(&full_output);
+
+        let diff = if (call.name == "write_file" || call.name == "replace_in_file") && !is_error {
+            Self::git_diff(tool_executor.root_path(), call).await
+        } else {
+            None
+        };
+
+        let _ = event_tx.send(AppEvent::AgentLoopToolResult {
+            tool_name: call.name.clone(),
+            output: content.clone(),
+            is_error,
+            duration_ms,
+            diff,
+        }).await;
+
+        let budget_exceeded = self.guard_tool_execution(call, &full_output, guidance);
+
+        let content = match self.hook.as_ref().map(|h| h.on_tool_result(&call.name, &content, is_error, duration_ms)) {
+            Some(ResultHookAction::Suppress) => "(tool output suppressed by hook)".to_string(),
+            Some(ResultHookAction::Modify(m)) => m,
+            Some(ResultHookAction::Continue) | None => content,
+        };
+        (ToolOutcome { content, is_error }, budget_exceeded)
+    }
+
+    /// `git diff` for the file a write tool touched, for the UI.
+    async fn git_diff(root: &std::path::Path, call: &NativeToolCall) -> Option<String> {
+        let path = call.arguments.get("path").or_else(|| call.arguments.get("file"))?.as_str()?;
+        let output = tokio::process::Command::new("git")
+            .arg("-C").arg(root)
+            .args(["diff", "--no-color", "--", path])
+            .output()
+            .await
+            .ok()?;
+        let diff = String::from_utf8_lossy(&output.stdout).to_string();
+        (!diff.trim().is_empty()).then_some(diff)
     }
 
     /// Compact the work history if it grows beyond `COMPACT_THRESHOLD`.
@@ -957,7 +983,14 @@ let agent_content = if is_error { output } else { Self::truncate_tool_result(&fu
             return;
         }
 
-        let to_compact = work[..work.len() - KEEP_RECENT].to_vec();
+        // Never split an assistant tool_call message from its Tool results:
+        // move the cut back until the kept tail does not start with a Tool
+        // message (orphaned results are rejected by strict providers).
+        let mut drain_end = work.len() - KEEP_RECENT;
+        while drain_end > 0 && work[drain_end].role == MessageRole::Tool {
+            drain_end -= 1;
+        }
+        let to_compact = work[..drain_end].to_vec();
         if to_compact.is_empty() {
             return;
         }
@@ -1030,7 +1063,6 @@ let agent_content = if is_error { output } else { Self::truncate_tool_result(&fu
         }
 
         // Drain the to_compact slice and insert the summary at the front
-        let drain_end = work.len() - KEEP_RECENT;
         work.drain(0..drain_end);
         work.insert(0, LlmMessage {
             role: MessageRole::System,

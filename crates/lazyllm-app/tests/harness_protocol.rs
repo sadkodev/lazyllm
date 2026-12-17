@@ -1,0 +1,315 @@
+//! Agent-loop protocol and guard regressions found in the 2026-12-17 audit
+//! (`docs/qa-reports/harness-level-2026-12-17.md`).
+//!
+//! The core invariant: every tool call in an assistant message is answered by
+//! exactly one Tool message carrying that call's id, in call order, with no
+//! other message in between.
+
+mod mock_provider;
+mod mock_tool;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use lazyllm_app::agent_loop::{AgentLoop, AgentLoopResult};
+use lazyllm_core::events::AppEvent;
+use lazyllm_core::llm::{LlmMessage, ToolDefinition};
+use lazyllm_core::message::MessageRole;
+use lazyllm_core::mode::AgentMode;
+use lazyllm_core::permissions::ToolPermissions;
+use lazyllm_core::security::RiskLevel;
+use lazyllm_core::tool::Tool;
+use lazyllm_tools::tool_executor::ToolExecutor;
+use serde_json::json;
+
+use mock_provider::*;
+use mock_tool::{CounterTool, EchoTool};
+
+fn executor(tools: Vec<Arc<dyn Tool>>) -> ToolExecutor {
+    let mut exec = ToolExecutor::new(PathBuf::from("."));
+    for tool in tools {
+        exec.register_tool(tool);
+    }
+    exec
+}
+
+fn defs(names: &[&str]) -> Vec<ToolDefinition> {
+    names
+        .iter()
+        .map(|n| ToolDefinition {
+            name: (*n).to_string(),
+            description: "test".into(),
+            parameters: json!({"type": "object", "properties": {}, "required": []}),
+        })
+        .collect()
+}
+
+fn msg(role: MessageRole, content: &str) -> LlmMessage {
+    LlmMessage { role, content: content.into(), tool_call_id: None, tool_name: None, tool_calls: None }
+}
+
+async fn run(
+    agent: AgentLoop,
+    provider: &MockProvider,
+    exec: &ToolExecutor,
+    tools: &[&str],
+    perms: Option<Arc<tokio::sync::Mutex<ToolPermissions>>>,
+    event_tx: &tokio::sync::mpsc::Sender<AppEvent>,
+) -> AgentLoopResult {
+    let history = vec![msg(MessageRole::System, "sys"), msg(MessageRole::User, "go")];
+    let mut work = Vec::new();
+    let allowed = Some(tools.iter().map(|s| (*s).to_string()).collect());
+    agent
+        .run(provider, exec, &history, &mut work, &defs(tools), &allowed, event_tx, perms, AgentMode::Build)
+        .await
+        .expect("agent loop should succeed")
+}
+
+/// Asserts the protocol invariant over a whole message list.
+fn assert_tool_protocol(messages: &[LlmMessage]) {
+    let mut i = 0;
+    while i < messages.len() {
+        let m = &messages[i];
+        assert!(
+            !(m.role == MessageRole::Tool && (i == 0 || messages[i - 1].role != MessageRole::Tool && messages[i - 1].tool_calls.is_none())),
+            "orphan Tool message at {i}: {}",
+            m.content
+        );
+        if let Some(calls) = &m.tool_calls {
+            let ids: Vec<_> = calls.iter().map(|c| c.id.clone().expect("call without id")).collect();
+            let unique: std::collections::HashSet<_> = ids.iter().collect();
+            assert_eq!(unique.len(), ids.len(), "duplicate call ids: {ids:?}");
+            for (k, id) in ids.iter().enumerate() {
+                let r = messages.get(i + 1 + k).unwrap_or_else(|| panic!("missing result for {id}"));
+                assert_eq!(r.role, MessageRole::Tool, "expected Tool result for {id}, got {:?}: {}", r.role, r.content);
+                assert_eq!(r.tool_call_id.as_ref(), Some(id), "result {k} answers the wrong call");
+            }
+            i += 1 + ids.len();
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn loop_warnings(messages: &[LlmMessage]) -> Vec<&str> {
+    messages
+        .iter()
+        .filter(|m| m.content.contains("LOOP") || m.content.contains("BUDGET"))
+        .map(|m| m.content.as_str())
+        .collect()
+}
+
+/// C1: a batch of parallel reads must pair each result with its own call.
+#[tokio::test]
+async fn parallel_reads_pair_results_with_their_calls() {
+    let calls: Vec<_> = (0..10).map(|i| ("read_file", json!({"file": format!("f{i}.txt")}))).collect();
+    let provider = MockProvider::new(vec![response_with_tools(calls), response_text_only("done")]);
+    let exec = executor(vec![Arc::new(EchoTool::new("read_file"))]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+
+    let result = run(AgentLoop::new(), &provider, &exec, &["read_file"], None, &tx).await;
+
+    assert_tool_protocol(&result.messages);
+    let tool_msgs: Vec<_> = result.messages.iter().filter(|m| m.role == MessageRole::Tool).collect();
+    assert_eq!(tool_msgs.len(), 10);
+    for (i, m) in tool_msgs.iter().enumerate() {
+        assert!(m.content.contains(&format!("f{i}.txt")), "result {i} has someone else's content: {}", m.content);
+    }
+    assert!(loop_warnings(&result.messages).is_empty(), "false loop warnings: {:?}", loop_warnings(&result.messages));
+}
+
+/// C1: the read cache must be keyed per call — re-reading f0 after reading
+/// f0..f3 in parallel must return f0's content, not another file's.
+#[tokio::test]
+async fn read_cache_is_keyed_per_file() {
+    let calls: Vec<_> = (0..4).map(|i| ("read_file", json!({"file": format!("f{i}.txt")}))).collect();
+    let provider = MockProvider::new(vec![
+        response_with_tools(calls),
+        response_with_tools(vec![("read_file", json!({"file": "f0.txt"}))]),
+        response_text_only("done"),
+    ]);
+    let exec = executor(vec![Arc::new(EchoTool::new("read_file"))]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+
+    let result = run(AgentLoop::new(), &provider, &exec, &["read_file"], None, &tx).await;
+
+    assert_tool_protocol(&result.messages);
+    let last = result.messages.iter().rev().find(|m| m.role == MessageRole::Tool).unwrap();
+    assert!(last.content.contains("f0.txt"), "cache returned the wrong file: {}", last.content);
+}
+
+/// C2: a normal turn with more than 8 tool calls must not trigger the guard.
+#[tokio::test]
+async fn many_tool_calls_do_not_trigger_loop_guard() {
+    let mut responses: Vec<_> = (0..12)
+        .map(|i| response_with_tool("", "read_file", json!({"file": format!("f{i}.txt")})))
+        .collect();
+    responses.push(response_text_only("done"));
+    let provider = MockProvider::new(responses);
+    let exec = executor(vec![Arc::new(EchoTool::new("read_file"))]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+
+    let result = run(AgentLoop::new().with_max_iterations(20), &provider, &exec, &["read_file"], None, &tx).await;
+
+    assert_tool_protocol(&result.messages);
+    assert!(loop_warnings(&result.messages).is_empty(), "false loop warnings: {:?}", loop_warnings(&result.messages));
+    assert_eq!(result.terminated_reason, None);
+    assert!(result.content.contains("done"));
+}
+
+/// The per-turn tool budget is a hard stop, and the guard resets per run.
+#[tokio::test]
+async fn tool_budget_stops_the_loop() {
+    let mut responses: Vec<_> = (0..6)
+        .map(|i| response_with_tool("", "read_file", json!({"file": format!("f{i}.txt")})))
+        .collect();
+    responses.push(response_text_only("summary"));
+    let provider = MockProvider::new(responses);
+    let exec = executor(vec![Arc::new(EchoTool::new("read_file"))]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+
+    let result = run(
+        AgentLoop::new().with_max_iterations(20).with_tool_budget(3),
+        &provider,
+        &exec,
+        &["read_file"],
+        None,
+        &tx,
+    )
+    .await;
+
+    assert_tool_protocol(&result.messages);
+    assert_eq!(result.terminated_reason.as_deref(), Some("ToolBudgetExceeded"));
+    let executed = result.messages.iter().filter(|m| m.role == MessageRole::Tool).count();
+    assert_eq!(executed, 4, "loop should stop right after the call that exceeded the budget");
+}
+
+/// Denied / unanswerable permission requests still produce a Tool result,
+/// and a missing permission handler does not block for the full timeout.
+#[tokio::test]
+async fn denied_write_still_answers_the_call() {
+    let provider = MockProvider::new(vec![
+        response_with_tools(vec![
+            ("read_file", json!({"file": "a"})),
+            ("write_file", json!({"path": "a", "content": "x"})),
+        ]),
+        response_text_only("done"),
+    ]);
+    let exec = executor(vec![
+        Arc::new(EchoTool::new("read_file")),
+        Arc::new(EchoTool::new("write_file").with_risk(RiskLevel::High)),
+    ]);
+    let (tx, rx) = tokio::sync::mpsc::channel(256);
+    drop(rx); // no UI listening for permission requests
+
+    let started = std::time::Instant::now();
+    let result = run(AgentLoop::new(), &provider, &exec, &["read_file", "write_file"], None, &tx).await;
+
+    assert!(started.elapsed() < Duration::from_secs(5), "waited for a permission nobody can answer");
+    assert_tool_protocol(&result.messages);
+    let write_result = result.messages.iter().find(|m| m.tool_name.as_deref() == Some("write_file")).unwrap();
+    assert!(write_result.content.contains("denied"), "{}", write_result.content);
+}
+
+/// Permission timeout also answers the call (and is configurable).
+#[tokio::test]
+async fn permission_timeout_answers_the_call() {
+    let provider = MockProvider::new(vec![
+        response_with_tool("", "write_file", json!({"path": "a", "content": "x"})),
+        response_text_only("done"),
+    ]);
+    let exec = executor(vec![Arc::new(EchoTool::new("write_file").with_risk(RiskLevel::High))]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256); // listener alive but never answers
+
+    let result = run(
+        AgentLoop::new().with_permission_timeout(Duration::from_millis(100)),
+        &provider,
+        &exec,
+        &["write_file"],
+        None,
+        &tx,
+    )
+    .await;
+
+    assert_tool_protocol(&result.messages);
+    let r = result.messages.iter().find(|m| m.role == MessageRole::Tool).unwrap();
+    assert!(r.content.contains("timed out"), "{}", r.content);
+}
+
+/// Reads after a write must not be served from a stale cache.
+#[tokio::test]
+async fn write_invalidates_read_cache() {
+    let provider = MockProvider::new(vec![
+        response_with_tool("", "read_file", json!({"file": "a"})),
+        response_with_tool("", "write_file", json!({"path": "a", "content": "x"})),
+        response_with_tool("", "read_file", json!({"file": "a"})),
+        response_text_only("done"),
+    ]);
+    let exec = executor(vec![
+        Arc::new(CounterTool::new("read_file")),
+        Arc::new(EchoTool::new("write_file").with_risk(RiskLevel::High)),
+    ]);
+    let perms = Arc::new(tokio::sync::Mutex::new(ToolPermissions::new()));
+    perms.lock().await.allow_always("write_file");
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+
+    let result = run(AgentLoop::new(), &provider, &exec, &["read_file", "write_file"], Some(perms), &tx).await;
+
+    assert_tool_protocol(&result.messages);
+    let reads: Vec<_> = result
+        .messages
+        .iter()
+        .filter(|m| m.tool_name.as_deref() == Some("read_file"))
+        .map(|m| m.content.as_str())
+        .collect();
+    assert_eq!(reads, vec!["v1", "v2"], "second read was served from a stale cache");
+}
+
+/// Mixed read/write batches keep call order in the results.
+#[tokio::test]
+async fn mixed_batch_keeps_call_order() {
+    let provider = MockProvider::new(vec![
+        response_with_tools(vec![
+            ("read_file", json!({"file": "1"})),
+            ("write_file", json!({"path": "2", "content": "x"})),
+            ("read_file", json!({"file": "3"})),
+        ]),
+        response_text_only("done"),
+    ]);
+    let exec = executor(vec![
+        Arc::new(EchoTool::new("read_file")),
+        Arc::new(EchoTool::new("write_file").with_risk(RiskLevel::High)),
+    ]);
+    let perms = Arc::new(tokio::sync::Mutex::new(ToolPermissions::new()));
+    perms.lock().await.allow_always("write_file");
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+
+    let result = run(AgentLoop::new(), &provider, &exec, &["read_file", "write_file"], Some(perms), &tx).await;
+
+    assert_tool_protocol(&result.messages);
+    let order: Vec<_> = result
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::Tool)
+        .map(|m| m.tool_name.clone().unwrap())
+        .collect();
+    assert_eq!(order, vec!["read_file", "write_file", "read_file"]);
+}
+
+/// Repeated identical calls are answered (not dropped) and not executed again.
+#[tokio::test]
+async fn repeated_calls_are_answered_without_executing() {
+    let same = response_with_tool("", "read_file", json!({"file": "x"}));
+    let provider = MockProvider::new(vec![
+        same.clone(), same.clone(), same.clone(), same.clone(), same.clone(), same,
+        response_text_only("done"),
+    ]);
+    let exec = executor(vec![Arc::new(CounterTool::new("read_file"))]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+
+    let result = run(AgentLoop::new().with_max_iterations(10), &provider, &exec, &["read_file"], None, &tx).await;
+
+    assert_tool_protocol(&result.messages);
+    assert!(result.messages.iter().any(|m| m.role == MessageRole::Tool && m.content.contains("Not executed")));
+}

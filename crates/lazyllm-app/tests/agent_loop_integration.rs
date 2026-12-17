@@ -511,6 +511,7 @@ async fn test_write_file_still_in_writes_partition() {
     let mut work: Vec<LlmMessage> = Vec::new();
 
     let result = AgentLoop::new()
+        .with_permission_timeout(std::time::Duration::from_millis(200))
         .with_max_iterations(5)
         .run(
             &provider,
@@ -589,6 +590,10 @@ async fn test_truncate_tool_output() {
         "Truncation should include a clear marker, got: {}",
         &tool_msg.content[..tool_msg.content.len().min(200)]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Test 14: Sub-fix A — text response in coding mode injects tool reminder
 //
 // When the model in BUILD mode responds with text but no tool calls,
 // the agent loop should inject a system reminder listing available tools
