@@ -170,7 +170,11 @@ impl ChatPort for ChatServiceAdapter {
         let svc = Arc::clone(&self.svc);
         tokio::spawn(async move {
             let mut guard = svc.lock().await;
-            let _ = guard.run_agent_loop(&prompt, sender, mode, cancel_token).await;
+            // A failed run must reach the UI; otherwise it waits forever.
+            if let Err(e) = guard.run_agent_loop(&prompt, sender.clone(), mode, cancel_token).await {
+                tracing::warn!("AGENT_LOOP_FAILED | {e}");
+                let _ = sender.send(AppEvent::Error(e.to_string())).await;
+            }
         });
         Ok(())
     }

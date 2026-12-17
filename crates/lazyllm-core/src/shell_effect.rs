@@ -232,6 +232,8 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "which", "file", "stat", "du", "df", "sort", "uniq", "cut", "tr", "jq", "less", "more",
     "basename", "dirname", "realpath", "readlink", "diff", "cmp", "md5sum", "sha256sum", "date",
     "whoami", "uname", "sed", "awk", "nl", "column", "printf", "true",
+    // Only changes the directory of the following stages.
+    "cd",
 ];
 const READ_ONLY_GIT: &[&str] = &[
     "status", "log", "diff", "show", "ls-files", "grep", "blame", "rev-parse", "describe",
@@ -364,14 +366,17 @@ mod read_only_tests {
 
     #[test]
     fn recognises_read_only_commands() {
-        for cmd in ["ls -la", "grep -rn foo src | head -20", "git status", "git log --oneline -5", "find . -name '*.rs'", "cat a.txt && wc -l a.txt", "sed -n 1,20p x.rs", "tree -L 2"] {
+        for cmd in ["ls -la", "grep -rn foo src | head -20", "git status", "git log --oneline -5", "find . -name '*.rs'", "cat a.txt && wc -l a.txt", "sed -n 1,20p x.rs", "tree -L 2",
+            // What models actually send: cd into the repo, then look around.
+            "cd /repo && ls && echo \"---\" && ls crates 2>/dev/null && ls docs | head -50",
+            "cd /repo && grep -rn \"Summary produced empty content\" --include=*.rs . | head -20"] {
             assert!(is_read_only_command(cmd), "{cmd}");
         }
     }
 
     #[test]
     fn rejects_mutating_or_unknown_commands() {
-        for cmd in ["cargo build", "rm -rf x", "echo hi > f", "sed -i s/a/b/ f", "find . -delete", "git commit -m x", "git checkout .", "ls $(rm x)", "npm install", "make", "FOO=1 ls", "sort -o out in", "touch a", ""] {
+        for cmd in ["cargo build", "rm -rf x", "echo hi > f", "sed -i s/a/b/ f", "find . -delete", "git commit -m x", "git checkout .", "ls $(rm x)", "npm install", "make", "FOO=1 ls", "sort -o out in", "touch a", "", "cd /repo && rm -rf x", "cd /repo && make"] {
             assert!(!is_read_only_command(cmd), "{cmd}");
         }
     }

@@ -385,3 +385,45 @@ async fn tool_calls_are_announced_to_the_activity_log() {
     assert_eq!(announced, Some(vec![("echo".to_string(), "text=hola".to_string())]));
     assert_eq!(done, 2, "one ModelDone per model call");
 }
+
+/// The budget counts what the loop spends (output + context growth), not
+/// the same large prompt re-sent on every call; and an exhausted budget
+/// still ends with LlmResponseEnd so the UI stops waiting.
+#[tokio::test]
+async fn token_budget_ignores_resent_context_and_still_ends_the_response() {
+    // Three calls with a 60k-token prompt each: 180k re-sent, ~0 grown.
+    let big = |text: &str| vec![text_chunk(text), tool_call_chunk("echo", json!({"text": "x"})), final_chunk(60_000, 50)];
+    let provider = MockProvider::new(vec![big("a"), big("b"), vec![text_chunk("final"), final_chunk(60_100, 50)]]);
+    let exec = executor(vec![Arc::new(EchoTool::new("echo"))]);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let result = run(AgentLoop::new().with_token_budget(100_000), &provider, &exec, &["echo"], None, &tx).await;
+    assert_eq!(result.terminated_reason, None, "re-sent context is not spending");
+    assert_eq!(result.content, "final");
+    drop(tx);
+    let mut ends = 0;
+    while let Some(ev) = rx.recv().await {
+        if matches!(ev, AppEvent::LlmResponseEnd { .. }) {
+            ends += 1;
+        }
+    }
+    assert_eq!(ends, 1);
+
+    // Real growth past the budget: forced summary, and still one end event.
+    let provider = MockProvider::new(vec![
+        vec![tool_call_chunk("echo", json!({"text": "x"})), final_chunk(1_000, 50)],
+        vec![tool_call_chunk("echo", json!({"text": "y"})), final_chunk(150_000, 50)],
+        vec![text_chunk("summary of findings")],
+    ]);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let result = run(AgentLoop::new().with_token_budget(100_000), &provider, &exec, &["echo"], None, &tx).await;
+    assert_eq!(result.terminated_reason.as_deref(), Some("BudgetExceeded"));
+    assert_eq!(result.content, "summary of findings");
+    drop(tx);
+    let mut ends = 0;
+    while let Some(ev) = rx.recv().await {
+        if matches!(ev, AppEvent::LlmResponseEnd { .. }) {
+            ends += 1;
+        }
+    }
+    assert_eq!(ends, 1, "budget exit must still end the response");
+}

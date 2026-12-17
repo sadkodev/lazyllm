@@ -354,6 +354,10 @@ impl AgentLoop {
 
         let mut final_content = String::new();
         let mut total_input_tokens: u64 = 0;
+        // Prompt size of the first and the latest model call, so the token
+        // budget measures what the loop added, not the context it re-sends.
+        let mut first_prompt_tokens: Option<u64> = None;
+        let mut last_prompt_tokens: u64 = 0;
         let mut total_output_tokens: u64 = 0;
         let mut call_history: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let mut text_only_count: usize = 0; // iterations without real tool calls
@@ -474,6 +478,8 @@ impl AgentLoop {
                         }
                         if let Some(inp) = chunk.input_tokens {
                             total_input_tokens += inp;
+                            last_prompt_tokens = inp;
+                            first_prompt_tokens.get_or_insert(inp);
                         }
                         if let Some(out) = chunk.output_tokens {
                             total_output_tokens += out;
@@ -526,23 +532,25 @@ impl AgentLoop {
                 continue;
             }
 
-            // ── CostGuard: check total token budget ──
+            // ── CostGuard: token budget ──
+            // Counts what the loop itself spent: generated tokens plus the
+            // context it grew (tool results). Re-sending the same prompt on
+            // every call is not new spending; counting it made a large
+            // conversation or an @file exhaust the budget after two calls.
             if let Some(budget) = self.max_total_tokens {
-                let total = total_input_tokens + total_output_tokens;
-                if total > budget {
-                    warn!("AGENT_LOOP_BUDGET_EXCEEDED | total={} | budget={}", total, budget);
+                let grown = last_prompt_tokens.saturating_sub(first_prompt_tokens.unwrap_or(last_prompt_tokens));
+                let spent = total_output_tokens + grown;
+                if spent > budget {
+                    warn!("AGENT_LOOP_BUDGET_EXCEEDED | spent={} | budget={} | total_in={}", spent, budget, total_input_tokens);
                     let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::Note(format!(
-                        "token budget exhausted ({total} > {budget}) — forcing a final summary"
+                        "token budget exhausted ({spent} > {budget}) — forcing a final summary"
                     )))).await;
-                    final_content = format!("[BudgetExceeded] Token budget exhausted ({total} > {budget}). Forcing final summary.");
+                    final_content = format!("[BudgetExceeded] Token budget exhausted ({spent} > {budget}). Forcing final summary.");
                     if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
-                    return Ok(AgentLoopResult {
-                        content: final_content,
-                        messages: std::mem::take(work),
-                        input_tokens: total_input_tokens,
-                        output_tokens: total_output_tokens,
-                        terminated_reason: Some("BudgetExceeded".to_string()),
-                    });
+                    // Leave through the common exit so the UI gets its
+                    // end-of-response event (returning here left it waiting).
+                    terminated_reason = Some("BudgetExceeded".to_string());
+                    break;
                 }
             }
 
