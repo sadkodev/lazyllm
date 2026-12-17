@@ -4,29 +4,24 @@ use crate::components::bar::BarModule;
 use lazyllm_core::config::IconConfig;
 use lazyllm_core::theme::Theme;
 
-pub struct GitModule {
-    branch: String,
-    icons: IconConfig,
-    theme: Theme,
+pub struct GitModule<'a> {
+    branch: &'a str,
+    icons: &'a IconConfig,
 }
 
-impl GitModule {
-    pub fn new(branch: String, icons: IconConfig, theme: Theme) -> Self {
-        Self {
-            branch,
-            icons,
-            theme,
-        }
+impl<'a> GitModule<'a> {
+    pub fn new(branch: &'a str, icons: &'a IconConfig) -> Self {
+        Self { branch, icons }
     }
 }
 
-impl BarModule for GitModule {
+impl BarModule for GitModule<'_> {
     fn icon(&self) -> &str {
         self.icons.git.as_str()
     }
 
     fn content(&self) -> String {
-        self.branch.clone()
+        self.branch.to_string()
     }
 
     fn color(&self, theme: &Theme) -> Color {

@@ -4,18 +4,17 @@ use crate::components::bar::BarModule;
 use lazyllm_core::config::IconConfig;
 use lazyllm_core::theme::Theme;
 
-pub struct TokensModule {
+pub struct TokensModule<'a> {
     input_tokens: u32,
     output_tokens: u32,
     context_tokens: u32,
     max_context_tokens: u32,
     streaming_chars: u32,
     is_streaming: bool,
-    icons: IconConfig,
-    theme: Theme,
+    icons: &'a IconConfig,
 }
 
-impl TokensModule {
+impl<'a> TokensModule<'a> {
     pub fn new(
         input_tokens: u32,
         output_tokens: u32,
@@ -23,8 +22,7 @@ impl TokensModule {
         max_context_tokens: u32,
         streaming_chars: u32,
         is_streaming: bool,
-        icons: IconConfig,
-        theme: Theme,
+        icons: &'a IconConfig,
     ) -> Self {
         Self {
             input_tokens,
@@ -34,7 +32,6 @@ impl TokensModule {
             streaming_chars,
             is_streaming,
             icons,
-            theme,
         }
     }
 
@@ -57,7 +54,7 @@ impl TokensModule {
     }
 }
 
-impl BarModule for TokensModule {
+impl BarModule for TokensModule<'_> {
     fn icon(&self) -> &str {
         self.icons.ctx.as_str()
     }

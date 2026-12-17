@@ -84,11 +84,11 @@ impl ModelPicker {
 
         // 2. RENDER MODELS
         let current_provider = &self.provider_order[self.selected_provider_idx];
-        let models = self
+        let models: &[ModelInfo] = self
             .providers
             .get(current_provider)
-            .cloned()
-            .unwrap_or_default();
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
 
         let model_items: Vec<ListItem> = models
             .iter()

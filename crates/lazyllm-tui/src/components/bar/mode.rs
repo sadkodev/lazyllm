@@ -6,12 +6,11 @@ use crate::components::TuiMode;
 
 pub struct ModeModule {
     mode: TuiMode,
-    theme: Theme,
 }
 
 impl ModeModule {
-    pub fn new(mode: TuiMode, theme: Theme) -> Self {
-        Self { mode, theme }
+    pub fn new(mode: TuiMode) -> Self {
+        Self { mode }
     }
 }
 

@@ -29,9 +29,15 @@ const BOX_INNER_PADDING: usize = 4;
 /// Heading icons by level (1-6) for visual hierarchy.
 const HEADING_ICONS: [&str; 6] = ["󰉫 ", "󰉬 ", "󰉭 ", "󰉮 ", "󰉯 ", "󰉰 "];
 
+/// Syntect assets are expensive to load (~tens of ms); load them once per
+/// process and share them across every renderer instance.
+static SYNTAX_SET: std::sync::LazyLock<SyntaxSet> =
+    std::sync::LazyLock::new(SyntaxSet::load_defaults_newlines);
+static THEME_SET: std::sync::LazyLock<ThemeSet> = std::sync::LazyLock::new(ThemeSet::load_defaults);
+
 pub struct MarkdownRenderer {
-    ps: SyntaxSet,
-    ts: ThemeSet,
+    ps: &'static SyntaxSet,
+    ts: &'static ThemeSet,
     theme: Theme,
 }
 
@@ -48,8 +54,8 @@ struct InlineStyle {
 impl MarkdownRenderer {
     pub fn new(theme: Theme) -> Self {
         Self {
-            ps: SyntaxSet::load_defaults_newlines(),
-            ts: ThemeSet::load_defaults(),
+            ps: &SYNTAX_SET,
+            ts: &THEME_SET,
             theme,
         }
     }
@@ -172,7 +178,7 @@ impl MarkdownRenderer {
             } else {
                 let truncated_line = truncate_to_width(line, content_width);
                 let ranges: Vec<(syntect::highlighting::Style, &str)> =
-                    h.highlight_line(&truncated_line, &self.ps).unwrap();
+                    h.highlight_line(&truncated_line, self.ps).unwrap();
                 let mut row_w = 0;
                 for (style, content) in ranges {
                     let color = Color::Rgb(style.foreground.r, style.foreground.g, style.foreground.b);

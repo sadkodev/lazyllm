@@ -4,25 +4,24 @@ use crate::components::bar::BarModule;
 use lazyllm_core::config::IconConfig;
 use lazyllm_core::theme::Theme;
 
-pub struct PwdModule {
-    pwd: String,
-    icons: IconConfig,
-    theme: Theme,
+pub struct PwdModule<'a> {
+    pwd: &'a str,
+    icons: &'a IconConfig,
 }
 
-impl PwdModule {
-    pub fn new(pwd: String, icons: IconConfig, theme: Theme) -> Self {
-        Self { pwd, icons, theme }
+impl<'a> PwdModule<'a> {
+    pub fn new(pwd: &'a str, icons: &'a IconConfig) -> Self {
+        Self { pwd, icons }
     }
 }
 
-impl BarModule for PwdModule {
+impl BarModule for PwdModule<'_> {
     fn icon(&self) -> &str {
         self.icons.pwd.as_str()
     }
 
     fn content(&self) -> String {
-        self.pwd.clone()
+        self.pwd.to_string()
     }
 
     fn color(&self, theme: &Theme) -> Color {

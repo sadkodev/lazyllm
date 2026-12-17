@@ -285,10 +285,9 @@ impl ThinkingBar {
         f.render_widget(status_paragraph, chunks[0]);
 
         // Right side: hints or debug info
-        let right_text = if let Some(ref debug) = self.debug_info {
-            debug.clone()
-        } else {
-            "ESC: Cancel | TAB: Agent | Ctrl+Alt: Stdout".to_string()
+        let right_text: &str = match self.debug_info {
+            Some(ref debug) => debug,
+            None => "ESC: Cancel | TAB: Agent | Ctrl+Alt: Stdout",
         };
 
         let hints = Span::styled(right_text, Style::default().fg(self.theme.fg_dim()));

@@ -86,6 +86,11 @@ pub struct Tui {
     pub(crate) permission_bar: Option<PermissionBar>,
     pub(crate) agent_action_buffer: String,
     pub(crate) pending_messages: std::collections::VecDeque<String>,
+    /// Set by any state change that affects the screen; the main loop only
+    /// draws when it is true.
+    pub(crate) needs_redraw: bool,
+    /// Number of ticks since start (100 ms each); used to throttle slow refreshes.
+    pub(crate) tick_count: u64,
 }
 
 #[allow(dead_code)]
@@ -258,6 +263,8 @@ impl Tui {
             tool_permissions,
             pending_permission_tx: None,
             permission_bar: None,
+            needs_redraw: true,
+            tick_count: 0,
         })
     }
     fn load_master_prompt() -> String {
@@ -312,6 +319,7 @@ impl Tui {
     pub async fn run(mut self) -> io::Result<()> {
         let mut reader = crossterm::event::EventStream::new();
         let mut tick_interval = tokio::time::interval(std::time::Duration::from_millis(100));
+        tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         // Initialize first session
         self.initialize_session().await;
@@ -323,8 +331,16 @@ impl Tui {
             .fetch_available_models(self.event_sender.clone())
             .await;
 
-        loop {
-            self.render()?;
+        // Upper bound of queued app events (e.g. LLM chunks) applied before a
+        // redraw. Coalescing a burst into one frame keeps streaming smooth
+        // without starving input handling.
+        const MAX_EVENTS_PER_FRAME: usize = 256;
+
+        'main: loop {
+            if self.needs_redraw {
+                self.render()?;
+                self.needs_redraw = false;
+            }
 
             tokio::select! {
                 biased;
@@ -333,14 +349,14 @@ impl Tui {
                     break;
                 }
                 _ = tick_interval.tick() => {
+                    // The tick handler sets `needs_redraw` itself, only when
+                    // something visible changed or is animating.
                     if self.handle_event(AppEvent::Tick).await? { break; }
                 }
-                event = self.event_receiver.recv() => {
-                    if let Some(event) = event {
-                        if self.handle_event(event).await? { break; }
-                    }
-                }
                 crossterm_event = reader.next().fuse() => {
+                    // Any terminal event (keys, paste, mouse, resize, focus)
+                    // can change what is on screen.
+                    self.needs_redraw = true;
                     match crossterm_event {
                         Some(Ok(event::Event::Key(key_event))) => {
                             if self.handle_event(AppEvent::Input(key_event)).await? { break; }
@@ -354,6 +370,22 @@ impl Tui {
                         _ => {}
                     }
                 }
+                event = self.event_receiver.recv() => {
+                    if let Some(event) = event {
+                        self.needs_redraw = true;
+                        if self.handle_event(event).await? { break; }
+                        // Drain whatever else is already queued so a burst of
+                        // stream chunks costs a single frame.
+                        for _ in 0..MAX_EVENTS_PER_FRAME {
+                            match self.event_receiver.try_recv() {
+                                Ok(event) => {
+                                    if self.handle_event(event).await? { break 'main; }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                }
             }
         }
         self.shutdown().await?;
@@ -361,7 +393,7 @@ impl Tui {
     }
 
     fn render(&mut self) -> io::Result<()> {
-        let current_view = self.current_view.clone();
+        let current_view = &self.current_view;
         let input_area = &mut self.input_area;
         let chat_area = &mut self.chat_area;
         let header = &self.header;
@@ -891,7 +923,7 @@ impl Tui {
         let mut hint_text = hint_text;
         // Sync agent mode to header
         self.header.data.agent_mode = self.input_area.agent_mode();
-        if self.current_view == View::WithPopup("model_picker".to_string()) {
+        if matches!(&self.current_view, View::WithPopup(p) if p == "model_picker") {
             hint_text = format!(
                 "{} | Enter: Select | Esc: Normal",
                 self.input_area
@@ -901,8 +933,8 @@ impl Tui {
                     .open_model_picker
                     .clone()
             );
-        } else if self.current_view == View::SessionList
-            || self.current_view == View::WithPopup("sessions".to_string())
+        } else if matches!(&self.current_view, View::SessionList)
+            || matches!(&self.current_view, View::WithPopup(p) if p == "sessions")
         {
             hint_text =
                 "↑↓: Navigate | Enter: Switch | n: New | d: Delete | Esc: Close".to_string();

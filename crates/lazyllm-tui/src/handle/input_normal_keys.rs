@@ -31,7 +31,7 @@ pub(crate) fn handle_visual_mode_keys(tui: &mut Tui, key: event::KeyEvent) -> Op
             tui.input_area.set_input_mode(TuiMode::Normal);
         }
         ShortcutAction::OpenSearch => {
-            tui.chat_area.search_query = None;
+            tui.chat_area.set_search_query(None);
             tui.input_area.search_buffer = Some(String::new());
             tui.current_view = View::WithPopup("search".to_string());
         }

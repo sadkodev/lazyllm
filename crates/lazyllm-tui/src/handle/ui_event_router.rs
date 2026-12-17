@@ -74,7 +74,7 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
             Ok(false)
         }
         AppEvent::OpenSearch => {
-            tui.chat_area.search_query = None;
+            tui.chat_area.set_search_query(None);
             tui.input_area.search_buffer = Some(String::new());
             tui.current_view = View::WithPopup("search".to_string());
             Ok(false)

@@ -62,68 +62,55 @@ impl StatusBar {
 
     fn render_side(&self, f: &mut Frame, area: Rect, modules: &[String], is_left: bool) {
         let theme_bg = Theme::to_ratatui_color(self.theme.colors.background);
-        let mut spans = Vec::new();
-
         let inactive_bg = self.theme.get_inactive();
 
-        for i in 0..modules.len() {
-            let current = &modules[i];
-            let next = modules.get(i + 1);
+        // Build each module once per frame (borrowing state, no clones).
+        let built: Vec<(&str, Box<dyn BarModule + '_>)> = modules
+            .iter()
+            .filter_map(|name| self.create_module(name).map(|m| (name.as_str(), m)))
+            .collect();
+        let bg_of = |name: &str, m: &dyn BarModule| {
+            if name == "mode" { m.color(&self.theme) } else { inactive_bg }
+        };
 
-            if let Some(module) = self.create_module(current) {
-                let module_color = module.color(&self.theme);
-                let current_bg = if current == "mode" {
-                    module_color
-                } else {
-                    inactive_bg
-                };
-                
-                // Allow modules to define their own foreground if not in 'mode' (which uses Black)
-                let current_fg = if current == "mode" {
-                    self.theme.background()
-                } else if current == "tokens" {
-                    module_color // Use dynamic color (Green/Orange/Red)
-                } else {
-                    Theme::to_ratatui_color(self.theme.colors.foreground)
-                };
+        let mut spans = Vec::with_capacity(built.len() * 4);
+        for (i, (name, module)) in built.iter().enumerate() {
+            let module_color = module.color(&self.theme);
+            let current_bg = bg_of(name, module.as_ref());
 
-                if i == 0 {
-                    spans.push(Span::styled(
-                        "\u{e0b6}",
-                        Style::default().fg(current_bg).bg(theme_bg),
-                    ));
-                }
+            // 'mode' uses inverted colours; 'tokens' colours its text by usage.
+            let current_fg = match *name {
+                "mode" => self.theme.background(),
+                "tokens" => module_color,
+                _ => Theme::to_ratatui_color(self.theme.colors.foreground),
+            };
 
-                let icon = module.icon();
-                if !icon.is_empty() {
-                    spans.push(Span::styled(
-                        format!(" {} ", icon),
-                        Style::default().fg(current_fg).bg(current_bg),
-                    ));
-                }
+            if i == 0 {
                 spans.push(Span::styled(
-                    format!("{} ", module.content()),
+                    "\u{e0b6}",
+                    Style::default().fg(current_bg).bg(theme_bg),
+                ));
+            }
+
+            let icon = module.icon();
+            if !icon.is_empty() {
+                spans.push(Span::styled(
+                    format!(" {} ", icon),
                     Style::default().fg(current_fg).bg(current_bg),
                 ));
-
-                if let Some(next_mod) = next {
-                    let next_module = self.create_module(next_mod);
-                    let next_bg = if next_mod == "mode" {
-                        next_module.as_ref().map_or(theme_bg, |m| m.color(&self.theme))
-                    } else {
-                        inactive_bg
-                    };
-                    spans.push(Span::styled(
-                        "\u{e0b4}",
-                        Style::default().fg(current_bg).bg(next_bg),
-                    ));
-                } else {
-                    spans.push(Span::styled(
-                        "\u{e0b4}",
-                        Style::default().fg(current_bg).bg(theme_bg),
-                    ));
-                }
             }
+            spans.push(Span::styled(
+                format!("{} ", module.content()),
+                Style::default().fg(current_fg).bg(current_bg),
+            ));
+
+            let next_bg = built
+                .get(i + 1)
+                .map_or(theme_bg, |(n, m)| bg_of(n, m.as_ref()));
+            spans.push(Span::styled(
+                "\u{e0b4}",
+                Style::default().fg(current_bg).bg(next_bg),
+            ));
         }
 
         let alignment = if is_left {
@@ -144,22 +131,11 @@ impl StatusBar {
         );
     }
 
-    fn create_module(&self, name: &str) -> Option<Box<dyn BarModule>> {
+    fn create_module(&self, name: &str) -> Option<Box<dyn BarModule + '_>> {
         match name {
-            "mode" => Some(Box::new(mode::ModeModule::new(
-                self.mode,
-                self.theme.clone(),
-            ))),
-            "pwd" => Some(Box::new(pwd::PwdModule::new(
-                self.pwd.clone(),
-                self.icons.clone(),
-                self.theme.clone(),
-            ))),
-            "git" => Some(Box::new(git::GitModule::new(
-                self.git_branch.clone(),
-                self.icons.clone(),
-                self.theme.clone(),
-            ))),
+            "mode" => Some(Box::new(mode::ModeModule::new(self.mode))),
+            "pwd" => Some(Box::new(pwd::PwdModule::new(&self.pwd, &self.icons))),
+            "git" => Some(Box::new(git::GitModule::new(&self.git_branch, &self.icons))),
             "tokens" => Some(Box::new(tokens::TokensModule::new(
                 self.input_tokens,
                 self.output_tokens,
@@ -167,13 +143,9 @@ impl StatusBar {
                 self.max_context_tokens,
                 self.streaming_chars,
                 self.is_streaming,
-                self.icons.clone(),
-                self.theme.clone(),
+                &self.icons,
             ))),
-            "session" => Some(Box::new(session::SessionModule::new(
-                self.session_id.clone(),
-                self.theme.clone(),
-            ))),
+            "session" => Some(Box::new(session::SessionModule::new(&self.session_id))),
             "runtime" => Some(Box::new(runtime::RuntimeModule::new())),
             _ => None,
         }
