@@ -15,4 +15,8 @@ impl AgentMode {
     pub fn session_type(&self) -> &'static str { match self { AgentMode::None => "chat", _ => "coding" } }
     #[must_use]
     pub fn is_chat(&self) -> bool { matches!(self, AgentMode::None) }
+    /// Modes that must not change the workspace. Shell commands are limited
+    /// to read-only ones (see `shell_effect::is_read_only_command`).
+    #[must_use]
+    pub fn is_read_only(&self) -> bool { matches!(self, AgentMode::Plan | AgentMode::Explore) }
 }

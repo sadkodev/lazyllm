@@ -44,7 +44,7 @@ impl Tool for ShellCommandTool {
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "Shell command to run. Supports pipes (find . -name '*.rs' | wc -l), redirects (echo hi > file.txt), operators (cmd1 && cmd2), and all standard shell syntax."
+                    "description": "Shell command to run. Supports pipes (grep -rn TODO . | wc -l), redirects (echo hi > file.txt), operators (cmd1 && cmd2), and all standard shell syntax."
                 },
                 "stdin": {
                     "type": "string",
@@ -89,6 +89,13 @@ impl Tool for ShellCommandTool {
             .unwrap_or_else(|| {
                 full_command.split_whitespace().next().unwrap_or("").to_string()
             });
+
+        if let Some(path) = lazyllm_core::shell_scope::workspace_escape(&full_command, root_path) {
+            tracing::warn!("SHELL_SCOPE_BLOCK | path={} | command={}", path, &full_command[..full_command.ceil_char_boundary(200.min(full_command.len()))]);
+            return ToolResult::error(format!(
+                "BLOCKED: `{path}` is outside the workspace. Shell commands may only access files inside the project directory."
+            ));
+        }
 
         let risk = Guardian::classify_command(&full_command);
         if risk == RiskLevel::Critical || risk == RiskLevel::High {

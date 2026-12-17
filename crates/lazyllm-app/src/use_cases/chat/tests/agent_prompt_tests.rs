@@ -18,10 +18,15 @@ use lazyllm_llm::provider::{LlmProvider, StatusLLM};
 use lazyllm_storage::in_memory::InMemoryChatRepository;
 use lazyllm_storage::types::ChatRepository;
 
-struct StubProvider;
+struct StubProvider {
+    model: String,
+}
 
 #[async_trait]
 impl LlmProvider for StubProvider {
+    async fn model_profile(&self) -> lazyllm_core::model_profile::ModelProfile {
+        lazyllm_core::model_profile::ModelProfile::from_name(&self.model)
+    }
     fn get_context_limit(&self) -> usize {
         // Return a large value to test the !is_small branch
         32768
@@ -44,8 +49,7 @@ impl LlmProvider for StubProvider {
 }
 
 fn build_test_service(model_name: &str) -> (ChatService, Chat) {
-    let _ = model_name;
-    let provider: Box<dyn LlmProvider + Send + Sync> = Box::new(StubProvider);
+    let provider: Box<dyn LlmProvider + Send + Sync> = Box::new(StubProvider { model: model_name.to_string() });
     let repo: Box<dyn ChatRepository + Send + Sync> = Box::new(InMemoryChatRepository::new());
     let model = Model::new(model_name, lazyllm_core::model::ModelProvider::Ollama).unwrap();
     let svc = ChatService::new(provider, repo, model, PathBuf::from("."));
@@ -55,10 +59,11 @@ fn build_test_service(model_name: &str) -> (ChatService, Chat) {
 
 #[tokio::test]
 async fn prompt_should_be_compact_when_model_is_small() {
-    let (svc, chat) = build_test_service("qwen3:4b");
+    let (svc, chat) = build_test_service("qwen3.5:0.8b");
     let (messages, _tokens) = svc.build_conversation_messages(&chat, AgentMode::Build).await.unwrap();
     let system = &messages[0].content;
     assert!(system.contains("lazyllm-cli"), "Small model prompt should mention 'lazyllm-cli'");
+    assert!(system.contains("## MODE: BUILD"), "Small prompt must still state the mode");
     assert!(system.contains("autonomous coding agent"), "Should have agent identity");
     // Small prompt should be more compact than the full one
     assert!(system.len() < 1500, "Small prompt should be < 1500 chars, got {}", system.len());
@@ -107,3 +112,19 @@ async fn prompt_should_mention_tasks_tool_for_small_and_large_models() {
 // not directly referenced (they are reached through trait method bodies).
 #[allow(dead_code)]
 fn _silence_unused(_a: Arc<()>, _r: MessageRole) {}
+
+#[tokio::test]
+async fn small_model_is_told_plan_mode_is_read_only() {
+    let (svc, chat) = build_test_service("qwen3.5:0.8b");
+    let (messages, _tokens) = svc.build_conversation_messages(&chat, AgentMode::Plan).await.unwrap();
+    let system = &messages[0].content;
+    assert!(system.contains("PLAN (READ-ONLY)"), "{system}");
+    assert!(system.contains("CANNOT change"), "{system}");
+}
+
+#[tokio::test]
+async fn medium_model_gets_full_prompt() {
+    let (svc, chat) = build_test_service("qwen3:4b");
+    let (messages, _tokens) = svc.build_conversation_messages(&chat, AgentMode::Plan).await.unwrap();
+    assert!(messages[0].content.contains("Task contract"));
+}

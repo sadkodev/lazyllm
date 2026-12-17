@@ -27,8 +27,12 @@ impl Sandbox {
         };
 
         let input = Path::new(input_path);
-        let joined = if input.is_absolute() {
+        let joined = if input.is_absolute() && !Self::looks_project_relative(input, &canonical_root) {
             input.to_path_buf()
+        } else if input.is_absolute() {
+            // `/greet.py`, `/src/app.py`: models often write project paths
+            // with a leading slash. Read them relative to the root.
+            canonical_root.join(input.strip_prefix("/").unwrap_or(input))
         } else {
             canonical_root.join(input)
         };
@@ -74,10 +78,40 @@ impl Sandbox {
             Err(traversal())
         }
     }
+
+    /// An absolute path outside the root whose first component does not
+    /// exist at `/` (`/greet.py`, `/src/x`) can only mean a project path.
+    /// Real system paths (`/etc/passwd`, `/tmp/x`) stay absolute and are
+    /// rejected by the containment check.
+    fn looks_project_relative(input: &Path, canonical_root: &Path) -> bool {
+        if input.starts_with(canonical_root) {
+            return false;
+        }
+        let mut components = input.components();
+        if components.next() != Some(Component::RootDir) {
+            return false;
+        }
+        match components.next() {
+            Some(Component::Normal(first)) => !Path::new("/").join(first).exists(),
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leading_slash_project_paths_resolve_inside_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let got = super::Sandbox::resolve_safe_path(&root, "/greet_lazyllm_test.py").unwrap();
+        assert_eq!(got, root.join("greet_lazyllm_test.py"));
+        let got = super::Sandbox::resolve_safe_path(&root, "/srcx_lazyllm/app.py").unwrap();
+        assert_eq!(got, root.join("srcx_lazyllm/app.py"));
+        // Real system locations stay outside and are refused.
+        assert!(super::Sandbox::resolve_safe_path(&root, "/etc/passwd").is_err());
+        assert!(super::Sandbox::resolve_safe_path(&root, "/tmp/out.txt").is_err());
+    }
     use super::*;
     use tempfile::tempdir;
 

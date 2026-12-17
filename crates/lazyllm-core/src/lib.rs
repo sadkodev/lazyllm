@@ -14,6 +14,7 @@ pub mod memory;
 pub mod mode;
 pub mod model;
 pub mod model_profile;
+pub mod shell_scope;
 pub mod permissions;
 pub mod pipeline;
 pub mod plan;

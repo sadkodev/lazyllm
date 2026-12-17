@@ -1,0 +1,21 @@
+[package]
+name = "lazyllm-bench"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Headless benchmark for the LazyLLM agent harness"
+
+[[bin]]
+name = "lazyllm-bench"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+clap.workspace = true
+chrono.workspace = true
+regex.workspace = true
+
+[lints]
+workspace = true

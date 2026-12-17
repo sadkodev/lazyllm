@@ -8,6 +8,7 @@ members = [
     "crates/lazyllm-app",
     "crates/lazyllm-tui",
     "crates/lazyllm-cli",
+    "crates/lazyllm-bench",
 ]
 
 [workspace.package]

@@ -216,6 +216,12 @@ impl ChatService {
     #[must_use]
     pub fn provider_count(&self) -> usize { self.llm.provider_count() }
 
+    /// Profile of the active model (tier, capabilities) that drives the
+    /// harness policy.
+    pub async fn model_profile(&self) -> lazyllm_core::model_profile::ModelProfile {
+        self.llm.provider().model_profile().await
+    }
+
     pub async fn initialize(&mut self) -> Result<(), ChatServiceError> {
         self.sessions.initialize(self.llm.current_model()).await?;
         self.warm_cache().await;
@@ -267,8 +273,10 @@ impl ChatService {
         agent_mode: AgentMode,
     ) -> Result<(Vec<lazyllm_core::llm::LlmMessage>, usize), ChatServiceError> {
         let model_name = self.llm.current_model().name();
+        let model_tier = Some(self.llm.provider().model_profile().await.tier);
         let deps = crate::use_cases::chat::prompt_builder::PromptBuilderDeps {
             model_name,
+            model_tier,
             context_limit: self.llm.context_limit(),
             active_agent: self.agents.active_agent(),
             user_profile_ctx: self.background.user_profile_ctx(),

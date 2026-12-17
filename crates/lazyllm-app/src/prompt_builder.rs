@@ -95,9 +95,9 @@ impl PromptBlocks {
                 buf.push_str("Rules:\n");
                 buf.push_str("1. Explore project: tree, ls, find first.\n");
                 buf.push_str("2. Read relevant files ONCE each. Never re-read.\n");
-                buf.push_str("3. After max 5 iterations, STOP exploring. Output ONLY numbered plan.\n");
-                buf.push_str("4. Use FUTURE tense: 'we would need to modify X to...'\n");
-                buf.push_str("5. Never simulate edits or use past tense.\n");
+                buf.push_str("3. If the user asks a QUESTION, answer it directly from what you read.\n");
+                buf.push_str("4. If the user asks for a CHANGE, do not make it: after at most 5 iterations output a numbered plan (Step 1, Step 2, ...) naming the exact files and edits.\n");
+                buf.push_str("5. Use FUTURE tense for changes: 'we would need to modify X to...'. Never claim you changed anything.\n");
             },
             AgentMode::Build => {
                 buf.push_str("\n## MODE: BUILD (YOU CAN EDIT FILES)\n");
@@ -128,6 +128,24 @@ impl PromptBlocks {
                 buf.push_str("6. EXPLORE is for understanding. PLAN is for designing. BUILD is for editing.\n");
             },
         }
+    }
+}
+
+impl PromptBlocks {
+    /// Short mode rules for small models: same constraints, fewer words.
+    pub fn mode_compact(&self, buf: &mut String, mode: AgentMode) {
+        let text = match mode {
+            AgentMode::None => "## MODE: CHAT\nNo tools. Answer in plain text.\n",
+            AgentMode::Plan => "## MODE: PLAN (READ-ONLY)\n\
+                You can read files and run read-only commands. You CANNOT change any file.\n\
+                - Question → read what you need, then answer directly.\n\
+                - Change request → do NOT make it. Reply with a numbered plan: Step 1, Step 2... with exact files.\n\
+                - Never say you changed something.\n",
+            AgentMode::Build => "## MODE: BUILD\nYou can edit files. Make the change now with write_file / replace_in_file, then check it.\n",
+            AgentMode::Explore => "## MODE: EXPLORE (READ-ONLY)\nInvestigate with read_file and read-only commands. You cannot edit. Finish with a short summary citing file:line.\n",
+        };
+        buf.push('\n');
+        buf.push_str(text);
     }
 }
 
