@@ -10,7 +10,58 @@ use crate::field_aliases::normalize_field_aliases;
 
 pub struct ReadFileTool;
 
-const READ_FILE_MAX_CHARS: usize = 4000;
+const READ_FILE_MAX_CHARS: usize = 12_000;
+/// Lines from the end of a truncated file shown after the head.
+const TAIL_LINES: usize = 8;
+
+/// Renders `content` (or the `start_line..start_line+max_lines` window) within
+/// `READ_FILE_MAX_CHARS`. When it doesn't fit, shows the head, the last lines
+/// of the file, and exactly how to read the rest.
+fn render(file: &str, content: &str, start_line: Option<usize>, max_lines: Option<usize>) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let total = lines.len();
+    let ranged = start_line.is_some() || max_lines.is_some();
+    let start = start_line.unwrap_or(1).max(1);
+    if start > total.max(1) {
+        return format!("{file} has {total} lines; start_line={start} is past the end.");
+    }
+    let end = max_lines.map_or(total, |n| (start - 1 + n.max(1)).min(total));
+    let window = &lines[start - 1..end];
+
+    let mut body = String::new();
+    let mut shown_until = start - 1;
+    for line in window {
+        if body.len() + line.len() + 1 > READ_FILE_MAX_CHARS {
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
+        shown_until += 1;
+    }
+    if shown_until == end {
+        return if ranged {
+            format!("Content of {file} (lines {start}-{end} of {total}):\n{body}")
+        } else {
+            format!("Content of {file}:\n{body}")
+        };
+    }
+
+    // Truncated: show the file's last lines too (logs, appended config...).
+    let tail_from = total.saturating_sub(TAIL_LINES).max(shown_until);
+    let mut out = format!("Content of {file} (lines {start}-{shown_until} of {total}, truncated):\n{body}");
+    if tail_from > shown_until {
+        out.push_str(&format!("[... lines {}-{} omitted ...]\n", shown_until + 1, tail_from));
+        for (i, line) in lines[tail_from..].iter().enumerate() {
+            let line: String = line.chars().take(400).collect();
+            out.push_str(&format!("{}: {line}\n", tail_from + i + 1));
+        }
+    }
+    out.push_str(&format!(
+        "[File has {total} lines. To see more, call read_file with {{\"file\": \"{file}\", \"start_line\": {}, \"max_lines\": 200}}, or search it with shell_command (grep -n).]",
+        shown_until + 1
+    ));
+    out
+}
 
 // ── Legacy Tool impl ──
 
@@ -19,7 +70,7 @@ impl Tool for ReadFileTool {
     fn name(&self) -> &'static str { "read_file" }
 
     fn description(&self) -> &'static str {
-        "Read a file from disk and return its contents. Use this instead of shell_command (cat) when you need to read a file. Truncates output at 4KB. Supports path aliases: @file or file paths relative to project root."
+        "Read a file from disk and return its contents. Use this instead of shell_command (cat) when you need to read a file. Large files are truncated (the head and the last lines are shown); use start_line/max_lines to read a specific range. Paths are relative to the project root."
     }
 
     fn risk_level(&self) -> RiskLevel { RiskLevel::Safe }
@@ -28,7 +79,9 @@ impl Tool for ReadFileTool {
         json!({
             "type": "object",
             "properties": {
-                "file": { "type": "string", "description": "Path to the file to read. Can be absolute or relative to the project root." }
+                "file": { "type": "string", "description": "Path to the file to read. Can be absolute or relative to the project root." },
+                "start_line": { "type": "integer", "description": "Optional 1-based first line to read." },
+                "max_lines": { "type": "integer", "description": "Optional number of lines to read from start_line." }
             },
             "required": ["file"]
         })
@@ -42,7 +95,7 @@ impl Tool for ReadFileTool {
     async fn execute(&self, input: Value, root_path: &Path) -> ToolResult {
         let file = input.get("file").and_then(|v| v.as_str()).map(String::from).unwrap_or_default();
         if file.is_empty() {
-            return ToolResult::error("ERROR: Missing 'file' parameter. HINT: Provide a file path, e.g. {\"file\": \"src/main.rs\"}");
+            return ToolResult::error("ERROR: Missing 'file' parameter. HINT: Provide a file path, e.g. {\"file\": \"path/to/file\"} (relative to the project root)");
         }
         let safe_path = match lazyllm_core::sandbox::Sandbox::resolve_safe_path(root_path, &file) {
             Ok(p) => p,
@@ -50,13 +103,8 @@ impl Tool for ReadFileTool {
         };
         match tokio::fs::read_to_string(&safe_path).await {
             Ok(content) => {
-                if content.len() <= READ_FILE_MAX_CHARS {
-                    ToolResult::success(format!("Content of {file}:\n{content}"))
-                } else {
-                    let truncated = &content[..content.ceil_char_boundary(READ_FILE_MAX_CHARS)];
-                    let remaining = content.len().saturating_sub(READ_FILE_MAX_CHARS);
-                    ToolResult::success(format!("Content of {file} (truncated, {remaining} chars omitted):\n{truncated}\n[...{remaining} more chars]"))
-                }
+                let as_usize = |k: &str| input.get(k).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).and_then(|n| usize::try_from(n).ok());
+                ToolResult::success(render(&file, &content, as_usize("start_line"), as_usize("max_lines")))
             }
             Err(e) => ToolResult::error(format!("ERROR: Failed to read '{file}': {e}. HINT: Verify the file path exists and is accessible.")),
         }
@@ -121,5 +169,36 @@ impl TypedTool for ReadFileTool {
             (content, 0)
         };
         Ok(ReadFileOutput { file: args.file, content: display, truncated, omitted_chars: omitted })
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::render;
+
+    fn big() -> String {
+        (1..=5000).map(|i| format!("line {i} INFO ok")).collect::<Vec<_>>().join("\n") + "\nline 5001 ERROR code=E-1\n"
+    }
+
+    #[test]
+    fn small_file_is_returned_whole() {
+        assert_eq!(render("a.txt", "x\ny\n", None, None), "Content of a.txt:\nx\ny\n");
+    }
+
+    #[test]
+    fn truncated_file_shows_tail_and_how_to_continue() {
+        let out = render("big.log", &big(), None, None);
+        assert!(out.contains("line 1 INFO ok"));
+        assert!(out.contains("5001: line 5001 ERROR code=E-1"), "tail missing");
+        assert!(out.contains("\"start_line\":"));
+        assert!(out.len() < 13_500);
+    }
+
+    #[test]
+    fn ranges_are_honoured() {
+        let out = render("big.log", &big(), Some(4999), Some(10));
+        assert!(out.starts_with("Content of big.log (lines 4999-5001 of 5001)"), "{out}");
+        assert!(out.contains("E-1"));
+        assert!(render("big.log", &big(), Some(9999), None).contains("past the end"));
     }
 }

@@ -8,3 +8,6 @@ skills-lock.json
 # Tree visualizations / graphify cache                                                                                                     
 **/00Tree.html                                                                                                                            
 graphify-out/*                                                                                                                              
+
+# Benchmark run artifacts
+/bench/results/

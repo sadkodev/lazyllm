@@ -297,7 +297,8 @@ async fn mixed_batch_keeps_call_order() {
     assert_eq!(order, vec!["read_file", "write_file", "read_file"]);
 }
 
-/// Repeated identical calls are answered (not dropped) and not executed again.
+/// Repeated identical calls are answered (not dropped), not executed again,
+/// and a model that keeps repeating is stopped and asked for its answer.
 #[tokio::test]
 async fn repeated_calls_are_answered_without_executing() {
     let same = response_with_tool("", "read_file", json!({"file": "x"}));
@@ -311,5 +312,12 @@ async fn repeated_calls_are_answered_without_executing() {
     let result = run(AgentLoop::new().with_max_iterations(10), &provider, &exec, &["read_file"], None, &tx).await;
 
     assert_tool_protocol(&result.messages);
-    assert!(result.messages.iter().any(|m| m.role == MessageRole::Tool && m.content.contains("Not executed")));
+    let tool_outputs: Vec<&str> = result.messages.iter()
+        .filter(|m| m.role == MessageRole::Tool).map(|m| m.content.as_str()).collect();
+    assert!(tool_outputs.len() >= 2, "{tool_outputs:?}");
+    assert!(
+        tool_outputs.iter().all(|c| c.contains("v1") || c.contains("Not executed")),
+        "the tool ran more than once: {tool_outputs:?}"
+    );
+    assert_eq!(result.terminated_reason.as_deref(), Some("LoopDetected"));
 }

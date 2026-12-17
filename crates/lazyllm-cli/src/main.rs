@@ -24,14 +24,46 @@ use lazyllm_tui::tui::Tui;
 
 
 #[derive(Parser)]
+#[allow(clippy::struct_excessive_bools)] // independent CLI switches
 #[command(name = "lazyllm")]
 #[command(about = "Terminal-based LLM interface")]
 struct Cli {
+    /// Write a debug log (see --log-dir).
     #[arg(long)]
     debug: bool,
 
+    /// Run without the TUI, reading commands from stdin (or --prompt).
     #[arg(long)]
     headless: bool,
+
+    /// Model to use instead of the configured default.
+    #[arg(long)]
+    model: Option<String>,
+
+    /// Initial agent mode: chat, plan, build or explore (headless).
+    #[arg(long)]
+    mode: Option<String>,
+
+    /// Run this single prompt and exit (headless). Exit code 1 on failure.
+    #[arg(long)]
+    prompt: Option<String>,
+
+    /// Write a JSONL trace of the run (events, tools, tokens, answer).
+    #[arg(long)]
+    trace: Option<PathBuf>,
+
+    /// Directory for the --debug log. Default: $LAZYLLM_LOG_DIR or /tmp/opencode.
+    #[arg(long)]
+    log_dir: Option<PathBuf>,
+
+    /// Don't touch global state: no background LLM worker, no RAG index, no
+    /// workspace/session registration. For benchmarks and CI.
+    #[arg(long)]
+    isolated: bool,
+
+    /// Print the active model's profile (tier, capabilities, policy) as JSON and exit.
+    #[arg(long)]
+    print_profile: bool,
 }
 
 #[allow(dead_code)]
@@ -105,7 +137,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         use tracing_subscriber::fmt;
         use tracing_subscriber::prelude::*;
 
-        let log_dir = std::path::PathBuf::from("/tmp/opencode");
+        let log_dir = cli.log_dir.clone()
+            .or_else(|| std::env::var_os("LAZYLLM_LOG_DIR").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/tmp/opencode"));
         std::fs::create_dir_all(&log_dir).ok();
         let file_appender = tracing_appender::rolling::never(&log_dir, "request.log");
         let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
@@ -131,8 +165,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .join("lazyllm/lazyllm.toml");
     let config_repository = FileConfigRepository::new(config_path);
 
-    let global_config = config_repository.load()?;
+    let mut global_config = config_repository.load()?;
     global_config.validate()?;
+    if let Some(model) = &cli.model {
+        let provider = global_config.default_provider.clone();
+        if let Some(pc) = global_config.providers.get_mut(&provider) {
+            pc.default_model.clone_from(model);
+        }
+    }
 
     let (llm_provider, current_model) = initialize_llm_components(&global_config)?;
 
@@ -154,7 +194,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (bg_tx, bg_rx) = tokio::sync::mpsc::channel::<BgTask>(100);
     let bg_config = &global_config.background;
 
-    let vector_store = if bg_config.rag_index {
+    let vector_store = if bg_config.rag_index && !cli.isolated {
         let rag_db = dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("lazyllm/rag.sqlite");
@@ -177,24 +217,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // Spawn background worker in a separate tokio task
-    match initialize_background_llm(&global_config) {
-        Ok((bg_provider, _bg_model)) => {
-            let worker = BackgroundWorker::new(bg_rx, bg_provider, vector_store.clone());
-            tokio::spawn(async move {
-                worker.run().await;
-            });
-            chat_service_instance.attach_background(bg_tx);
-            tracing::info!(
-                "BACKGROUND | worker spawned | rag_index={} | rag_retrieve={}",
-                bg_config.rag_index,
-                bg_config.rag_retrieve
-            );
-        }
-        Err(e) => {
-            tracing::warn!(
-                "BACKGROUND | failed to init background LLM: {}. Background tasks disabled.",
-                e
-            );
+    if cli.isolated {
+        tracing::info!("BACKGROUND | disabled by --isolated");
+    } else {
+        match initialize_background_llm(&global_config) {
+            Ok((bg_provider, _bg_model)) => {
+                let worker = BackgroundWorker::new(bg_rx, bg_provider, vector_store.clone());
+                tokio::spawn(async move {
+                    worker.run().await;
+                });
+                chat_service_instance.attach_background(bg_tx);
+                tracing::info!(
+                    "BACKGROUND | worker spawned | rag_index={} | rag_retrieve={}",
+                    bg_config.rag_index,
+                    bg_config.rag_retrieve
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "BACKGROUND | failed to init background LLM: {}. Background tasks disabled.",
+                    e
+                );
+            }
         }
     }
 
@@ -290,12 +334,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &global_config,
     ));
 
+    if cli.headless {
+        let opts = lazyllm_cli::headless::HeadlessOptions {
+            mode: cli.mode.clone(),
+            prompt: cli.prompt.clone(),
+            trace: cli.trace.clone(),
+            print_profile: cli.print_profile,
+        };
+        let ok = lazyllm_cli::headless::run_headless(chat_service.clone(), &global_config, opts).await?;
+        if !ok {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     let session_port: Option<Arc<dyn SessionPort>> = build_session_manager(&global_config)
         .map(|mgr| Arc::new(SessionManagerAdapter::new(mgr)) as Arc<dyn SessionPort>);
 
-    if cli.headless {
-        lazyllm_cli::headless::run_headless(chat_service.clone(), &global_config).await?;
-    } else {
+    {
         let tui = Tui::new(
             chat_port,
             session_port,

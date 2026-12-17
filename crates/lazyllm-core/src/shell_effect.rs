@@ -246,26 +246,114 @@ pub fn is_read_only_command(command: &str) -> bool {
     if cmd.is_empty() || cmd.len() > MAX_COMMAND_BYTES {
         return false;
     }
+    // Discarding output (`2>/dev/null`, `2>&1`) is harmless and very common.
+    let stripped = strip_harmless_redirections(cmd);
+    let cmd = stripped.as_str();
     // Redirection, substitution, subshells and backgrounding can all mutate.
-    if cmd.contains(['>', '`', '\n', '(', ')']) || cmd.contains("$(") {
-        return false;
-    }
-    cmd.split(['|', ';', '&']).map(str::trim).filter(|s| !s.is_empty()).all(read_only_stage)
+    let Some(stages) = split_stages(cmd) else { return false };
+    !stages.is_empty() && stages.iter().all(|words| read_only_stage(words))
 }
 
-fn read_only_stage(stage: &str) -> bool {
-    let mut words = stage.split_whitespace();
-    let Some(exe) = words.next() else { return false };
+/// Splits a command into pipeline stages of words, honouring quotes.
+/// Returns `None` for constructs that can run or write anything: output
+/// redirection, command substitution (also inside double quotes), subshells,
+/// newlines.
+fn split_stages(cmd: &str) -> Option<Vec<Vec<String>>> {
+    let mut stages: Vec<Vec<String>> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+    let end_word = |word: &mut String, in_word: &mut bool, words: &mut Vec<String>| {
+        if *in_word {
+            words.push(std::mem::take(word));
+            *in_word = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if c == '\'' { quote = None } else { word.push(c) }
+            }
+            Some(_) => match c {
+                '"' => quote = None,
+                '`' => return None,
+                '$' if chars.peek() == Some(&'(') => return None,
+                '\\' => {
+                    word.push(c);
+                    if let Some(n) = chars.next() { word.push(n) }
+                }
+                _ => word.push(c),
+            },
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    in_word = true;
+                }
+                '\\' => {
+                    if let Some(n) = chars.next() { word.push(n) }
+                    in_word = true;
+                }
+                '`' | '>' | '(' | ')' | '\n' => return None,
+                '$' if chars.peek() == Some(&'(') => return None,
+                '|' | ';' | '&' => {
+                    end_word(&mut word, &mut in_word, &mut words);
+                    if !words.is_empty() {
+                        stages.push(std::mem::take(&mut words));
+                    }
+                }
+                ' ' | '\t' => end_word(&mut word, &mut in_word, &mut words),
+                _ => {
+                    word.push(c);
+                    in_word = true;
+                }
+            },
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    end_word(&mut word, &mut in_word, &mut words);
+    if !words.is_empty() {
+        stages.push(words);
+    }
+    Some(stages)
+}
+
+fn strip_harmless_redirections(cmd: &str) -> String {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|\s)(?:[012]|&)?>>?\s*(?:/dev/null|&[12])(?:\s|$)").expect("valid regex")
+    });
+    let mut out = cmd.to_string();
+    // Replace repeatedly: adjacent matches share the separating space.
+    while let Some(m) = RE.find(&out) {
+        out.replace_range(m.range(), " ");
+    }
+    out
+}
+
+fn read_only_stage(words: &[String]) -> bool {
+    let Some(exe) = words.first().map(String::as_str) else { return false };
+    let args = &words[1..];
+    if exe == "xargs" {
+        // `xargs [opts] cmd args`: read-only when `cmd` is.
+        const WITH_VALUE: &[&str] = &["-I", "-n", "-L", "-P", "-d", "-E", "-s", "-a"];
+        let mut i = 0;
+        while i < args.len() && args[i].starts_with('-') {
+            i += if WITH_VALUE.contains(&args[i].as_str()) { 2 } else { 1 };
+        }
+        return i < args.len() && read_only_stage(&args[i..]);
+    }
     if exe.contains('=') || !READ_ONLY_COMMANDS.contains(&exe) && exe != "git" {
         return false;
     }
-    let args: Vec<&str> = words.collect();
     match exe {
-        "git" => args.first().is_some_and(|sub| READ_ONLY_GIT.contains(sub)),
-        "sed" => !args.iter().any(|a| a.starts_with("-i") || *a == "--in-place"),
-        "awk" => !args.iter().any(|a| a.contains("system") || a.contains("print >")),
-        "find" => !args.iter().any(|a| matches!(*a, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fls")),
-        "sort" => !args.iter().any(|a| a.starts_with("-o") || *a == "--output"),
+        "git" => args.first().is_some_and(|sub| READ_ONLY_GIT.contains(&sub.as_str())),
+        "sed" => !args.iter().any(|a| a.starts_with("-i") || a == "--in-place" || a.contains("w ") && !a.starts_with('-')),
+        "awk" => !args.iter().any(|a| a.contains("system") || a.contains('>') || a.contains('|') || a.contains("getline")),
+        "find" => !args.iter().any(|a| matches!(a.as_str(), "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fls")),
+        "sort" => !args.iter().any(|a| a.starts_with("-o") || a == "--output"),
         _ => true,
     }
 }
@@ -284,6 +372,41 @@ mod read_only_tests {
     #[test]
     fn rejects_mutating_or_unknown_commands() {
         for cmd in ["cargo build", "rm -rf x", "echo hi > f", "sed -i s/a/b/ f", "find . -delete", "git commit -m x", "git checkout .", "ls $(rm x)", "npm install", "make", "FOO=1 ls", "sort -o out in", "touch a", ""] {
+            assert!(!is_read_only_command(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn quotes_are_respected() {
+        for cmd in [
+            "tree -I 'node_modules|.git|dist|target' -L 3",
+            "grep -rn \"auth\\|login\" . --include=\"*.py\"",
+            "find . -type f | xargs grep -l \"login\" 2>/dev/null",
+            "grep -n 'a > b' f.txt",
+            "find . -name '*.py' | xargs -I {} wc -l {}",
+        ] {
+            assert!(is_read_only_command(cmd), "{cmd}");
+        }
+        for cmd in [
+            "echo \"$(rm -rf x)\"",
+            "echo \"`touch x`\"",
+            "awk '{print > \"out\"}' f",
+            "awk 'BEGIN{system(\"rm x\")}'",
+            "find . | xargs rm",
+            "xargs -I {}",
+            "sed 'w out.txt' f",
+            "echo 'unterminated",
+        ] {
+            assert!(!is_read_only_command(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn discarding_output_is_still_read_only() {
+        for cmd in ["ls missing 2>/dev/null", "grep -rn x . 2>&1 | head", "find . -name a 2> /dev/null", "cat a >/dev/null"] {
+            assert!(is_read_only_command(cmd), "{cmd}");
+        }
+        for cmd in ["ls > /dev/nullx", "cat a 2>/dev/null > out.txt", "echo x >> log", "ls 2>err.txt"] {
             assert!(!is_read_only_command(cmd), "{cmd}");
         }
     }

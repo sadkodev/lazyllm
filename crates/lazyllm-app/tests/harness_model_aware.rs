@@ -343,6 +343,78 @@ async fn read_only_shell_runs_with_reads() {
     assert_eq!(trace.max_in_flight.load(Ordering::SeqCst), 2);
 }
 
+#[tokio::test]
+async fn read_only_context_refuses_mutating_shell() {
+    let trace = Arc::new(Trace::default());
+    let batch = vec![
+        ("shell_command", json!({"command": "echo 'port = 9090' > config.toml"})),
+        ("shell_command", json!({"command": "cat config.toml 2>/dev/null"})),
+    ];
+    let provider = ScriptedProvider::new(batch_then_done(batch));
+    let exec = executor(vec![Arc::new(SlowTool::new("shell_command", 10, &trace))]);
+    let result = run(
+        AgentLoop::new().with_profile(profile(ModelTier::Small)).with_read_only(true),
+        &provider, &exec, &["shell_command"], None,
+    ).await;
+    let ran = trace.events.lock().unwrap().iter().filter(|e| e.starts_with("start:")).count();
+    assert_eq!(ran, 1, "only the read-only command may run");
+    let tool_msgs: Vec<&str> = result.messages.iter()
+        .filter(|m| m.role == MessageRole::Tool).map(|m| m.content.as_str()).collect();
+    assert_eq!(tool_msgs.len(), 2, "every call still gets exactly one result");
+    assert!(tool_msgs[0].contains("read-only"), "{}", tool_msgs[0]);
+}
+
+#[tokio::test]
+async fn cycling_model_is_stopped_and_forced_to_answer() {
+    let trace = Arc::new(Trace::default());
+    // Forever alternates between two calls it has already made; answers only
+    // when asked without tools.
+    let provider = ScriptedProvider::new(|req, n| {
+        if req.tools.is_none() {
+            return text("final answer");
+        }
+        let file = if n % 2 == 0 { "a" } else { "b" };
+        calls(vec![("read_file", json!({"file": file}))])
+    });
+    let exec = executor(vec![Arc::new(SlowTool::new("read_file", 1, &trace))]);
+    let result = run(
+        AgentLoop::new().with_profile(profile(ModelTier::Small)).with_max_iterations(40),
+        &provider, &exec, &["read_file"], None,
+    ).await;
+    assert_eq!(result.terminated_reason.as_deref(), Some("LoopDetected"));
+    assert_eq!(result.content, "final answer");
+    assert!(provider.requests().len() < 12, "stopped early, took {} requests", provider.requests().len());
+}
+
+async fn overwrite_case(batch: Vec<(&'static str, Value)>) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("settings.py"), "A = 1\nB = 2\n").unwrap();
+    let trace = Arc::new(Trace::default());
+    let provider = ScriptedProvider::new(batch_then_done(batch));
+    let mut exec = ToolExecutor::new(dir.path().to_path_buf());
+    exec.register_tool(Arc::new(SlowTool::new("read_file", 1, &trace)));
+    exec.register_tool(Arc::new(SlowTool::new("write_file", 1, &trace)));
+    let _ = run(AgentLoop::new().with_profile(profile(ModelTier::Small)), &provider, &exec, &["read_file", "write_file"], Some(allow_writes())).await;
+    let events = trace.events.lock().unwrap().clone();
+    events.into_iter().filter(|e| e.starts_with("start:")).collect()
+}
+
+#[tokio::test]
+async fn write_file_refuses_to_overwrite_an_unread_file() {
+    let ran = overwrite_case(vec![("write_file", json!({"path": "settings.py", "content": "A = 5"}))]).await;
+    assert!(ran.is_empty(), "blind overwrite must not run: {ran:?}");
+}
+
+#[tokio::test]
+async fn write_file_is_allowed_after_reading_or_for_new_files() {
+    let ran = overwrite_case(vec![
+        ("read_file", json!({"file": "settings.py"})),
+        ("write_file", json!({"path": "settings.py", "content": "A = 5"})),
+        ("write_file", json!({"path": "new.py", "content": "x"})),
+    ]).await;
+    assert_eq!(ran.len(), 3, "{ran:?}");
+}
+
 // ── delegation ─────────────────────────────────────────────────────────────
 
 #[tokio::test]

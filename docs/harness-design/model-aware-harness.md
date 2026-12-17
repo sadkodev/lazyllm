@@ -55,6 +55,24 @@ Solo existe en el nivel Large, y nunca dentro de un subagente.
 - Todas las tareas corren a la vez. El padre recibe un único resultado con un informe por tarea.
 - La UI solo ve la actividad de herramientas de cada subagente (`sub1:read_file`…), no su texto.
 
+## 5. Límites que no dependen del modelo
+
+El benchmark (`bench/`) encontró cosas que el modelo podía hacer y el harness no debía permitir. Ahora se aplican en el código, no en el prompt:
+
+- **Modos de solo lectura.** En PLAN, EXPLORE y dentro de los subagentes, `shell_command` solo ejecuta comandos que `is_read_only_command` reconoce como de solo lectura. Antes, `echo … > config.toml` pasaba como "Safe" en modo plan. Redirigir a `/dev/null` o hacer `2>&1` sigue estando permitido.
+- **Shell dentro del workspace.** `shell_scope::workspace_escape` bloquea:
+  - rutas relativas que salen con `..`, y las que empiezan por `~` o `$HOME`;
+  - rutas absolutas que existen fuera del workspace;
+  - archivos nuevos en directorios de fuera, incluidas las redirecciones.
+
+  Un patrón que solo parece una ruta (`grep "/api/items"`) no se bloquea.
+- **Rutas con `/` inicial.** `/greet.py` se lee como relativa a la raíz cuando su primer componente no existe en `/`. `/etc/passwd` y `/tmp/x` se siguen rechazando.
+- **Bucles.** Los avisos del loop guard, las llamadas repetidas bloqueadas y las relecturas desde caché suman *strikes*. Con 3 strikes el turno termina con `LoopDetected` y el modelo da su respuesta final sin herramientas. Antes, un modelo pequeño podía pasarse 15 llamadas rotando entre las mismas tres.
+- **No sobrescribir a ciegas.** `write_file` sobre un archivo existente que el modelo no ha visto en el turno (no lo ha leído, escrito, editado ni nombrado en shell) se rechaza, con la pista de leerlo antes o usar `replace_in_file`. Antes, un modelo pequeño reescribía `settings.py` entero y perdía las demás líneas.
+- **Archivos grandes.** `read_file` acepta `start_line`/`max_lines`. Cuando trunca, corta por líneas, muestra también las últimas líneas del archivo y explica cómo seguir leyendo. El recorte por nivel del agent loop conserva principio y final, no solo el principio. Antes, la última línea de un log nunca llegaba al modelo.
+- **Clasificación de shell con comillas.** `tree -I 'a|b'` y `grep "x\|y"` cuentan como solo lectura: `|` y `>` solo cuentan fuera de comillas, y `$(`/`` ` `` se rechazan también entre comillas dobles. `xargs` es de solo lectura si lo es el comando que lanza.
+- **Prompt según el nivel real.** El prompt compacto se decide por `ModelProfile.tier`, no por el nombre. Además, ahora incluye las reglas del modo: antes, un modelo pequeño nunca recibía que PLAN era de solo lectura. En modo plan, una pregunta recibe una respuesta, no un plan. Los ejemplos de las herramientas ya no son de Rust (`*.rs`, `src/main.rs`), porque los modelos pequeños los copiaban en proyectos de otros lenguajes.
+
 ## Verificación
 
 - Tests: `crates/lazyllm-app/tests/harness_model_aware.rs` (12), `lazyllm-core` `model_profile` y `shell_effect::read_only_tests`, y `lazyllm-llm` `ollama::stream_tests`.

@@ -99,7 +99,12 @@ struct ToolCtx<'a> {
     tool_permissions: Option<&'a Arc<tokio::sync::Mutex<ToolPermissions>>>,
     profile: &'a ModelProfile,
     policy: HarnessPolicy,
+    /// Plan/Explore modes and sub-agents: shell limited to read-only commands.
+    read_only: bool,
 }
+
+/// Repeated-call warnings tolerated in one run before the loop is stopped.
+const MAX_LOOP_STRIKES: usize = 3;
 
 /// Tools that modify files and therefore require user permission.
 const PERMISSION_TOOLS: &[&str] = &[
@@ -141,6 +146,13 @@ pub struct AgentLoop {
     profile: Option<ModelProfile>,
     /// Whether this loop may expose `delegate` (false for sub-agents).
     delegation_enabled: bool,
+    read_only: bool,
+    /// Loop warnings + blocked repeats in the current run. At
+    /// `MAX_LOOP_STRIKES` the model is stuck and must answer without tools.
+    loop_strikes: AtomicUsize,
+    /// Files the model has seen this run (read, written, edited or named in a
+    /// shell command). `write_file` may not overwrite an unseen file.
+    seen_files: Mutex<std::collections::HashSet<std::path::PathBuf>>,
     /// Per-run tool result size limit, set from the model policy.
     tool_result_max_chars: AtomicUsize,
 }
@@ -160,6 +172,9 @@ impl AgentLoop {
             permission_timeout: DEFAULT_PERMISSION_TIMEOUT,
             profile: None,
             delegation_enabled: true,
+            read_only: false,
+            loop_strikes: AtomicUsize::new(0),
+            seen_files: Mutex::new(std::collections::HashSet::new()),
             tool_result_max_chars: AtomicUsize::new(TOOL_RESULT_MAX_CHARS),
         }
     }
@@ -175,6 +190,14 @@ impl AgentLoop {
     #[must_use]
     pub fn with_delegation(mut self, enabled: bool) -> Self {
         self.delegation_enabled = enabled;
+        self
+    }
+
+    /// Forbid workspace changes regardless of mode: shell commands must be
+    /// read-only. Used for sub-agents.
+    #[must_use]
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 
@@ -235,19 +258,19 @@ impl AgentLoop {
     fn truncate_tool_result(&self, content: &str) -> String {
         let limit = self.tool_result_max_chars.load(Ordering::Relaxed);
         if content.len() <= limit {
-            content.to_string()
-        } else {
-            // Keep the first `limit` bytes (rounded to a char boundary to avoid
-            // splitting UTF-8 sequences) and append a clear marker so the model
-            // knows the output was truncated.
-            let boundary = content.ceil_char_boundary(limit);
-            format!(
-                "{}\n\n[TRUNCATED: showing first {} of {} bytes.                  Use a more specific tool/query to see the rest if needed.]",
-                &content[..boundary],
-                boundary,
-                content.len()
-            )
+            return content.to_string();
         }
+        // Keep the head and the tail: errors, totals and "how to read more"
+        // hints are usually at the end.
+        let head_end = content.floor_char_boundary(limit * 2 / 3);
+        let tail_start = content.ceil_char_boundary(content.len() - limit / 3);
+        format!(
+            "{}\n\n[TRUNCATED: {} of {} bytes omitted here. Narrow the query (grep -n, a line range, head/tail) to see that part.]\n\n{}",
+            &content[..head_end],
+            tail_start - head_end,
+            content.len(),
+            &content[tail_start..]
+        )
     }
 
     fn call_fingerprint(call: &NativeToolCall) -> String {
@@ -342,6 +365,10 @@ impl AgentLoop {
         // The guard's tool budget is per run (= per user turn).
         if let Ok(mut guard) = self.loop_guard.lock() {
             guard.reset();
+        }
+        self.loop_strikes.store(0, Ordering::Relaxed);
+        if let Ok(mut seen) = self.seen_files.lock() {
+            seen.clear();
         }
 
         for iteration in 0..self.max_iterations {
@@ -584,6 +611,7 @@ impl AgentLoop {
                 let count = call_history.entry(fp).and_modify(|c| *c += 1).or_insert(1);
                 if *count >= MAX_IDENTICAL_CALLS {
                     warn!("AGENT_LOOP | repeated call blocked: {} called {} times with the same arguments", call.name, count);
+                    self.loop_strikes.fetch_add(1, Ordering::Relaxed);
                     outcomes[idx] = Some(ToolOutcome::error(format!(
                         "Not executed: you called '{}' {} times with the same arguments. STOP repeating this call. Use the results you already have, try a different approach, or tell the user what you found so far.",
                         call.name, count
@@ -608,7 +636,7 @@ impl AgentLoop {
                     );
                     work.push(LlmMessage {
                         role: MessageRole::System,
-                        content: "PLAN MODE: You have explored enough. STOP making tool calls. Now output ONLY a numbered plan. List each step with the EXACT file to modify and what to change. Do NOT re-read files or run more commands.".to_string(),
+                        content: "PLAN MODE: You have explored enough. STOP making tool calls. If the user asked a question, answer it now from what you have read. If they asked for a change, output a numbered plan (Step 1, Step 2, ...) with the EXACT file to modify and what to change. Do NOT re-read files or run more commands.".to_string(),
                         tool_call_id: None, tool_name: None, tool_calls: None,
                     });
                     info!("AGENT_LOOP | plan mode force-stop at iteration={}", iteration);
@@ -626,6 +654,7 @@ impl AgentLoop {
                 tool_permissions: tool_permissions.as_ref(),
                 profile: &profile,
                 policy,
+                read_only: agent_mode.is_read_only() || self.read_only,
             };
             let tool_budget_exceeded = self
                 .execute_tool_calls(&iteration_tool_calls, &mut outcomes, &mut read_cache, &mut guidance, ctx)
@@ -643,6 +672,16 @@ impl AgentLoop {
             if tool_budget_exceeded {
                 warn!("AGENT_LOOP_TOOL_BUDGET | per-turn tool execution limit reached at iteration={}, forcing final answer", iteration);
                 terminated_reason = Some("ToolBudgetExceeded".to_string());
+                if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
+                break;
+            }
+
+            // The model keeps cycling through calls it has already made: more
+            // warnings won't help, so take the tools away and ask for the answer.
+            let strikes = self.loop_strikes.load(Ordering::Relaxed);
+            if strikes >= MAX_LOOP_STRIKES {
+                warn!("AGENT_LOOP_STUCK | {} loop strikes at iteration={}, forcing final answer", strikes, iteration);
+                terminated_reason = Some("LoopDetected".to_string());
                 if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
                 break;
             }
@@ -807,6 +846,7 @@ impl AgentLoop {
             Err(_) => return false,
         };
         if check.is_loop() {
+            self.loop_strikes.fetch_add(1, Ordering::Relaxed);
             warn!("AGENT_LOOP_GUARD | {} — {}", call.name, check.to_message());
             guidance.push(check.to_message());
         }
@@ -990,6 +1030,76 @@ impl AgentLoop {
     /// 3. Results are post-processed in call order.
     ///
     /// Returns `true` when the per-turn tool budget was exhausted.
+    /// Path argument of a file tool call, resolved inside the workspace.
+    fn call_path(call: &NativeToolCall, root: &std::path::Path) -> Option<std::path::PathBuf> {
+        let raw = ["file", "path", "filepath", "filename", "file_path"]
+            .iter()
+            .find_map(|k| call.arguments.get(*k).and_then(Value::as_str))?;
+        lazyllm_core::sandbox::Sandbox::resolve_safe_path(root, raw.trim()).ok()
+    }
+
+    /// Records the files a successful call showed to the model.
+    fn mark_seen(&self, call: &NativeToolCall, root: &std::path::Path) {
+        let Ok(mut seen) = self.seen_files.lock() else { return };
+        match call.name.as_str() {
+            "read_file" | "nvim_read_file" | "write_file" | "replace_in_file" => {
+                if let Some(p) = Self::call_path(call, root) {
+                    seen.insert(p);
+                }
+            }
+            "shell_command" => {
+                let cmd = call.arguments.get("command").and_then(Value::as_str).unwrap_or("");
+                for word in cmd.split(|c: char| c.is_whitespace() || "'\"|;&<>".contains(c)) {
+                    if !word.is_empty() && !word.starts_with('-')
+                        && let Ok(p) = lazyllm_core::sandbox::Sandbox::resolve_safe_path(root, word)
+                        && p.is_file()
+                    {
+                        seen.insert(p);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `write_file` replaces the whole file: refuse it for an existing file the
+    /// model has not looked at, so its current content isn't silently lost.
+    fn blind_overwrite(&self, call: &NativeToolCall, root: &std::path::Path, seen_in_batch: &std::collections::HashSet<std::path::PathBuf>) -> Option<String> {
+        if call.name != "write_file" {
+            return None;
+        }
+        let path = Self::call_path(call, root)?;
+        if !path.is_file() || seen_in_batch.contains(&path) {
+            return None;
+        }
+        if self.seen_files.lock().is_ok_and(|s| s.contains(&path)) {
+            return None;
+        }
+        let shown = path.strip_prefix(root.canonicalize().unwrap_or_else(|_| root.to_path_buf())).unwrap_or(&path).display().to_string();
+        Some(format!(
+            "BLOCKED: {shown} already exists and you have not read it in this task; write_file would replace all of its content. \
+             Read it first with read_file, or use replace_in_file to change only part of it."
+        ))
+    }
+
+    /// In a read-only context, a shell command that may modify the workspace
+    /// is refused before it runs.
+    fn read_only_violation(call: &NativeToolCall, read_only: bool) -> Option<String> {
+        if !read_only || call.name != "shell_command" {
+            return None;
+        }
+        let command = call.arguments.get("command").and_then(Value::as_str).unwrap_or("");
+        if lazyllm_core::shell_effect::is_read_only_command(command) {
+            return None;
+        }
+        Some(format!(
+            "BLOCKED: this mode is read-only and `{}` may modify the workspace, so it was not run. \
+             Use read-only commands (ls, cat, grep, find, git status/log/diff) to investigate, \
+             and describe the change in your answer instead of making it.",
+            command.chars().take(120).collect::<String>()
+        ))
+    }
+
     async fn execute_tool_calls(
         &self,
         calls: &[NativeToolCall],
@@ -999,8 +1109,15 @@ impl AgentLoop {
         ctx: ToolCtx<'_>,
     ) -> bool {
         let mut mutated_earlier = false;
+        let root = ctx.tool_executor.root_path().to_path_buf();
+        let mut seen_in_batch = std::collections::HashSet::new();
         for (i, call) in calls.iter().enumerate() {
             let access = Access::of(call);
+            if CACHEABLE_TOOLS.contains(&call.name.as_str())
+                && let Some(p) = Self::call_path(call, &root)
+            {
+                seen_in_batch.insert(p);
+            }
             if outcomes[i].is_some() {
                 mutated_earlier |= access.mutates();
                 continue;
@@ -1010,12 +1127,28 @@ impl AgentLoop {
                 && let Some(content) = read_cache.get(&Self::cache_key(call))
             {
                 info!("AGENT_LOOP_READ_CACHE_HIT | {}", call.name);
+                // Re-reading unchanged content is a loop signal too.
+                let _ = self.guard_tool_execution(call, content, guidance);
                 let content = self.truncate_tool_result(content);
                 self.emit_tool_result(ctx, &call.name, &content, false, 0, None).await;
                 outcomes[i] = Some(ToolOutcome::ok(content));
                 continue;
             }
             mutated_earlier |= access.mutates();
+
+            if let Some(msg) = self.blind_overwrite(call, &root, &seen_in_batch) {
+                warn!("AGENT_BLIND_OVERWRITE_BLOCK | {}", msg);
+                self.emit_tool_result(ctx, &call.name, &msg, true, 0, None).await;
+                outcomes[i] = Some(ToolOutcome::error(msg));
+                continue;
+            }
+
+            if let Some(msg) = Self::read_only_violation(call, ctx.read_only) {
+                warn!("AGENT_READ_ONLY_BLOCK | {}", msg);
+                self.emit_tool_result(ctx, &call.name, &msg, true, 0, None).await;
+                outcomes[i] = Some(ToolOutcome::error(msg));
+                continue;
+            }
 
             let tool_risk = ctx.tool_executor.find_tool(&call.name).map_or(RiskLevel::High, |t| t.risk_level());
             if PERMISSION_TOOLS.contains(&call.name.as_str())
@@ -1095,6 +1228,9 @@ impl AgentLoop {
             }
         };
 
+        if !is_error {
+            self.mark_seen(call, ctx.tool_executor.root_path());
+        }
         if Access::of(call).mutates() {
             // The workspace may have changed: cached reads are stale.
             read_cache.clear();
@@ -1184,7 +1320,8 @@ impl AgentLoop {
                         .with_max_tokens(self.max_tokens_per_iteration)
                         .with_permission_timeout(self.permission_timeout)
                         .with_profile(ctx.profile.clone())
-                        .with_delegation(false);
+                        .with_delegation(false)
+                        .with_read_only(true);
                     if let Some(token) = &self.cancel_token {
                         sub = sub.with_cancel_token(token.child_token());
                     }

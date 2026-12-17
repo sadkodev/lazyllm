@@ -1383,6 +1383,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lazyllm-bench"
+version = "0.9.15"
+dependencies = [
+ "chrono",
+ "clap",
+ "regex",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "lazyllm-cli"
 version = "0.9.15"
 dependencies = [

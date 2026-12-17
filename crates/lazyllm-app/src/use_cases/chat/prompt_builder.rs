@@ -48,6 +48,9 @@ pub fn mode_label(mode: AgentMode) -> &'static str {
 /// with stub collaborators.
 pub struct PromptBuilderDeps<'a> {
     pub model_name: &'a str,
+    /// Tier from the model profile. Decides compact vs full prompt; falls back
+    /// to a name/context heuristic when unknown.
+    pub model_tier: Option<lazyllm_core::model_profile::ModelTier>,
     pub context_limit: usize,
     pub active_agent: Option<&'a Agent>,
     pub user_profile_ctx: Option<&'a str>,
@@ -99,8 +102,11 @@ impl ConversationPromptBuilder {
         let model_name = deps.model_name.to_lowercase();
         let is_gemma4 = model_name.contains("gemma4") || model_name.contains("gemma-4");
         let context_limit = deps.context_limit;
-        let is_small = model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b")
-            || (context_limit > 0 && context_limit <= 16384);
+        let is_small = match deps.model_tier {
+            Some(tier) => tier == lazyllm_core::model_profile::ModelTier::Small,
+            None => model_name.contains("4b") || model_name.contains("7b") || model_name.contains("8b")
+                || (context_limit > 0 && context_limit <= 16384),
+        };
         let max_history = if is_small { 6 } else { 16 };
 
         if is_gemma4 {
@@ -114,10 +120,13 @@ impl ConversationPromptBuilder {
                  - read_file for reading files. write_file / replace_in_file for editing.\n\
                  - Do NOT simulate. Do NOT ask permission for each step. Take initiative.\n\
                  - For multi-step tasks, call the tasks tool to track your plan.\n\n\
-                 # Explore first\ntree -I 'node_modules|.git|dist|target' -L 3, then ls. Never guess file paths.\n\
-                 Source is in src/. Never search in dist/, build/, target/, node_modules/.\n\n\
-                 # Output\nEnd with 1-2 bullets: what you did, what changed.\n\n",
+                 # Explore first\nls or tree -L 2 first. Never guess file paths; look before you search.\n\
+                 Never search in dist/, build/, target/, node_modules/.\n\n\
+                 # Output\nAnswer the question directly. After edits, end with 1-2 bullets: what changed.\n\n",
             );
+            // Small models need the mode rules most: without them a read-only
+            // PLAN turn tries to edit, and a question gets a plan.
+            self.prompt_blocks.mode_compact(&mut system_content, agent_mode);
             let env_state = crate::security::system_info::SystemInfo::get_full_environment();
             let pwd = std::env::current_dir().map_or_else(|_| deps.root_path.to_string_lossy().to_string(), |p| p.to_string_lossy().to_string());
             system_content.push_str(&format!("\n## ENV\nPWD: {pwd}\n{env_state}\n"));
@@ -128,7 +137,7 @@ impl ConversationPromptBuilder {
                  1. Understand what they want (read code, search, ask only if truly unclear)\n\
                  2. Form a plan internally. For complex tasks (>3 steps), use the tasks tool to track it.\n\
                  3. Execute using tools.\n\
-                 4. Verify your work (cargo check, test, grep for expected output).\n\
+                 4. Verify your work (run the project's tests or checks, or re-read what you changed).\n\
                  5. Report what changed.\n\n\
                  You do NOT ask the user for permission at each step. You do NOT summarize prematurely. You do NOT stop at the first sign of progress -- verify and complete.\n\n\
                  # Tool discipline\n- shell_command for ANY shell operation. Never write commands in ```bash blocks or with $ prefix.\n\
@@ -136,7 +145,7 @@ impl ConversationPromptBuilder {
                  - write_file / replace_in_file for edits.\n\
                  - Only call tools that are listed in your available tools. If a tool name is not in your tool list, it does NOT exist.\n\n\
                  # Explore First\nBefore searching or editing, use shell_command to run: tree -I 'node_modules|.git|dist|target' -L 3\n\
-                 Never guess file locations. Source is in src/, lib/, app/ -- not in dist/, build/, target/.\n\n\
+                 Never guess file locations: list the directory before reading a path you have not seen. Skip dist/, build/, target/.\n\n\
                  # Iteration\n- Take as many tool calls as needed. Don't artificially limit yourself.\n\
                  - If a tool fails, try a different approach. Don't repeat the same call 3 times.\n\
                  - If you've explored enough, take action. If you need to read more, read more.\n\
