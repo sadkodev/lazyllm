@@ -177,6 +177,7 @@ mod chrome {
     fn status_bar(hint: &str) -> StatusBar {
         StatusBar {
             mode: TuiMode::Insert,
+            mode_label: None,
             hint: hint.into(),
             session_id: "0123456789".into(),
             pwd: "/mnt/nvme-1/labs/lazyllm/crates/lazyllm-tui".into(),

@@ -74,13 +74,15 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
             Ok(false)
         }
         AppEvent::OpenSearch => {
+            tui.input_area.set_input_mode(TuiMode::Visual);
+            tui.chat_area.enter_buffer(None);
             tui.chat_area.set_search_query(None);
             tui.input_area.search_buffer = Some(String::new());
             tui.current_view = View::Search;
             Ok(false)
         }
         AppEvent::OpenActionMenu => {
-            if tui.chat_area.cursor_y.is_some() {
+            if tui.chat_area.in_buffer() {
                 tui.current_view = View::ActionMenu;
             }
             Ok(false)

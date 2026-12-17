@@ -6,11 +6,12 @@ use crate::components::TuiMode;
 
 pub struct ModeModule {
     mode: TuiMode,
+    label: Option<&'static str>,
 }
 
 impl ModeModule {
-    pub fn new(mode: TuiMode) -> Self {
-        Self { mode }
+    pub fn new(mode: TuiMode, label: Option<&'static str>) -> Self {
+        Self { mode, label }
     }
 }
 
@@ -20,6 +21,9 @@ impl BarModule for ModeModule {
     }
 
     fn content(&self) -> String {
+        if let Some(label) = self.label {
+            return label.to_string();
+        }
         match self.mode {
             TuiMode::Normal => "NORMAL".to_string(),
             TuiMode::Insert => "INSERT".to_string(),

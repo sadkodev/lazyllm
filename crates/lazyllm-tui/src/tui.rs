@@ -32,6 +32,7 @@ use lazyllm_core::workspace::dir_to_name;
 
 use crate::components::chat::{ChatMessageType, ContentFormat};
 use crate::components::thinking_bar::ModelState;
+use crate::components::chat_vim::VisualKind;
 use crate::components::{McpPicker,
 
     ActionItem, ActionMenu, AgentMode, AgentStatus, ChatArea, Header, InputArea, LayoutManager,
@@ -91,6 +92,10 @@ pub struct Tui {
     pub(crate) needs_redraw: bool,
     /// Number of ticks since start (100 ms each); used to throttle slow refreshes.
     pub(crate) tick_count: u64,
+    /// Last text yanked from the chat (`p` pastes it into the prompt).
+    pub(crate) yank_register: String,
+    /// One-shot status message (e.g. "3 lines yanked").
+    pub(crate) notice: Option<String>,
     /// Visible content rows of the last text popup (for scroll bounds).
     pub(crate) popup_rows: u16,
 }
@@ -214,6 +219,7 @@ impl Tui {
             },
             status_bar: StatusBar {
                 mode: TuiMode::Normal,
+                mode_label: None,
                 hint: String::new(),
                 session_id: uuid::Uuid::new_v4().to_string(),
                 pwd: SystemInfo::get_pwd(),
@@ -267,6 +273,8 @@ impl Tui {
             permission_bar: None,
             needs_redraw: true,
             tick_count: 0,
+            yank_register: String::new(),
+            notice: None,
             popup_rows: 0,
         })
     }
@@ -681,7 +689,45 @@ impl Tui {
         }
     }
 
+    /// Keep the chat's navigation state in step with the input mode: Visual
+    /// mode always has a chat cursor, every other mode has none.
+    pub(crate) fn sync_chat_buffer(&mut self) {
+        let visual = self.input_area.input_mode() == TuiMode::Visual;
+        if visual && !self.chat_area.in_buffer() {
+            let kind = if std::mem::take(&mut self.input_area.visual_linewise_pending) {
+                VisualKind::Line
+            } else {
+                VisualKind::Char
+            };
+            self.chat_area.enter_buffer(Some(kind));
+        } else if !visual && self.chat_area.in_buffer() {
+            self.chat_area.exit_buffer();
+        }
+    }
+
+    /// Status hint while navigating the chat: pending keys, last notice and
+    /// the cursor position, like vim's showcmd + ruler.
+    fn chat_status_hint(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let pending = self.chat_area.showcmd();
+        if !pending.is_empty() {
+            parts.push(pending.to_string());
+        }
+        if let Some(notice) = &self.notice {
+            parts.push(notice.clone());
+        } else if self.chat_area.mode_label() == Some("CHAT") {
+            parts.push("v/V/^v select · y yank · / search · Esc back".to_string());
+        } else {
+            parts.push("y yank · o other end · Enter actions · Esc cancel".to_string());
+        }
+        if let Some((line, col)) = self.chat_area.ruler() {
+            parts.push(format!("{line}:{col}"));
+        }
+        parts.join("   ")
+    }
+
     pub(crate) fn update_status_bar(&mut self) {
+        self.sync_chat_buffer();
         let hint_text = match (&self.current_view, self.input_area.input_mode()) {
             (View::Normal, TuiMode::Normal) => {
                 let cfg = &self.input_area.shortcut_engine.config();
@@ -705,13 +751,7 @@ impl Tui {
                     cfg.insert.send_message, cfg.insert.new_line, cfg.insert.enter_normal
                 )
             }
-            (View::Normal, TuiMode::Visual) => {
-                let cfg = &self.input_area.shortcut_engine.config();
-                format!(
-                    "y: Copy | {}: Normal | {}: Search",
-                    cfg.visual.enter_normal, cfg.visual.open_search
-                )
-            }
+            (View::Normal, TuiMode::Visual) => self.chat_status_hint(),
             (View::Normal, TuiMode::Command) => "Enter: Execute | Esc: Cancel".to_string(),
             (View::Help, _) => "Esc: Back to Normal".to_string(),
             (
@@ -752,6 +792,7 @@ impl Tui {
         }
         self.status_bar.hint = hint_text;
         self.status_bar.mode = self.input_area.input_mode();
+        self.status_bar.mode_label = self.chat_area.mode_label();
     }
 
     pub(crate) fn get_help_text() -> &'static str {
@@ -763,7 +804,7 @@ NAVIGATION & MODES
 ------------------
 Normal Mode (Esc):
   i: Enter Insert Mode
-  v: Enter Visual Mode
+  v / V / Ctrl+v: Navigate the chat (char / line / block selection)
   :: Enter Command Mode
   q: Quit Application
   h: Show this Help
@@ -777,12 +818,20 @@ Insert Mode (i):
   Alt+Enter: Insert New Line
   Esc: Back to Normal Mode
 
-Visual Mode (v):
-  ↑/↓: Select text
-  y: Copy selection
-  q: Selection Action Menu (Explain, Review, etc.)
-  /: Search in chat
-  Esc: Back to Normal Mode
+Chat navigation — Visual mode (v), works like Neovim:
+  Move      h j k l  w b e ge  W B E gE  0 ^ $ g_
+            gg G {n}G  H M L  { }  f F t T ; ,
+            ]] [[ next / previous message      counts: 5j 3w 2}
+  View      Ctrl+d Ctrl+u Ctrl+f Ctrl+b Ctrl+e Ctrl+y  zz zt zb
+  Select    v char · V line · Ctrl+v block · o other end · gv reselect
+            text objects: iw aw iW aW ip ap i\" a\" i' a' i( a( i[ a[
+                          i{ a{ i< a< · im am (current message)
+  Yank      y{motion} yy Y · y in visual — goes to the system clipboard
+            (\"+ register prefix accepted)
+  Paste     p  paste the last yank into the prompt
+  Search    / type to search · n N next/prev · * # word under cursor
+  Actions   Enter on a selection: Explain, Review, Copy…
+  Leave     Esc (drops selection first) · q · i to type · : command
 
 COMMANDS (Type / in Insert Mode or use Command Mode with :)
 -----------------------------------------------------------

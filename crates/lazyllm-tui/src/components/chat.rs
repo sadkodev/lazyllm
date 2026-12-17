@@ -9,7 +9,8 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState},
 };
 use regex::Regex;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::chat_vim::{BufView, Nav, Outcome, Pos, Region, VisualKind};
 
 use lazyllm_core::config::IconConfig;
 
@@ -95,7 +96,7 @@ fn icon_for(icons: &IconConfig, t: ChatMessageType) -> &str {
 fn push_segment_display(out: &mut Vec<String>, icon: &str, clean: &[String], is_streaming: bool) {
     out.push(format!("{} {}", icon, if is_streaming { "thinking..." } else { "" }));
     out.extend(clean.iter().cloned());
-    out.push("---".to_string());
+    out.push(String::new());
     out.push(String::new());
 }
 
@@ -114,13 +115,18 @@ pub struct ChatArea {
     visible_height: usize,
     pub total_items: usize,
     pub search_query: Option<String>,
-    pub cursor_y: Option<usize>,
-    pub cursor_x: Option<usize>,
-    pub selection_anchor: Option<(usize, usize)>,
-    pub linewise: bool,
+    /// Cursor/selection state while navigating the chat (vim-style).
+    nav: Option<Nav>,
+    /// Selection resolved once per frame for row painting.
+    frame_selection: Option<Region>,
+    /// Plain text of every row, as rendered.
     display_lines: Vec<String>,
-    match_indices: Vec<usize>,
-    current_match_idx: usize,
+    /// First row of each message (its header row).
+    message_starts: Vec<usize>,
+    /// Search hits as (row, char col).
+    matches: Vec<Pos>,
+    /// Cursor position when search typing started (search-as-you-type).
+    search_origin: Option<Pos>,
     is_thinking: bool,
     thinking_tick: usize,
     search_regex: Option<Regex>,
@@ -129,6 +135,8 @@ pub struct ChatArea {
     committed_width: Option<u16>,
     /// Length of the committed (non-streaming) prefix of `display_lines`.
     committed_len: usize,
+    /// Length of the committed prefix of `message_starts`.
+    committed_starts: usize,
 }
 
 
@@ -155,43 +163,41 @@ impl ChatArea {
             visible_height: 0,
             total_items: 0,
             search_query: None,
-            cursor_y: None,
-            cursor_x: None,
-            selection_anchor: None,
-            linewise: false,
+            nav: None,
+            frame_selection: None,
             display_lines: Vec::new(),
-            match_indices: Vec::new(),
-            current_match_idx: 0,
+            message_starts: Vec::new(),
+            matches: Vec::new(),
+            search_origin: None,
             is_thinking: false,
             thinking_tick: 0,
             search_regex: None,
             committed_width: None,
             committed_len: 0,
+            committed_starts: 0,
         }
     }
 
+    /// Gutter with relative line numbers while navigating the chat.
     fn make_line_num_span(&self, idx: usize) -> Span<'static> {
-        if let Some(cy) = self.cursor_y {
-            let line_num = idx + 1;
-            let rel = (idx as isize - cy as isize).unsigned_abs();
-            let is_cursor = idx == cy;
-            let text = if is_cursor {
-                format!("{:>4}", line_num)
-            } else {
-                format!("{:>4}", rel)
-            };
-            let fg = if is_cursor {
-                self.theme.fg_line_num_active()
-            } else {
-                self.theme.fg_line_num()
-            };
-            Span::styled(
-                format!("{}\u{2502}", text),
-                Style::default().fg(fg).bg(self.theme.background()),
-            )
+        let Some(cy) = self.cursor_row() else {
+            return Span::styled("", Style::default());
+        };
+        let is_cursor = idx == cy;
+        let text = if is_cursor {
+            format!("{:>4}", idx + 1)
         } else {
-            Span::styled("", Style::default())
-        }
+            format!("{:>4}", (idx as isize - cy as isize).unsigned_abs())
+        };
+        let fg = if is_cursor {
+            self.theme.fg_line_num_active()
+        } else {
+            self.theme.fg_line_num()
+        };
+        Span::styled(
+            format!("{}\u{2502}", text),
+            Style::default().fg(fg).bg(self.theme.background()),
+        )
     }
 
     pub fn render(&mut self, f: &mut Frame, area: Rect) {
@@ -217,19 +223,23 @@ impl ChatArea {
             }
         }
 
-        // 2. Plain-text mirror of the committed history (used by search,
-        //    cursor motions and yank). Rebuilt only when history/width change.
+        // 2. Plain-text mirror of the committed history (used by navigation,
+        //    search and yank). Rebuilt only when history/width change.
         if self.committed_width != Some(width) {
             self.display_lines.clear();
+            self.message_starts.clear();
             for m in &self.messages {
                 let icon = icon_for(&self.icons, m.entry.msg_type);
                 let cache = m.cache.as_ref().expect("cache filled above");
+                self.message_starts.push(self.display_lines.len());
                 push_segment_display(&mut self.display_lines, icon, &cache.clean, false);
             }
             self.committed_len = self.display_lines.len();
+            self.committed_starts = self.message_starts.len();
             self.committed_width = Some(width);
         } else {
             self.display_lines.truncate(self.committed_len);
+            self.message_starts.truncate(self.committed_starts);
         }
 
         // 3. Live tail: thinking indicator and the streaming buffer — the only
@@ -244,37 +254,35 @@ impl ChatArea {
             Some(CachedRender::build(&self.renderer, &self.ai_buffer, width))
         };
         if let Some(s) = &stream {
+            self.message_starts.push(self.display_lines.len());
             push_segment_display(&mut self.display_lines, &self.icons.ai, &s.clean, true);
         }
 
         self.total_items = self.display_lines.len();
-        self.update_match_indices();
+        self.update_matches();
 
-        // 4. Visible window.
+        // 4. Visible window: driven by the navigation cursor when active,
+        //    otherwise by scroll/auto-scroll.
         let total = self.total_items;
         let height = self.visible_height;
-        let (start, selected) = if let Some(cy) = self.cursor_y {
-            let cy = cy.min(total.saturating_sub(1));
-            self.list_state.select(Some(cy));
-            let mut off = self.list_state.offset();
-            if cy < off {
-                off = cy;
-            } else if height > 0 && cy >= off + height {
-                off = cy + 1 - height;
-            }
-            *self.list_state.offset_mut() = off;
-            (off, Some(cy - off))
+        let start = if let Some(nav) = self.nav.as_mut() {
+            nav.clamp(&BufView {
+                lines: &self.display_lines,
+                height,
+                message_starts: &self.message_starts,
+            });
+            nav.view_top
         } else {
             if self.auto_scroll {
                 self.scroll_offset = total.saturating_sub(height);
             } else {
                 self.scroll_offset = self.scroll_offset.min(total.saturating_sub(height));
             }
-            *self.list_state.offset_mut() = self.scroll_offset;
-            *self.list_state.selected_mut() = None;
-            (self.scroll_offset, None)
+            self.scroll_offset
         };
         let end = (start + height).min(total);
+        // Selection is resolved once per frame, not per row.
+        self.frame_selection = self.nav.as_ref().and_then(|n| n.selection(&self.display_lines));
 
         // 5. Build styled items only for the rows that are actually on screen.
         let mut items: Vec<ListItem<'static>> = Vec::with_capacity(end.saturating_sub(start));
@@ -309,73 +317,196 @@ impl ChatArea {
             self.push_segment_items(&mut items, ChatMessageType::AI, &s.lines, true, base, start, end);
         }
 
+        // Rows are already windowed; the cursor line and cursor cell are
+        // painted per row, so the list needs no selection/highlight.
         let mut state = ListState::default();
-        state.select(selected);
-        let list = if self.cursor_y.is_some() {
-            List::new(items)
-                .block(Block::default().borders(Borders::NONE))
-                .highlight_style(
-                    Style::default()
-                        .bg(self.theme.bg_highlight())
-                        .add_modifier(Modifier::BOLD),
-                )
-                .highlight_symbol(&self.icons.cursor)
-        } else {
-            List::new(items).block(Block::default().borders(Borders::NONE))
-        };
-        f.render_stateful_widget(list, area, &mut state);
+        f.render_stateful_widget(
+            List::new(items).block(Block::default().borders(Borders::NONE)),
+            area,
+            &mut state,
+        );
     }
 
-    fn update_match_indices(&mut self) {
-        self.match_indices.clear();
+    // ── search ─────────────────────────────────────────────────────────────
+
+    /// Recompute match positions (row, char col) for the current query.
+    fn update_matches(&mut self) {
+        self.matches.clear();
         if let Some(re) = &self.search_regex {
-            for (idx, line) in self.display_lines.iter().enumerate() {
-                if re.is_match(line) {
-                    self.match_indices.push(idx);
+            for (row, line) in self.display_lines.iter().enumerate() {
+                for m in re.find_iter(line) {
+                    self.matches.push(Pos::new(row, line[..m.start()].chars().count()));
                 }
             }
         }
     }
 
-    pub fn jump_to_next_match(&mut self) {
-        if self.match_indices.is_empty() {
+    /// Move the navigation cursor to the next (or previous) match, wrapping
+    /// around the transcript like vim's `n` / `N`.
+    pub fn jump_to_match(&mut self, forward: bool) {
+        let Some(nav) = self.nav.as_mut() else { return };
+        if self.matches.is_empty() {
             return;
         }
-        self.current_match_idx = (self.current_match_idx + 1) % self.match_indices.len();
-        self.cursor_y = Some(self.match_indices[self.current_match_idx]);
-        self.auto_scroll = false;
+        let cur = nav.cursor;
+        let target = if forward {
+            self.matches.iter().find(|p| **p > cur).or(self.matches.first())
+        } else {
+            self.matches.iter().rev().find(|p| **p < cur).or(self.matches.last())
+        };
+        if let Some(&p) = target {
+            nav.cursor = p;
+            nav.want_col = p.col;
+        }
+    }
+
+    pub fn jump_to_next_match(&mut self) {
+        self.jump_to_match(true);
     }
 
     pub fn jump_to_prev_match(&mut self) {
-        if self.match_indices.is_empty() {
-            return;
-        }
-        if self.current_match_idx == 0 {
-            self.current_match_idx = self.match_indices.len() - 1;
-        } else {
-            self.current_match_idx -= 1;
-        }
-        self.cursor_y = Some(self.match_indices[self.current_match_idx]);
-        self.auto_scroll = false;
+        self.jump_to_match(false);
     }
 
     /// Set (or clear) the search query. The query is matched literally and
     /// case-insensitively; the regex is compiled once here, not per frame.
+    /// While navigating, the cursor jumps to the first match from the cursor
+    /// (search-as-you-type).
     pub fn set_search_query(&mut self, query: Option<String>) {
         self.search_regex = query
             .as_deref()
             .filter(|q| !q.is_empty())
             .and_then(|q| Regex::new(&format!("(?i){}", regex::escape(q))).ok());
         self.search_query = query;
-        self.current_match_idx = 0;
-        if let Some(re) = &self.search_regex {
-            let first_match = self.display_lines.iter().position(|line| re.is_match(line));
-            if let Some(idx) = first_match {
-                self.cursor_y = Some(idx);
-                self.auto_scroll = false;
+        self.update_matches();
+        if let Some(nav) = self.nav.as_mut() {
+            let origin = self.search_origin.get_or_insert(nav.cursor);
+            let origin = *origin;
+            if let Some(&p) = self.matches.iter().find(|p| **p >= origin).or(self.matches.first()) {
+                nav.cursor = p;
+                nav.want_col = p.col;
             }
         }
     }
+
+    /// Accept the typed search (Enter): keep the cursor on the match.
+    pub fn end_search_input(&mut self) {
+        self.search_origin = None;
+    }
+
+    /// Abandon the typed search (Esc): clear it and restore the cursor.
+    pub fn cancel_search_input(&mut self) {
+        let origin = self.search_origin.take();
+        self.set_search_query(None);
+        self.search_origin = None;
+        if let (Some(origin), Some(nav)) = (origin, self.nav.as_mut()) {
+            nav.cursor = origin;
+            nav.want_col = origin.col;
+        }
+    }
+
+    // ── navigation (vim-style buffer mode) ─────────────────────────────────
+
+    /// Whether the chat is being navigated with the cursor.
+    pub fn in_buffer(&self) -> bool {
+        self.nav.is_some()
+    }
+
+    pub fn cursor_row(&self) -> Option<usize> {
+        self.nav.as_ref().map(|n| n.cursor.row)
+    }
+
+    /// 1-based (line, column) of the cursor, for the status bar ruler.
+    pub fn ruler(&self) -> Option<(usize, usize)> {
+        self.nav.as_ref().map(|n| (n.cursor.row + 1, n.cursor.col + 1))
+    }
+
+    /// `CHAT`, `VISUAL`, `V-LINE`, `V-BLOCK` while navigating.
+    pub fn mode_label(&self) -> Option<&'static str> {
+        self.nav.as_ref().map(Nav::mode_label)
+    }
+
+    /// Partially typed command (count, operator, prefix), vim's `showcmd`.
+    pub fn showcmd(&self) -> &str {
+        self.nav.as_ref().map_or("", |n| n.showcmd.as_str())
+    }
+
+    /// Start navigating. The cursor starts on the last visible row, so the
+    /// view does not jump.
+    pub fn enter_buffer(&mut self, visual: Option<VisualKind>) {
+        if self.nav.is_none() {
+            let total = self.total_items;
+            let top = if self.auto_scroll {
+                total.saturating_sub(self.visible_height)
+            } else {
+                self.scroll_offset
+            };
+            let row = (top + self.visible_height.saturating_sub(1)).min(total.saturating_sub(1));
+            self.nav = Some(Nav::new(Pos::new(row, 0), top));
+            self.auto_scroll = false;
+        }
+        if let (Some(kind), Some(nav)) = (visual, self.nav.as_mut()) {
+            if nav.visual.is_none() {
+                nav.start_visual(kind);
+            }
+        }
+    }
+
+    /// Stop navigating; the view stays where it was.
+    pub fn exit_buffer(&mut self) {
+        if let Some(nav) = self.nav.take() {
+            self.scroll_offset = nav.view_top;
+            self.auto_scroll = false;
+        }
+        self.set_search_query(None);
+        self.search_origin = None;
+    }
+
+    /// Feed a key to the navigation engine. Search jumps (`n N * #`) are
+    /// resolved here; everything else is returned for the TUI to act on.
+    pub fn buffer_key(&mut self, key: crossterm::event::KeyEvent) -> Outcome {
+        let Some(nav) = self.nav.as_mut() else {
+            return Outcome::Exit;
+        };
+        let view = BufView {
+            lines: &self.display_lines,
+            height: self.visible_height,
+            message_starts: &self.message_starts,
+        };
+        match nav.handle_key(key, &view) {
+            Outcome::NextMatch => {
+                self.jump_to_match(true);
+                Outcome::Handled
+            }
+            Outcome::PrevMatch => {
+                self.jump_to_match(false);
+                Outcome::Handled
+            }
+            Outcome::SearchWord(word) => {
+                // Like `*`: highlight every occurrence, go to the next one.
+                self.search_regex = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&word))).ok();
+                self.search_query = Some(word);
+                self.update_matches();
+                self.jump_to_match(true);
+                Outcome::Handled
+            }
+            other => other,
+        }
+    }
+
+    /// Selected text, or the cursor line when nothing is selected (used as
+    /// context for the action menu).
+    pub fn get_selected_text(&self) -> String {
+        let Some(nav) = self.nav.as_ref() else {
+            return String::new();
+        };
+        match nav.selection(&self.display_lines) {
+            Some(region) => region.text(&self.display_lines),
+            None => self.display_lines.get(nav.cursor.row).cloned().unwrap_or_default(),
+        }
+    }
+
+    // ── row rendering ──────────────────────────────────────────────────────
 
     /// Push the on-screen items of one message segment
     /// (header, content lines, divider, blank) whose global row index falls
@@ -411,21 +542,43 @@ impl ChatArea {
                 self.header_item(idx, icon, color, block_bg, is_streaming)
             } else if local <= n {
                 self.content_item(idx, &lines[local - 1], block_bg)
-            } else if local == n + 1 {
-                self.divider_item(idx, block_bg)
             } else {
-                self.blank_item(idx)
+                self.plain_row_item(idx, block_bg, local == n + 1)
             };
             items.push(item);
         }
     }
 
     fn line_prefix(&self, idx: usize) -> Vec<Span<'static>> {
-        if self.cursor_y.is_some() {
+        if self.nav.is_some() {
             vec![self.make_line_num_span(idx)]
         } else {
             Vec::new()
         }
+    }
+
+    /// Background for a whole row: selection, cursor line, or default.
+    fn row_bg(&self, idx: usize, default: Color) -> Color {
+        if self.row_selected(idx) {
+            self.theme.bg_selection()
+        } else if self.cursor_row() == Some(idx) {
+            self.theme.bg_cursor()
+        } else {
+            default
+        }
+    }
+
+    fn row_selected(&self, idx: usize) -> bool {
+        self.frame_selection.is_some_and(|r| {
+            let (s, e) = r.rows();
+            idx >= s && idx <= e
+        })
+    }
+
+    fn cursor_style(&self) -> Style {
+        Style::default()
+            .fg(self.theme.background())
+            .bg(self.theme.foreground())
     }
 
     fn header_item(
@@ -436,350 +589,136 @@ impl ChatArea {
         block_bg: Color,
         is_streaming: bool,
     ) -> ListItem<'static> {
-        let mut header_spans = self.line_prefix(idx);
-        header_spans.push(Span::styled(
+        let bg = self.row_bg(idx, block_bg);
+        let mut spans = self.line_prefix(idx);
+        spans.push(Span::styled(
             format!(" {} ", icon),
-            Style::default()
-                .fg(color)
-                .bg(block_bg)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(color).bg(bg).add_modifier(Modifier::BOLD),
         ));
-
         if is_streaming {
             let frame = SPINNER_FRAMES[self.spinner_frame % SPINNER_FRAMES.len()];
-            header_spans.push(Span::styled(
+            spans.push(Span::styled(
                 format!(" {} thinking...", frame),
                 Style::default()
                     .fg(self.theme.fg_dim())
-                    .bg(block_bg)
+                    .bg(bg)
                     .add_modifier(Modifier::ITALIC),
             ));
         }
-
-        if self.is_line_selected(idx) {
-            for span in &mut header_spans {
-                span.style = span.style.bg(self.theme.bg_selection());
-            }
-        }
-
-        ListItem::new(Line::from(header_spans)).style(Style::default().bg(block_bg))
+        ListItem::new(Line::from(spans)).style(Style::default().bg(bg))
     }
 
-    fn content_item(&self, item_idx: usize, line: &Line<'static>, block_bg: Color) -> ListItem<'static> {
-        let is_selected = self.is_line_selected(item_idx);
-        let is_cursor = Some(item_idx) == self.cursor_y;
+    /// Divider (`is_divider`) or blank spacer row of a message segment.
+    fn plain_row_item(&self, idx: usize, block_bg: Color, is_divider: bool) -> ListItem<'static> {
+        let bg = self.row_bg(idx, block_bg);
+        let mut spans = self.line_prefix(idx);
+        if self.cursor_row() == Some(idx) {
+            // Show where the cursor is even on an empty row.
+            spans.push(Span::styled("    ", Style::default().bg(bg)));
+            spans.push(Span::styled(" ", self.cursor_style()));
+        } else if is_divider {
+            let width = self.committed_width.unwrap_or(0) as usize;
+            spans.push(Span::styled(
+                " ".repeat(width + 6),
+                Style::default().fg(self.theme.fg_divider()).bg(bg).add_modifier(Modifier::DIM),
+            ));
+        }
+        ListItem::new(Line::from(spans)).style(Style::default().bg(bg))
+    }
 
-        let mut final_spans = self.line_prefix(item_idx);
-        final_spans.push(Span::styled(
-            "    ",
-            Style::default().bg(if is_selected { self.theme.bg_selection() } else { block_bg }),
-        ));
+    /// A rendered markdown row with search hits, selection and the block
+    /// cursor painted per character (in clean-text char coordinates).
+    fn content_item(&self, idx: usize, line: &Line<'static>, block_bg: Color) -> ListItem<'static> {
+        let cursor_col = self
+            .nav
+            .as_ref()
+            .filter(|n| n.cursor.row == idx)
+            .map(|n| n.cursor.col);
+        let is_cursor_row = cursor_col.is_some();
+        let line_len = self.display_lines.get(idx).map_or(0, |l| l.chars().count());
+        let sel = self.frame_selection.and_then(|r| r.cols_on_row(idx, line_len));
+        let row_bg = if is_cursor_row { self.theme.bg_cursor() } else { block_bg };
+
+        let search_style = Style::default()
+            .bg(self.theme.fg_search_hit())
+            .fg(self.theme.foreground())
+            .add_modifier(Modifier::BOLD);
+        let cursor_style = self.cursor_style();
+        let sel_bg = self.theme.bg_selection();
+
+        let mut out = self.line_prefix(idx);
+        out.push(Span::styled("    ", Style::default().bg(row_bg)));
+
+        let mut ci = 0usize; // index into the clean text of this row
         let mut is_border_line = false;
-        // Column selection range for this line in clean-text column space.
-        let sel_cols = self.selected_cols(item_idx);
-        let mut clean_col = 0usize;
-
         for span in &line.spans {
-            let span_content = span.content.as_ref();
-
-            if span_content.starts_with('\u{256d}') || span_content.starts_with('\u{2570}') {
+            let text = span.content.as_ref();
+            if text.starts_with('\u{256d}') || text.starts_with('\u{2570}') {
                 is_border_line = true;
             }
-            let counts_toward_clean =
-                !is_border_line && span_content != "\u{2502} " && span_content != " \u{2502}";
+            let counts = !is_border_line && text != "\u{2502} " && text != " \u{2502}";
 
-            let mut span_style = span.style;
-            if is_cursor {
-                span_style = span_style.bg(self.theme.bg_cursor());
-            } else if span_style.bg.is_none() {
-                span_style = span_style.bg(block_bg);
+            let mut base = span.style;
+            if is_cursor_row || base.bg.is_none() {
+                base = base.bg(row_bg);
             }
 
-            let span_w = span_content.width();
-            let span_start = clean_col;
-            let span_end = clean_col + if counts_toward_clean { span_w } else { 0 };
+            if !counts {
+                out.push(Span::styled(span.content.clone(), base));
+                continue;
+            }
 
-            // Partial (or full) selection highlight for this span.
-            if let Some((sel_s, sel_e)) = sel_cols {
-                if counts_toward_clean {
-                    let ov_s = span_start.max(sel_s);
-                    let ov_e = span_end.min(sel_e);
-                    if ov_s < ov_e {
-                        // Split span into before | selected | after by columns.
-                        let rel_s = ov_s - span_start;
-                        let rel_e = ov_e - span_start;
-                        push_span_split(
-                            &mut final_spans,
-                            span_content,
-                            span_style,
-                            rel_s,
-                            rel_e,
-                            self.theme.bg_selection(),
-                        );
-                        clean_col = span_end;
-                        continue;
-                    }
+            // Fast path: nothing to paint inside this span.
+            let span_chars = text.chars().count();
+            let touches_sel = sel.is_some_and(|(s, e)| s < ci + span_chars && e > ci);
+            let touches_cursor = cursor_col.is_some_and(|c| c >= ci && c < ci + span_chars);
+            let hits: Vec<(usize, usize)> = self
+                .search_regex
+                .as_ref()
+                .map(|re| re.find_iter(text).map(|m| (m.start(), m.end())).collect())
+                .unwrap_or_default();
+            if !touches_sel && !touches_cursor && hits.is_empty() {
+                out.push(Span::styled(span.content.clone(), base));
+                ci += span_chars;
+                continue;
+            }
+
+            // Slow path: style each char and merge equal neighbours.
+            let mut run = String::new();
+            let mut run_style = base;
+            for (bi, ch) in text.char_indices() {
+                let mut st = base;
+                if hits.iter().any(|&(s, e)| bi >= s && bi < e) {
+                    st = st.patch(search_style);
                 }
-            }
-
-            clean_col = span_end;
-
-            if let Some(re) = &self.search_regex {
-                let text = span_content;
-                let mut last_idx = 0;
-                for mat in re.find_iter(text) {
-                    if mat.start() > last_idx {
-                        final_spans.push(Span::styled(
-                            text[last_idx..mat.start()].to_string(),
-                            span_style,
-                        ));
-                    }
-                    final_spans.push(Span::styled(
-                        text[mat.start()..mat.end()].to_string(),
-                        span_style
-                            .bg(self.theme.fg_search_hit())
-                            .fg(self.theme.foreground())
-                            .add_modifier(Modifier::BOLD),
-                    ));
-                    last_idx = mat.end();
+                if sel.is_some_and(|(s, e)| ci >= s && ci < e) {
+                    st = st.bg(sel_bg);
                 }
-                if last_idx < text.len() {
-                    final_spans.push(Span::styled(text[last_idx..].to_string(), span_style));
+                if cursor_col == Some(ci) {
+                    st = cursor_style;
                 }
-            } else {
-                final_spans.push(Span::styled(span.content.clone(), span_style));
+                if st != run_style && !run.is_empty() {
+                    out.push(Span::styled(std::mem::take(&mut run), run_style));
+                }
+                run_style = st;
+                run.push(ch);
+                ci += 1;
+            }
+            if !run.is_empty() {
+                out.push(Span::styled(run, run_style));
             }
         }
 
-        ListItem::new(Line::from(final_spans)).style(Style::default().bg(block_bg))
-    }
-
-    fn divider_item(&self, idx: usize, block_bg: Color) -> ListItem<'static> {
-        let width = self.committed_width.unwrap_or(0) as usize;
-        let separator = format!("{:width$}", "", width = width + 6);
-        let mut divider_spans = self.line_prefix(idx);
-        divider_spans.push(Span::styled(
-            separator,
-            Style::default()
-                .fg(self.theme.fg_divider())
-                .bg(if self.is_line_selected(idx) {
-                    self.theme.bg_selection()
-                } else {
-                    block_bg
-                })
-                .add_modifier(Modifier::DIM),
-        ));
-        ListItem::new(Line::from(divider_spans))
-    }
-
-    fn blank_item(&self, idx: usize) -> ListItem<'static> {
-        let mut blank_spans = self.line_prefix(idx);
-        blank_spans.push(Span::styled("", Style::default().bg(self.theme.background())));
-        ListItem::new(Line::from(blank_spans)).style(Style::default().bg(self.theme.background()))
-    }
-
-    /// Width (in display columns) of the given display line.
-    fn line_width(&self, idx: usize) -> usize {
-        self.display_lines
-            .get(idx)
-            .map(|l| l.width())
-            .unwrap_or(0)
-    }
-
-    /// Normalised selection range in row/column space:
-    /// returns ((start_y, start_x), (end_y, end_x)).
-    fn selection_range(&self) -> Option<((usize, usize), (usize, usize))> {
-        let (ay, ax) = self.selection_anchor?;
-        let cy = self.cursor_y?;
-        let cx = self.cursor_x.unwrap_or(0);
-        if self.linewise {
-            let (sy, ey) = if ay <= cy { (ay, cy) } else { (cy, ay) };
-            Some(((sy, 0), (ey, self.line_width(ey))))
-        } else if (ay, ax) <= (cy, cx) {
-            Some(((ay, ax), (cy, cx)))
-        } else {
-            Some(((cy, cx), (ay, ax)))
-        }
-    }
-
-    /// Whether any part of line `idx` is selected (drives line-number/row highlight).
-    fn is_line_selected(&self, idx: usize) -> bool {
-        if let Some(((sy, _), (ey, _))) = self.selection_range() {
-            idx >= sy && idx <= ey
-        } else {
-            false
-        }
-    }
-
-    /// Column range selected within `idx`, or None if the whole line is not
-    /// partially selected.
-    fn selected_cols(&self, idx: usize) -> Option<(usize, usize)> {
-        let ((sy, sx), (ey, ex)) = self.selection_range()?;
-        if idx < sy || idx > ey {
-            return None;
-        }
-        let w = self.line_width(idx);
-        let start = if idx == sy { sx } else { 0 };
-        let end = if idx == ey { ex } else { w };
-        Some((start.min(w), end.min(w)))
-    }
-
-    pub fn get_selected_text(&self) -> String {
-        let Some(((sy, sx), (ey, ex))) = self.selection_range() else {
-            return match self.cursor_y {
-                Some(cy) => self.display_lines.get(cy).cloned().unwrap_or_default(),
-                None => String::new(),
-            };
-        };
-
-        if sy == ey {
-            let line = self.display_lines.get(sy).cloned().unwrap_or_default();
-            return substring_by_columns(&line, sx, ex);
-        }
-
-        let mut out = Vec::new();
-        for i in sy..=ey {
-            let line = self.display_lines.get(i).cloned().unwrap_or_default();
-            let start = if i == sy { sx } else { 0 };
-            let end = if i == ey { ex } else { line.width() };
-            out.push(substring_by_columns(&line, start, end));
-        }
-        out.join("\n")
-    }
-
-    pub fn enter_visual_mode(&mut self) {
-        if self.cursor_y.is_none() {
-            let cursor_pos = if self.scroll_offset < self.total_items {
-                let pos = self.scroll_offset + self.visible_height.saturating_sub(1);
-                pos.min(self.total_items.saturating_sub(1))
-            } else {
-                self.total_items.saturating_sub(1)
-            };
-            self.cursor_y = Some(cursor_pos);
-            self.cursor_x = Some(0);
-            self.auto_scroll = false;
-        }
-    }
-
-    /// Enter visual mode anchored at the current cursor (line-wise variant).
-    pub fn enter_visual_mode_linewise(&mut self) {
-        self.enter_visual_mode();
-        self.linewise = true;
-        self.selection_anchor = self.cursor_y.map(|cy| (cy, 0));
-    }
-
-    /// Begin a char/word-wise selection anchored at the cursor.
-    pub fn start_selection(&mut self) {
-        self.linewise = false;
-        self.selection_anchor = self.cursor_y.map(|cy| (cy, self.cursor_x.unwrap_or(0)));
-    }
-
-    pub fn toggle_linewise(&mut self) {
-        self.linewise = !self.linewise;
-    }
-
-    pub fn exit_visual_mode(&mut self) {
-        if let Some(cy) = self.cursor_y {
-            self.scroll_offset = cy.saturating_sub(self.visible_height.saturating_sub(1) / 2);
-        }
-        self.cursor_y = None;
-        self.cursor_x = None;
-        self.selection_anchor = None;
-        self.linewise = false;
-        self.auto_scroll = false;
-    }
-
-    pub fn move_cursor_up(&mut self) {
-        if let Some(cy) = self.cursor_y {
-            if cy > 0 {
-                self.cursor_y = Some(cy - 1);
-                self.clamp_cursor_x();
+        // Cursor or selection on an empty (or border) row: one visible cell.
+        if let Some(c) = cursor_col {
+            if c >= ci {
+                out.push(Span::styled(" ", cursor_style));
             }
+        } else if sel.is_some() && ci == 0 {
+            out.push(Span::styled(" ", Style::default().bg(sel_bg)));
         }
-    }
 
-    pub fn move_cursor_down(&mut self, total_items: usize) {
-        if let Some(cy) = self.cursor_y {
-            if cy + 1 < total_items.max(self.total_items) {
-                self.cursor_y = Some(cy + 1);
-                self.clamp_cursor_x();
-            }
-        }
-    }
-
-    fn clamp_cursor_x(&mut self) {
-        if let Some(cy) = self.cursor_y {
-            let w = self.line_width(cy);
-            let cx = self.cursor_x.unwrap_or(0);
-            self.cursor_x = Some(cx.min(w));
-        }
-    }
-
-    pub fn move_cursor_left(&mut self) {
-        let cx = self.cursor_x.unwrap_or(0);
-        self.cursor_x = Some(cx.saturating_sub(1));
-    }
-
-    pub fn move_cursor_right(&mut self) {
-        if let Some(cy) = self.cursor_y {
-            let w = self.line_width(cy);
-            let cx = self.cursor_x.unwrap_or(0);
-            self.cursor_x = Some((cx + 1).min(w));
-        }
-    }
-
-    pub fn move_word_forward(&mut self) {
-        let Some(cy) = self.cursor_y else { return };
-        let line = self.display_lines.get(cy).cloned().unwrap_or_default();
-        let cx = self.cursor_x.unwrap_or(0);
-        let bounds = word_boundaries(&line);
-        let mut target = self.line_width(cy);
-        for (_, end) in &bounds {
-            if *end > cx {
-                target = *end;
-                break;
-            }
-        }
-        self.cursor_x = Some(target.min(self.line_width(cy)));
-    }
-
-    pub fn move_word_backward(&mut self) {
-        let Some(cy) = self.cursor_y else { return };
-        let line = self.display_lines.get(cy).cloned().unwrap_or_default();
-        let cx = self.cursor_x.unwrap_or(0);
-        let bounds = word_boundaries(&line);
-        let mut target = 0;
-        for (start, _) in &bounds {
-            if *start < cx {
-                target = *start;
-            } else {
-                break;
-            }
-        }
-        self.cursor_x = Some(target);
-    }
-
-    pub fn move_to_line_start(&mut self) {
-        self.cursor_x = Some(0);
-    }
-
-    pub fn move_to_line_end(&mut self) {
-        if let Some(cy) = self.cursor_y {
-            self.cursor_x = Some(self.line_width(cy));
-        }
-    }
-
-    pub fn goto_line(&mut self, line: usize) {
-        if self.total_items == 0 {
-            return;
-        }
-        let idx = line
-            .saturating_sub(1)
-            .min(self.total_items.saturating_sub(1));
-        self.cursor_y = Some(idx);
-        self.cursor_x = Some(0);
-        self.selection_anchor = None;
-        self.auto_scroll = false;
+        ListItem::new(Line::from(out)).style(Style::default().bg(row_bg))
     }
 
     pub fn set_spinner_frame(&mut self, frame: usize) {
@@ -847,6 +786,7 @@ impl ChatArea {
         self.ai_buffer.clear();
         self.list_state.select(None);
         self.scroll_offset = 0;
+        self.nav = None;
     }
 
     /// Append to AI buffer. Metrics are now handled via StreamChunk, not embedded text.
@@ -872,12 +812,28 @@ impl ChatArea {
         self.ai_buffer.clone()
     }
 
+    /// Scroll the view while navigating, like `Ctrl+e`/`Ctrl+y` (the cursor
+    /// is dragged along so it stays visible).
+    fn nav_scroll(&mut self, n: usize, down: bool) {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let c = if down { 'e' } else { 'y' };
+        for _ in 0..n {
+            self.buffer_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        }
+    }
+
     pub fn scroll_up_lines(&mut self, n: usize) {
+        if self.nav.is_some() {
+            return self.nav_scroll(n, false);
+        }
         self.auto_scroll = false;
         self.scroll_offset = self.scroll_offset.saturating_sub(n);
     }
 
     pub fn scroll_down_lines(&mut self, n: usize) {
+        if self.nav.is_some() {
+            return self.nav_scroll(n, true);
+        }
         self.auto_scroll = false;
         let max_offset = self.total_items.saturating_sub(self.visible_height);
         self.scroll_offset = (self.scroll_offset + n).min(max_offset);
@@ -913,218 +869,6 @@ impl ChatArea {
     }
 }
 
-
-/// Compute word boundary ranges (start_col, end_col) for a display line.
-/// Words are runs of non-whitespace; whitespace is skipped.
-fn word_boundaries(line: &str) -> Vec<(usize, usize)> {
-    let mut bounds = Vec::new();
-    let mut col = 0usize;
-    let mut run_start: Option<usize> = None;
-
-    for ch in line.chars() {
-        let w = UnicodeWidthChar::width(ch).unwrap_or(1);
-        if ch.is_whitespace() {
-            if let Some(s) = run_start.take() {
-                bounds.push((s, col));
-            }
-        } else if run_start.is_none() {
-            run_start = Some(col);
-        }
-        col += w;
-    }
-    if let Some(s) = run_start {
-        bounds.push((s, col));
-    }
-    bounds
-}
-
-/// Extract the substring of `line` spanning display columns [start, end).
-/// Char-boundary and unicode-width safe.
-fn substring_by_columns(line: &str, start: usize, end: usize) -> String {
-    if start >= end {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut col = 0usize;
-    for ch in line.chars() {
-        let w = UnicodeWidthChar::width(ch).unwrap_or(1);
-        let ch_start = col;
-        let ch_end = col + w;
-        // Include the char if its span overlaps [start, end).
-        if ch_end > start && ch_start < end {
-            out.push(ch);
-        }
-        col = ch_end;
-        if col >= end {
-            break;
-        }
-    }
-    out
-}
-
-/// Push `text` as up to three spans: [0, rel_s) plain, [rel_s, rel_e) with the
-/// selection background, [rel_e, ..) plain. Column indices are display columns.
-fn push_span_split(
-    out: &mut Vec<Span<'static>>,
-    text: &str,
-    base_style: Style,
-    rel_s: usize,
-    rel_e: usize,
-    sel_bg: Color,
-) {
-    if rel_s == 0 && rel_e >= text.width() {
-        out.push(Span::styled(text.to_string(), base_style.bg(sel_bg)));
-        return;
-    }
-    let mut before = String::new();
-    let mut inside = String::new();
-    let mut after = String::new();
-    let mut col = 0usize;
-    for ch in text.chars() {
-        let w = UnicodeWidthChar::width(ch).unwrap_or(1);
-        let ch_end = col + w;
-        if ch_end <= rel_s {
-            before.push(ch);
-        } else if col >= rel_e {
-            after.push(ch);
-        } else {
-            inside.push(ch);
-        }
-        col = ch_end;
-    }
-    if !before.is_empty() {
-        out.push(Span::styled(before, base_style));
-    }
-    if !inside.is_empty() {
-        out.push(Span::styled(inside, base_style.bg(sel_bg)));
-    }
-    if !after.is_empty() {
-        out.push(Span::styled(after, base_style));
-    }
-}
-#[cfg(test)]
-mod selection_tests {
-    //! Tests for editor-style visual selection (char/word/line-wise).
-
-    use super::*;
-
-    fn area_with_lines(lines: &[&str]) -> ChatArea {
-        let mut area = ChatArea::new(Theme::default(), IconConfig::default());
-        area.display_lines = lines.iter().map(|s| s.to_string()).collect();
-        area.total_items = lines.len();
-        area
-    }
-
-    #[test]
-    fn get_selected_text_should_return_substring_not_full_lines() {
-        let mut area = area_with_lines(&["hello world"]);
-        area.cursor_y = Some(0);
-        area.cursor_x = Some(6);          // end at "world"
-        area.selection_anchor = Some((0, 0));
-        area.linewise = false;
-        assert_eq!(area.get_selected_text(), "hello ");
-    }
-
-    #[test]
-    fn get_selected_text_should_handle_mid_line_range() {
-        let mut area = area_with_lines(&["abcdef"]);
-        area.cursor_y = Some(0);
-        area.cursor_x = Some(4);
-        area.selection_anchor = Some((0, 2));
-        area.linewise = false;
-        assert_eq!(area.get_selected_text(), "cd");
-    }
-
-    #[test]
-    fn get_selected_text_should_join_partial_multiline() {
-        let mut area = area_with_lines(&["header", "body text", "footer"]);
-        area.cursor_y = Some(2);
-        area.cursor_x = Some(3);
-        area.selection_anchor = Some((0, 2));
-        area.linewise = false;
-        // line0 from col2, full line1, line2 up to col3
-        assert_eq!(area.get_selected_text(), "ader\nbody text\nfoo");
-    }
-
-    #[test]
-    fn linewise_selection_should_return_full_lines() {
-        let mut area = area_with_lines(&["one", "two", "three"]);
-        area.cursor_y = Some(2);
-        area.cursor_x = Some(1);
-        area.selection_anchor = Some((0, 0));
-        area.linewise = true;
-        assert_eq!(area.get_selected_text(), "one\ntwo\nthree");
-    }
-
-    #[test]
-    fn cursor_x_should_clamp_to_line_width() {
-        let mut area = area_with_lines(&["abc"]);
-        area.cursor_y = Some(0);
-        area.cursor_x = Some(1);
-        area.move_to_line_end();
-        assert_eq!(area.cursor_x, Some(3));
-        area.move_cursor_right(); // already at end, stays clamped
-        assert_eq!(area.cursor_x, Some(3));
-    }
-
-    #[test]
-    fn word_forward_should_jump_to_next_word_boundary() {
-        let mut area = area_with_lines(&["hello world"]);
-        area.cursor_y = Some(0);
-        area.cursor_x = Some(0);
-        area.move_word_forward();
-        assert_eq!(area.cursor_x, Some(5)); // end of "hello"
-        area.move_word_forward();
-        assert_eq!(area.cursor_x, Some(11)); // end of "world"
-    }
-
-    #[test]
-    fn word_backward_should_jump_to_previous_word_start() {
-        let mut area = area_with_lines(&["hello world"]);
-        area.cursor_y = Some(0);
-        area.cursor_x = Some(11);
-        area.move_word_backward();
-        assert_eq!(area.cursor_x, Some(6)); // start of "world"
-        area.move_word_backward();
-        assert_eq!(area.cursor_x, Some(0)); // start of "hello"
-    }
-
-    #[test]
-    fn toggle_linewise_should_switch_mode() {
-        let mut area = area_with_lines(&["a"]);
-        area.cursor_y = Some(0);
-        area.cursor_x = Some(0);
-        area.selection_anchor = Some((0, 0));
-        assert!(!area.linewise);
-        area.toggle_linewise();
-        assert!(area.linewise);
-        area.toggle_linewise();
-        assert!(!area.linewise);
-    }
-
-    #[test]
-    fn selection_range_should_cover_partial_columns() {
-        let mut area = area_with_lines(&["abcdef"]);
-        area.cursor_y = Some(0);
-        area.cursor_x = Some(4);
-        area.selection_anchor = Some((0, 1));
-        area.linewise = false;
-        assert_eq!(area.selected_cols(0), Some((1, 4)));
-    }
-
-    #[test]
-    fn substring_by_columns_should_handle_multibyte() {
-        // "café" — é is one display column but 2 bytes.
-        assert_eq!(substring_by_columns("café!", 0, 4), "café");
-        assert_eq!(substring_by_columns("café!", 3, 5), "é!");
-    }
-
-    #[test]
-    fn word_boundaries_should_split_on_whitespace() {
-        let b = word_boundaries("foo bar  baz");
-        assert_eq!(b, vec![(0, 3), (4, 7), (9, 12)]);
-    }
-}
 
 #[cfg(test)]
 mod render_tests {
@@ -1206,30 +950,100 @@ mod render_tests {
         assert_eq!(chat.total_items, 4);
     }
 
+    fn keys(chat: &mut ChatArea, keys: &str) -> Vec<Outcome> {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        keys.chars()
+            .map(|c| chat.buffer_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)))
+            .collect()
+    }
+
     #[test]
-    fn search_is_literal_and_case_insensitive() {
+    fn search_is_literal_case_insensitive_and_moves_cursor() {
         let mut chat = ChatArea::new(Theme::default(), IconConfig::default());
         chat.push_message(ChatMessageType::User, "call foo( here".into());
         chat.push_message(ChatMessageType::User, "nothing".into());
         draw(&mut chat, 60, 10);
+        chat.enter_buffer(None);
+        keys(&mut chat, "gg");
         chat.set_search_query(Some("FOO(".into()));
-        assert_eq!(chat.cursor_y, Some(1));
-        draw(&mut chat, 60, 10);
-        assert_eq!(chat.match_indices, vec![1]);
+        assert_eq!(chat.matches, vec![Pos::new(1, 5)]);
+        assert_eq!(chat.ruler(), Some((2, 6)));
+        chat.end_search_input();
         chat.set_search_query(None);
-        draw(&mut chat, 60, 10);
-        assert!(chat.match_indices.is_empty());
+        assert!(chat.matches.is_empty());
     }
 
     #[test]
-    fn cursor_below_window_scrolls_into_view() {
+    fn buffer_navigation_moves_the_view() {
         let mut chat = chat_with(30);
         draw(&mut chat, 60, 8);
-        chat.goto_line(1);
+        chat.enter_buffer(None);
+        assert_eq!(chat.mode_label(), Some("CHAT"));
+        keys(&mut chat, "gg");
         let screen = draw(&mut chat, 60, 8);
         assert!(screen.contains("message number 0"), "{screen}");
-        chat.goto_line(120);
+        keys(&mut chat, "G");
         let screen = draw(&mut chat, 60, 8);
         assert!(screen.contains("message number 29"), "{screen}");
+        // Leaving keeps the view where navigation left it.
+        keys(&mut chat, "gg");
+        draw(&mut chat, 60, 8);
+        chat.exit_buffer();
+        let screen = draw(&mut chat, 60, 8);
+        assert!(screen.contains("message number 0"), "{screen}");
+    }
+
+    #[test]
+    fn message_jumps_and_yank_text_objects() {
+        let mut chat = chat_with(3);
+        draw(&mut chat, 60, 20);
+        chat.enter_buffer(None);
+        keys(&mut chat, "gg]]j");
+        assert_eq!(chat.get_selected_text(), "message number 1");
+        assert_eq!(
+            keys(&mut chat, "yiw").pop(),
+            Some(Outcome::Yank { text: "message".into(), lines: 1 })
+        );
+        assert_eq!(
+            keys(&mut chat, "yim").pop(),
+            Some(Outcome::Yank { text: "message number 1".into(), lines: 1 })
+        );
+        keys(&mut chat, "vjj");
+        assert_eq!(chat.mode_label(), Some("VISUAL"));
+    }
+
+    #[test]
+    fn star_searches_word_under_cursor() {
+        let mut chat = chat_with(3);
+        draw(&mut chat, 60, 20);
+        chat.enter_buffer(None);
+        keys(&mut chat, "ggjw*");
+        assert_eq!(chat.search_query.as_deref(), Some("number"));
+        assert_eq!(chat.matches.len(), 3);
+        assert_eq!(chat.ruler(), Some((6, 9)), "jumped to the next 'number'");
+    }
+
+    #[test]
+    fn cursor_and_selection_are_painted() {
+        let mut chat = chat_with(1);
+        let theme = Theme::default();
+        let mut term = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        term.draw(|f| chat.render(f, f.area())).unwrap();
+        chat.enter_buffer(None);
+        keys(&mut chat, "ggjvl");
+        term.draw(|f| chat.render(f, f.area())).unwrap();
+        let buf = term.backend().buffer().clone();
+        // Row 1 holds "message number 0" after the 5-col gutter + 4 spaces.
+        let x0 = 9;
+        assert_eq!(buf[(x0, 1)].symbol(), "m");
+        assert_eq!(buf[(x0, 1)].bg, theme.bg_selection(), "anchor cell selected");
+        assert_eq!(buf[(x0 + 1, 1)].bg, theme.foreground(), "block cursor");
+        assert_eq!(buf[(x0 + 2, 1)].bg, theme.bg_cursor(), "rest of cursor line");
+    }
+
+    #[test]
+    fn get_selected_text_without_buffer_is_empty() {
+        let chat = chat_with(1);
+        assert_eq!(chat.get_selected_text(), "");
     }
 }

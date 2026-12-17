@@ -1,89 +1,74 @@
 use std::io;
 
 use crossterm::event;
-use lazyllm_core::config::ShortcutMode;
-use lazyllm_core::shortcut::ShortcutAction;
+use crate::components::chat_vim::{Outcome, VisualKind};
 use crate::clipboard::clipboard_copy;
 use crate::components::chat::ChatMessageType;
 use crate::components::header::CallStatus;
 use crate::components::{TuiMode, View};
 use crate::tui::Tui;
 
+/// Visual mode = the chat as a read-only, vim-navigable buffer. Every key
+/// goes to the chat's navigation engine; none leaks into the prompt.
 pub(crate) fn handle_visual_mode_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    if tui.input_area.input_mode() != TuiMode::Visual { return None; }
-    // First key after entering visual mode: initialise the cursor and anchor
-    // the selection immediately (vim-style single-keypress feel).
-    if tui.chat_area.cursor_y.is_none() {
-        let linewise = tui.input_area.visual_linewise_pending;
-        tui.input_area.visual_linewise_pending = false;
-        if linewise {
-            tui.chat_area.enter_visual_mode_linewise();
-        } else {
-            tui.chat_area.enter_visual_mode();
-            tui.chat_area.start_selection();
-        }
+    if tui.input_area.input_mode() != TuiMode::Visual || tui.current_view != View::Normal {
+        return None;
     }
-    let smode = ShortcutMode::Visual;
-    let action = tui.input_area.shortcut_engine.resolve(&key, smode)?;
-    match action {
-        ShortcutAction::EnterNormal => {
-            tui.chat_area.exit_visual_mode();
-            tui.input_area.set_input_mode(TuiMode::Normal);
+    tui.sync_chat_buffer();
+    tui.notice = None;
+
+    match tui.chat_area.buffer_key(key) {
+        Outcome::Handled | Outcome::NextMatch | Outcome::PrevMatch | Outcome::SearchWord(_) => {}
+        Outcome::Yank { text, lines } => {
+            let chars = text.chars().count();
+            let copied = clipboard_copy(&text).is_ok();
+            tui.yank_register = text;
+            let what = if lines > 1 { format!("{lines} lines") } else { format!("{chars} chars") };
+            tui.notice = Some(if copied {
+                format!("{what} yanked to clipboard")
+            } else {
+                format!("{what} yanked (clipboard unavailable)")
+            });
         }
-        ShortcutAction::OpenSearch => {
-            tui.chat_area.set_search_query(None);
+        Outcome::Put => {
+            if tui.yank_register.is_empty() {
+                tui.notice = Some("nothing yanked yet".to_string());
+            } else {
+                let text = tui.yank_register.clone();
+                tui.input_area.buffer.insert_str(&text);
+                tui.notice = Some("pasted into prompt".to_string());
+            }
+        }
+        Outcome::Exit => leave_chat_buffer(tui, TuiMode::Normal),
+        Outcome::Insert => leave_chat_buffer(tui, TuiMode::Insert),
+        Outcome::Command => leave_chat_buffer(tui, TuiMode::Command),
+        Outcome::Search => {
             tui.input_area.search_buffer = Some(String::new());
             tui.current_view = View::Search;
         }
-        ShortcutAction::OpenActionMenu => {
-            if tui.chat_area.cursor_y.is_some() {
-                tui.current_view = View::ActionMenu;
-            }
+        Outcome::ActionMenu => {
+            tui.current_view = View::ActionMenu;
         }
-        ShortcutAction::CursorUp => {
-            tui.chat_area.move_cursor_up();
-        }
-        ShortcutAction::CursorDown => {
-            tui.chat_area.move_cursor_down(tui.chat_area.total_items);
-        }
-        ShortcutAction::CursorLeft => {
-            tui.chat_area.move_cursor_left();
-        }
-        ShortcutAction::CursorRight => {
-            tui.chat_area.move_cursor_right();
-        }
-        ShortcutAction::WordForward => {
-            tui.chat_area.move_word_forward();
-        }
-        ShortcutAction::WordBackward => {
-            tui.chat_area.move_word_backward();
-        }
-        ShortcutAction::LineStart => {
-            tui.chat_area.move_to_line_start();
-        }
-        ShortcutAction::LineEnd => {
-            tui.chat_area.move_to_line_end();
-        }
-        ShortcutAction::ToggleLinewise => {
-            tui.chat_area.toggle_linewise();
-        }
-        ShortcutAction::StartSelection => {
-            tui.chat_area.start_selection();
-        }
-        ShortcutAction::CopySelection => {
-            let text = tui.chat_area.get_selected_text();
-            let _ = clipboard_copy(&text);
-            tui.chat_area.exit_visual_mode();
-            tui.input_area.set_input_mode(TuiMode::Normal);
-        }
-        ShortcutAction::JumpNextMatch => {
-            tui.chat_area.jump_to_next_match();
-        }
-        ShortcutAction::JumpPrevMatch => {
-            tui.chat_area.jump_to_prev_match();
-        }
-        _ => return None,
     }
+    Some(Ok(false))
+}
+
+fn leave_chat_buffer(tui: &mut Tui, mode: TuiMode) {
+    tui.chat_area.exit_buffer();
+    tui.input_area.set_input_mode(mode);
+}
+
+/// `Ctrl-v` from Normal mode opens the chat directly in block selection.
+pub(crate) fn handle_block_visual_entry(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
+    if tui.input_area.input_mode() != TuiMode::Normal
+        || tui.current_view != View::Normal
+        || key.modifiers != event::KeyModifiers::CONTROL
+        || key.code != event::KeyCode::Char('v')
+    {
+        return None;
+    }
+    tui.input_area.set_input_mode(TuiMode::Visual);
+    tui.chat_area.enter_buffer(Some(VisualKind::Block));
     Some(Ok(false))
 }
 
@@ -126,7 +111,12 @@ pub(crate) fn handle_normal_scroll_keys(tui: &mut Tui, key: event::KeyEvent) -> 
 }
 
 pub(crate) fn handle_error_state_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    if !matches!(tui.header.data.status, CallStatus::Error(_)) { return None; }
+    // While navigating the chat, `d`/`Esc` belong to the navigation engine.
+    if !matches!(tui.header.data.status, CallStatus::Error(_))
+        || tui.input_area.input_mode() == TuiMode::Visual
+    {
+        return None;
+    }
     match key.code {
         event::KeyCode::Char('d') => {
             if let CallStatus::Error(ref err_msg) = tui.header.data.status {

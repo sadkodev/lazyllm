@@ -29,6 +29,7 @@ pub mod action_menu;
 pub mod agent_status;
 pub mod bar;
 pub mod chat;
+pub mod chat_vim;
 pub mod file_injection;
 pub mod header;
 pub mod input_buffer;

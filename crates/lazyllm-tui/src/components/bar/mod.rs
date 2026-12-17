@@ -24,6 +24,8 @@ pub trait BarModule {
 
 pub struct StatusBar {
     pub mode: TuiMode,
+    /// Overrides the mode name (e.g. `V-LINE` while selecting in the chat).
+    pub mode_label: Option<&'static str>,
     pub hint: String,
     pub session_id: String,
     pub pwd: String,
@@ -153,7 +155,7 @@ impl StatusBar {
 
     fn create_module(&self, name: &str) -> Option<Box<dyn BarModule + '_>> {
         match name {
-            "mode" => Some(Box::new(mode::ModeModule::new(self.mode))),
+            "mode" => Some(Box::new(mode::ModeModule::new(self.mode, self.mode_label))),
             "pwd" => Some(Box::new(pwd::PwdModule::new(&self.pwd, &self.icons))),
             "git" => Some(Box::new(git::GitModule::new(&self.git_branch, &self.icons))),
             "tokens" => Some(Box::new(tokens::TokensModule::new(

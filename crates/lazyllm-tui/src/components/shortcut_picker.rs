@@ -34,7 +34,8 @@ impl ShortcutPicker {
         let mode_labels = vec![
             (ShortcutMode::Normal, "NORMAL"),
             (ShortcutMode::Insert, "INSERT"),
-            (ShortcutMode::Visual, "VISUAL"),
+            // Visual mode uses the fixed vim grammar of the chat navigator
+            // (see Help), so it has no rebindable actions here.
         ];
         Self {
             current_mode: ShortcutMode::Normal,

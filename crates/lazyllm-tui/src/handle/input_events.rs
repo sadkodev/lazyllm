@@ -11,7 +11,12 @@ use crate::handle::input_popup_keys;
 use crate::handle::input_normal_keys;
 
 pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Result<bool> {
-    if tui.header.data.status == CallStatus::Active && key.code == event::KeyCode::Esc {
+    // Esc cancels a running request — except while navigating the chat,
+    // where Esc drops the selection / leaves navigation instead.
+    if tui.header.data.status == CallStatus::Active
+        && key.code == event::KeyCode::Esc
+        && tui.input_area.input_mode() != TuiMode::Visual
+    {
         handle::stream_events::handle_stop_signal(tui)?;
         return Ok(false);
     }
@@ -54,6 +59,10 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
     }
 
     if let Some(result) = input_normal_keys::handle_visual_mode_keys(tui, key) {
+        return result;
+    }
+
+    if let Some(result) = input_normal_keys::handle_block_visual_entry(tui, key) {
         return result;
     }
 

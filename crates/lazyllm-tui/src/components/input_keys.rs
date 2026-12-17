@@ -100,8 +100,8 @@ impl InputArea {
                 None
             }
             ShortcutAction::EnterVisual => {
+                // Visual mode navigates the chat, not the prompt.
                 self.set_mode(TuiMode::Visual);
-                self.buffer.start_selection();
                 None
             }
             ShortcutAction::EnterVisualLinewise => {

@@ -45,9 +45,16 @@ pub(crate) fn handle_mcp_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Opti
 pub(crate) fn handle_search_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
     if tui.current_view != View::Search { return None; }
     match key.code {
-        event::KeyCode::Enter | event::KeyCode::Esc => {
+        event::KeyCode::Enter => {
             tui.current_view = View::Normal;
             tui.input_area.search_buffer = None;
+            tui.chat_area.end_search_input();
+        }
+        event::KeyCode::Esc => {
+            // Like vim: cancel the search and return to where it started.
+            tui.current_view = View::Normal;
+            tui.input_area.search_buffer = None;
+            tui.chat_area.cancel_search_input();
         }
         event::KeyCode::Char(c) => {
             let mut query = tui.chat_area.search_query.clone().unwrap_or_default();
@@ -78,7 +85,7 @@ pub(crate) async fn handle_action_menu_keys(tui: &mut Tui, key: event::KeyEvent)
                 tui.current_view = View::Normal;
                 if cmd == "/copy" {
                     let _ = clipboard_copy(&context);
-                    tui.chat_area.exit_visual_mode();
+                    tui.chat_area.exit_buffer();
                     tui.input_area.set_input_mode(TuiMode::Normal);
                 } else {
                     return Some(handle::ui_action_handlers::handle_parallel_action_request(tui, cmd, context).await);
