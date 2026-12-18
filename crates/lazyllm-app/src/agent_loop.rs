@@ -455,6 +455,7 @@ impl AgentLoop {
             let mut iteration_tool_calls: Vec<NativeToolCall> = Vec::new();
             let mut thinking_chars: usize = 0;
             let mut finish_reason: Option<String> = None;
+            let (mut prompt_tokens, mut cached_tokens, mut prompt_ms) = (None, None, None);
 
             let stream = Box::pin(stream);
             tokio::pin!(stream);
@@ -510,7 +511,10 @@ impl AgentLoop {
                             total_input_tokens += inp;
                             last_prompt_tokens = inp;
                             first_prompt_tokens.get_or_insert(inp);
+                            prompt_tokens = Some(inp);
                         }
+                        cached_tokens = chunk.cached_tokens.or(cached_tokens);
+                        prompt_ms = chunk.prompt_ms.or(prompt_ms);
                         if let Some(out) = chunk.output_tokens {
                             total_output_tokens += out;
                         }
@@ -534,12 +538,24 @@ impl AgentLoop {
                 break;
             }
 
+            if prompt_tokens.is_some() || prompt_ms.is_some() {
+                info!(
+                    "PROMPT_CACHE_REAL | iteration={} | prompt_tokens={} | cached_tokens={} | prompt_ms={}",
+                    iteration,
+                    prompt_tokens.unwrap_or(0),
+                    cached_tokens.map_or_else(|| "-".to_string(), |c| c.to_string()),
+                    prompt_ms.map_or_else(|| "-".to_string(), |m| m.to_string()),
+                );
+            }
             let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::ModelDone {
                 iteration,
                 finish_reason: finish_reason.clone(),
                 content_chars: iteration_content.chars().count(),
                 thinking_chars,
                 tool_calls: iteration_tool_calls.len(),
+                prompt_tokens,
+                cached_tokens,
+                prompt_ms,
             })).await;
 
             // Stream error with nothing recovered — fatal

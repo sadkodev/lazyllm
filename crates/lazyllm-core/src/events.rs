@@ -41,6 +41,11 @@ pub enum AgentActivity {
         content_chars: usize,
         thinking_chars: usize,
         tool_calls: usize,
+        /// Prompt size the provider reported, the part it served from its
+        /// cache (when reported) and the time it spent on the prompt.
+        prompt_tokens: Option<u64>,
+        cached_tokens: Option<u64>,
+        prompt_ms: Option<u64>,
     },
     /// The model asked for these tools: (name, short argument preview).
     ToolCalls(Vec<(String, String)>),

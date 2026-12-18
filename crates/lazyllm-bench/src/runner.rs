@@ -67,6 +67,12 @@ pub struct RunOutcome {
     /// summed over the measured model calls, and the bytes measured.
     pub prompt_reused: u64,
     pub prompt_measured: u64,
+    /// What providers reported per model call: prompt tokens, tokens served
+    /// from their cache (when reported) and prompt processing time.
+    pub prompt_tokens: u64,
+    pub cached_tokens: u64,
+    pub prompt_ms: u64,
+    pub prompt_ms_calls: u64,
 }
 
 impl RunOutcome {
@@ -202,6 +208,7 @@ fn parse_trace(path: &Path) -> RunOutcome {
 fn parse_log(path: &Path, o: &mut RunOutcome) {
     let Ok(text) = std::fs::read_to_string(path) else { return };
     let wave = regex::Regex::new(r"AGENT_TOOL_WAVE \| calls=(\d+)").expect("regex");
+    let real = regex::Regex::new(r"PROMPT_CACHE_REAL \| iteration=\d+ \| prompt_tokens=(\d+) \| cached_tokens=(\d+|-) \| prompt_ms=(\d+|-)").expect("regex");
     let reuse = regex::Regex::new(r"PROMPT_REUSE \| iteration=\d+ \| reused=(\d+) \| total=(\d+)").expect("regex");
     for line in text.lines() {
         // Sub-agent internals are logged too; count only top-level signals
@@ -218,6 +225,14 @@ fn parse_log(path: &Path, o: &mut RunOutcome) {
         }
         if line.contains("AGENT_LOOP_GUARD") || line.contains("repeated call blocked") {
             o.loop_warnings += 1;
+        }
+        if let Some(c) = real.captures(line) {
+            o.prompt_tokens += c[1].parse::<u64>().unwrap_or(0);
+            o.cached_tokens += c[2].parse::<u64>().unwrap_or(0);
+            if let Ok(ms) = c[3].parse::<u64>() {
+                o.prompt_ms += ms;
+                o.prompt_ms_calls += 1;
+            }
         }
         if let Some(c) = reuse.captures(line) {
             o.prompt_reused += c[1].parse::<u64>().unwrap_or(0);

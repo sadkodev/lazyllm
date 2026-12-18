@@ -161,6 +161,7 @@ struct StreamLine {
     done: bool,
     done_reason: Option<String>,
     prompt_eval_count: Option<u64>,
+    prompt_eval_ns: Option<u64>,
     eval_count: Option<u64>,
 }
 
@@ -198,6 +199,7 @@ fn parse_stream_line(line: &str) -> Option<StreamLine> {
         done: value.get("done").and_then(Value::as_bool).unwrap_or(false),
         done_reason: value.get("done_reason").and_then(Value::as_str).map(str::to_string),
         prompt_eval_count: value.get("prompt_eval_count").and_then(Value::as_u64),
+        prompt_eval_ns: value.get("prompt_eval_duration").and_then(Value::as_u64),
         eval_count: value.get("eval_count").and_then(Value::as_u64),
     })
 }
@@ -526,6 +528,7 @@ impl LlmProvider for OllamaProvider {
                         let mut is_final = false;
                         let mut input_tokens: Option<u64> = None;
                         let mut output_tokens: Option<u64> = None;
+                        let mut prompt_ms: Option<u64> = None;
 
                         // Process all complete lines (terminated by \n)
                         while let Some(pos) = buf.find('\n') {
@@ -545,7 +548,8 @@ impl LlmProvider for OllamaProvider {
                                     finish_reason = parsed.done_reason;
                                     if let Some(c) = parsed.prompt_eval_count { input_tokens = Some(c); }
                                     if let Some(c) = parsed.eval_count { output_tokens = Some(c); }
-                                    info!("OLLAMA_DONE | reason={:?} | eval={:?}", finish_reason, output_tokens);
+                                    prompt_ms = parsed.prompt_eval_ns.map(|ns| ns / 1_000_000);
+                                    info!("OLLAMA_DONE | reason={:?} | prompt={:?} tok in {:?} ms | eval={:?}", finish_reason, input_tokens, prompt_ms, output_tokens);
                                 }
                             } else {
                                 warn!("OLLAMA_STREAM_PARSE_FAIL | line_len={} | preview={}", line.len(), &line.chars().take(120).collect::<String>());
@@ -570,6 +574,8 @@ impl LlmProvider for OllamaProvider {
                             output_tokens,
                             thinking: chunk_thinking,
                             finish_reason,
+                            cached_tokens: None,
+                            prompt_ms,
                         })
                     }
                     Err(e) => Err(LlmError::Transport(e.to_string())),

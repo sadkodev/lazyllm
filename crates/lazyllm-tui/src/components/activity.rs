@@ -196,8 +196,13 @@ impl ActivityLog {
                 );
                 self.phase = Phase::AwaitingFirstToken;
             }
-            AgentActivity::ModelDone { iteration, finish_reason, content_chars, thinking_chars, tool_calls } => {
+            AgentActivity::ModelDone {
+                iteration, finish_reason, content_chars, thinking_chars, tool_calls, prompt_tokens, cached_tokens, prompt_ms,
+            } => {
                 let mut parts = vec![format!("{} answer", human_chars(content_chars))];
+                if let Some(p) = prompt_tokens_text(prompt_tokens, cached_tokens, prompt_ms) {
+                    parts.push(p);
+                }
                 if thinking_chars > 0 {
                     parts.push(format!("{} reasoning", human_chars(thinking_chars)));
                 }
@@ -447,6 +452,23 @@ async fn probe_ollama(addr: &str) -> Probe {
     }
 }
 
+fn human_tokens(n: u64) -> String {
+    if n >= 1000 { format!("{:.1}k", n as f64 / 1000.0) } else { n.to_string() }
+}
+
+/// "prompt 2.4k tok · 1.9k cached" (provider reports cache hits) or
+/// "prompt 2.4k tok in 14 ms" (Ollama: a fast prompt is a cached one).
+fn prompt_tokens_text(tokens: Option<u64>, cached: Option<u64>, ms: Option<u64>) -> Option<String> {
+    let tokens = tokens.filter(|&t| t > 0)?;
+    let mut text = format!("prompt {} tok", human_tokens(tokens));
+    if let Some(c) = cached {
+        text.push_str(&format!(" · {} cached", human_tokens(c)));
+    } else if let Some(ms) = ms {
+        text.push_str(&format!(" in {ms} ms"));
+    }
+    Some(text)
+}
+
 fn human_chars(n: usize) -> String {
     if n >= 1000 {
         format!("{:.1}k chars", n as f64 / 1000.0)
@@ -468,6 +490,14 @@ fn format_duration(d: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prompt_cost_shows_cache_hits() {
+        use super::prompt_tokens_text;
+        assert_eq!(prompt_tokens_text(Some(2400), Some(1900), Some(5)).as_deref(), Some("prompt 2.4k tok · 1.9k cached"));
+        assert_eq!(prompt_tokens_text(Some(2400), None, Some(14)).as_deref(), Some("prompt 2.4k tok in 14 ms"));
+        assert_eq!(prompt_tokens_text(None, None, Some(14)), None);
+    }
+
     use super::*;
 
     #[test]

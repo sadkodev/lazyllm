@@ -73,6 +73,13 @@ pub struct StreamChunk {
     pub thinking: String,
     /// Why generation stopped, on the final chunk: "stop", "length", ...
     pub finish_reason: Option<String>,
+    /// Prompt tokens the provider served from its cache, when it reports
+    /// them (Gemini `cachedContentTokenCount`, OpenAI `cached_tokens`, ...).
+    pub cached_tokens: Option<u64>,
+    /// Time the runtime spent processing the prompt (Ollama
+    /// `prompt_eval_duration`). Ollama counts cached tokens as evaluated, so
+    /// this is what shows a cache hit there: milliseconds instead of seconds.
+    pub prompt_ms: Option<u64>,
 }
 
 impl StreamChunk {

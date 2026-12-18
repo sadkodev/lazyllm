@@ -34,7 +34,20 @@ struct GeminiPart {
 
 #[derive(Deserialize)]
 struct GeminiResponse {
+    #[serde(default)]
     candidates: Vec<GeminiCandidate>,
+    #[serde(default, rename = "usageMetadata")]
+    usage: Option<GeminiUsage>,
+}
+
+/// Token counts; `cachedContentTokenCount` is the prompt part Gemini served
+/// from its cache (implicit prefix caching or an explicit cached content).
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct GeminiUsage {
+    prompt_token_count: Option<u64>,
+    candidates_token_count: Option<u64>,
+    cached_content_token_count: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -141,14 +154,22 @@ impl LlmProvider for GeminiProvider {
                     // If it fails, return empty — the next chunk will have more.
                     if let Ok(responses) = serde_json::from_str::<Vec<GeminiResponse>>(&text) {
                         let mut content = String::new();
+                        let mut usage = None;
                         for r in responses {
                             for cand in r.candidates {
                                 for part in cand.content.parts {
                                     content.push_str(&part.text);
                                 }
                             }
+                            usage = r.usage.or(usage);
                         }
-                        Ok(StreamChunk::content(content))
+                        let mut chunk = StreamChunk::content(content);
+                        if let Some(u) = usage {
+                            chunk.input_tokens = u.prompt_token_count;
+                            chunk.output_tokens = u.candidates_token_count;
+                            chunk.cached_tokens = u.cached_content_token_count;
+                        }
+                        Ok(chunk)
                     } else {
                         // Partial JSON — wait for more chunks
                         Ok(StreamChunk::content(String::new()))
@@ -216,5 +237,16 @@ mod mapping_tests {
         assert_eq!(contents[0].parts.len(), 2, "digest stays after q1");
         assert!(contents[2].parts[0].text.contains("rag"));
         assert_eq!(contents[2].parts[1].text, "q2");
+    }
+
+    #[test]
+    fn usage_reports_cached_tokens() {
+        let r: Vec<super::GeminiResponse> = serde_json::from_str(
+            r#"[{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}],
+                "usageMetadata":{"promptTokenCount":5000,"candidatesTokenCount":3,"cachedContentTokenCount":4096}}]"#,
+        )
+        .unwrap();
+        let u = r[0].usage.as_ref().unwrap();
+        assert_eq!((u.prompt_token_count, u.cached_content_token_count), (Some(5000), Some(4096)));
     }
 }
