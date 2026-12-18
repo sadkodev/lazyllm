@@ -19,6 +19,7 @@ pub mod permissions;
 pub mod pipeline;
 pub mod plan;
 pub mod prelude;
+pub mod prompt_reuse;
 pub mod security;
 pub mod session;
 pub mod shortcut;

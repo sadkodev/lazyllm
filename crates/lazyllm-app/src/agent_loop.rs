@@ -144,6 +144,9 @@ pub struct AgentLoop {
     permission_timeout: std::time::Duration,
     /// Model profile; resolved from the provider when not set explicitly.
     profile: Option<ModelProfile>,
+    /// Compares each request with the previous one (prompt-cache reuse).
+    /// Shared across turns by the chat service; sub-agents have none.
+    prefix_meter: Option<Arc<Mutex<lazyllm_core::prompt_reuse::PrefixMeter>>>,
     /// Whether this loop may expose `delegate` (false for sub-agents).
     delegation_enabled: bool,
     read_only: bool,
@@ -171,12 +174,20 @@ impl AgentLoop {
             cancel_token: None,
             permission_timeout: DEFAULT_PERMISSION_TIMEOUT,
             profile: None,
+            prefix_meter: None,
             delegation_enabled: true,
             read_only: false,
             loop_strikes: AtomicUsize::new(0),
             seen_files: Mutex::new(std::collections::HashSet::new()),
             tool_result_max_chars: AtomicUsize::new(TOOL_RESULT_MAX_CHARS),
         }
+    }
+
+    /// Measure prompt-cache reuse of every request with this meter.
+    #[must_use]
+    pub fn with_prefix_meter(mut self, meter: Arc<Mutex<lazyllm_core::prompt_reuse::PrefixMeter>>) -> Self {
+        self.prefix_meter = Some(meter);
+        self
     }
 
     /// Use this model profile instead of asking the provider.
@@ -412,11 +423,22 @@ impl AgentLoop {
 
             info!("AGENT_LOOP | iteration={} | msgs={} | tools={} | mode={:?}", iteration, chat_history.len() + work.len(), tool_definitions.len(), agent_mode);
 
+            let reuse = self.prefix_meter.as_ref().and_then(|meter| {
+                meter.lock().ok()?.measure(&profile.name, &request.messages)
+            });
+            if let Some(r) = reuse {
+                info!(
+                    "PROMPT_REUSE | iteration={} | reused={} | total={} | pct={} | changed_at={:?}",
+                    iteration, r.reused, r.total, r.percent(), r.changed_at
+                );
+            }
+
             let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::ModelCall {
                 iteration,
                 messages: request.messages.len(),
                 tools: tool_definitions.len(),
                 thinking: request.thinking,
+                reuse,
             })).await;
 
             let stream = provider.generate_response_stream(&request).await?;

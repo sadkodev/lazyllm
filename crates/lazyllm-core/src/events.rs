@@ -25,7 +25,15 @@ pub struct McpServerItem {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentActivity {
     /// A model call was sent.
-    ModelCall { iteration: usize, messages: usize, tools: usize, thinking: bool },
+    ModelCall {
+        iteration: usize,
+        messages: usize,
+        tools: usize,
+        thinking: bool,
+        /// Share of the request identical to the previous one (what the
+        /// runtime can serve from its KV cache), when known.
+        reuse: Option<crate::prompt_reuse::PromptReuse>,
+    },
     /// The model finished a call.
     ModelDone {
         iteration: usize,

@@ -184,12 +184,19 @@ impl ActivityLog {
             return;
         }
         match activity {
-            AgentActivity::ModelCall { iteration, messages, tools, thinking } => {
+            AgentActivity::ModelCall { iteration, messages, tools, thinking, reuse } => {
                 self.model_calls = iteration + 1;
                 let think = if thinking { " · reasoning on" } else { "" };
+                let cache = match reuse {
+                    None => String::new(),
+                    Some(r) => match r.changed_at {
+                        None => format!(" · prompt {}% cached", r.percent()),
+                        Some(i) => format!(" · prompt {}% cached (changed at msg {i})", r.percent()),
+                    },
+                };
                 self.push(
                     Kind::Model,
-                    format!("model call #{} · {messages} msgs · {tools} tools{think}", iteration + 1),
+                    format!("model call #{} · {messages} msgs · {tools} tools{think}{cache}", iteration + 1),
                 );
                 self.phase = Phase::AwaitingFirstToken;
             }
@@ -569,7 +576,7 @@ mod tests {
         let mut log = ActivityLog::new();
         log.begin("kimi:cloud", None);
         assert_eq!(log.phase(), Phase::AwaitingFirstToken);
-        log.on_agent(AgentActivity::ModelCall { iteration: 0, messages: 3, tools: 5, thinking: true });
+        log.on_agent(AgentActivity::ModelCall { iteration: 0, messages: 3, tools: 5, thinking: true, reuse: None });
         log.on_reasoning("let me think");
         assert_eq!(log.phase(), Phase::Reasoning);
         log.on_answer("hi");
@@ -578,7 +585,7 @@ mod tests {
         log.on_tools_running(true);
         assert_eq!(log.phase(), Phase::RunningTools);
         log.on_tool_result("read_file", false, 12, "fn main() {}");
-        log.on_agent(AgentActivity::ModelCall { iteration: 1, messages: 5, tools: 5, thinking: true });
+        log.on_agent(AgentActivity::ModelCall { iteration: 1, messages: 5, tools: 5, thinking: true, reuse: None });
         assert_eq!(log.phase(), Phase::AwaitingFirstToken);
         assert!(log.waiting_detail().starts_with("waiting for the model's next step"));
         log.on_end(10, 20);

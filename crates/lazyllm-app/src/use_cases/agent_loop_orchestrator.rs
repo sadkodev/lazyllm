@@ -76,7 +76,8 @@ pub async fn run_agent_loop(
         // and the critic was tuned for shorter responses). Re-enable with
         // .with_critic(2) once CriticAgent is updated to handle the new prompt style.
         // .with_critic(2)
-        .with_token_budget(100_000);
+        .with_token_budget(100_000)
+        .with_prefix_meter(std::sync::Arc::clone(&svc.prefix_meter));
     if let Some(token) = cancel_token {
         agent_loop = agent_loop.with_cancel_token(token);
     }

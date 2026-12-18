@@ -40,6 +40,9 @@ pub struct ModelSummary {
     pub loop_warnings: usize,
     pub timeouts: usize,
     pub output_tokens: u64,
+    /// Share of request bytes repeated from the previous request (what the
+    /// runtime can serve from its KV cache). Higher is faster.
+    pub prompt_cached_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,6 +84,11 @@ impl Summary {
                     loop_warnings: rs.iter().map(|r| r.outcome.loop_warnings).sum(),
                     timeouts: rs.iter().filter(|r| r.outcome.timed_out).count(),
                     output_tokens: rs.iter().map(|r| r.outcome.output_tokens).sum(),
+                    prompt_cached_pct: {
+                        let reused: u64 = rs.iter().map(|r| r.outcome.prompt_reused).sum();
+                        let measured: u64 = rs.iter().map(|r| r.outcome.prompt_measured).sum();
+                        (measured > 0).then(|| reused as f64 * 100.0 / measured as f64)
+                    },
                 }
             })
             .collect();
@@ -91,12 +99,12 @@ impl Summary {
 #[must_use]
 pub fn summary_table(s: &Summary) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "| Model | Tier | Pass | Checks | Median time | Median TTFT | Tools (errors) | Max wave | Delegations | Timeouts |");
-    let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(out, "| Model | Tier | Pass | Checks | Median time | Median TTFT | Prompt cached | Tools (errors) | Max wave | Delegations | Timeouts |");
+    let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|");
     for m in &s.models {
         let _ = writeln!(
             out,
-            "| `{}` | {} | {}/{} ({:.0}%) | {}/{} | {:.1}s | {} | {} ({}) | {} | {} | {} |",
+            "| `{}` | {} | {}/{} ({:.0}%) | {}/{} | {:.1}s | {} | {} | {} ({}) | {} | {} | {} |",
             m.model,
             m.tier,
             m.passed,
@@ -106,6 +114,7 @@ pub fn summary_table(s: &Summary) -> String {
             m.checks_total,
             m.median_s,
             m.median_ttft_s.map_or("-".into(), |t| format!("{t:.1}s")),
+            m.prompt_cached_pct.map_or("-".into(), |p| format!("{p:.0}%")),
             m.tool_calls,
             m.tool_errors,
             m.max_wave,

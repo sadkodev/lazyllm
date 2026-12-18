@@ -38,6 +38,8 @@ pub struct ChatService {
     pub(crate) plans: crate::use_cases::chat::plan_manager::PlanManager,
     pub(crate) last_system_prompt_tokens: usize,
     pub(crate) rag: crate::use_cases::chat::rag_service::RagService,
+    /// Prompt-cache reuse between consecutive model requests (all turns).
+    pub(crate) prefix_meter: Arc<std::sync::Mutex<lazyllm_core::prompt_reuse::PrefixMeter>>,
 }
 
 impl ChatService {
@@ -63,6 +65,7 @@ impl ChatService {
             plans: crate::use_cases::chat::plan_manager::PlanManager::new(),
             last_system_prompt_tokens: 0,
             rag: crate::use_cases::chat::rag_service::RagService::new(),
+            prefix_meter: Arc::default(),
         }
     }
 

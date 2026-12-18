@@ -63,6 +63,10 @@ pub struct RunOutcome {
     pub loop_warnings: usize,
     pub delegations: usize,
     pub terminated_reason: Option<String>,
+    /// Request bytes identical to the previous request (prompt-cache reuse),
+    /// summed over the measured model calls, and the bytes measured.
+    pub prompt_reused: u64,
+    pub prompt_measured: u64,
 }
 
 impl RunOutcome {
@@ -198,6 +202,7 @@ fn parse_trace(path: &Path) -> RunOutcome {
 fn parse_log(path: &Path, o: &mut RunOutcome) {
     let Ok(text) = std::fs::read_to_string(path) else { return };
     let wave = regex::Regex::new(r"AGENT_TOOL_WAVE \| calls=(\d+)").expect("regex");
+    let reuse = regex::Regex::new(r"PROMPT_REUSE \| iteration=\d+ \| reused=(\d+) \| total=(\d+)").expect("regex");
     for line in text.lines() {
         // Sub-agent internals are logged too; count only top-level signals
         // where it matters (waves are fine to include: they are parallel work).
@@ -213,6 +218,10 @@ fn parse_log(path: &Path, o: &mut RunOutcome) {
         }
         if line.contains("AGENT_LOOP_GUARD") || line.contains("repeated call blocked") {
             o.loop_warnings += 1;
+        }
+        if let Some(c) = reuse.captures(line) {
+            o.prompt_reused += c[1].parse::<u64>().unwrap_or(0);
+            o.prompt_measured += c[2].parse::<u64>().unwrap_or(0);
         }
         if line.contains("AGENT_DELEGATE | tasks=") {
             o.delegations += 1;
