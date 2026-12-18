@@ -225,42 +225,84 @@ mod tests {
     }
 }
 
-/// Commands that only read the workspace, so they can run concurrently with
-/// other reads. Conservative: anything not recognised is treated as mutating.
+
+// ---------------------------------------------------------------------------
+// Read-only classifier (PLAN / EXPLORE modes, sub-agents, parallel reads).
+//
+// The command is split into simple commands on `|`, `&&`, `||`, `;`, `&` and
+// newlines, and every one of them must be read-only. Compound syntax that
+// only routes control (`for … in …; do …; done`, `if …; then …; fi`,
+// `while read …`) is understood; wrappers (`timeout`, `env`, `xargs`,
+// `find -exec`, `sh -c '…'`) are checked through to the command they run.
+// Anything not recognised is refused, with a reason the model can act on.
+// ---------------------------------------------------------------------------
+
+/// Commands that only read. Arguments are checked further for the few that
+/// have writing options (see `args_verdict`).
 const READ_ONLY_COMMANDS: &[&str] = &[
     "ls", "cat", "head", "tail", "grep", "rg", "ag", "find", "fd", "wc", "tree", "pwd", "echo",
-    "which", "file", "stat", "du", "df", "sort", "uniq", "cut", "tr", "jq", "less", "more",
-    "basename", "dirname", "realpath", "readlink", "diff", "cmp", "md5sum", "sha256sum", "date",
-    "whoami", "uname", "sed", "awk", "nl", "column", "printf", "true",
+    "which", "whereis", "type", "file", "stat", "du", "df", "sort", "uniq", "cut", "tr", "jq",
+    "less", "more", "basename", "dirname", "realpath", "readlink", "diff", "cmp", "comm",
+    "md5sum", "sha1sum", "sha256sum", "sha512sum", "b2sum", "cksum", "date", "whoami", "id",
+    "groups", "uname", "hostname", "nproc", "uptime", "free", "ps", "printenv", "locale", "arch",
+    "sed", "awk", "nl", "column", "printf", "true", "false", "test", "[", "seq", "sleep", "tac",
+    "rev", "paste", "fold", "fmt", "expand", "unexpand", "od", "hexdump", "strings", "tokei",
+    "cloc", "scc", "bat", "eza", "exa", "read",
     // Only changes the directory of the following stages.
     "cd",
 ];
-const READ_ONLY_GIT: &[&str] = &[
-    "status", "log", "diff", "show", "ls-files", "grep", "blame", "rev-parse", "describe",
-    "shortlog", "cat-file", "ls-tree", "remote",
+
+/// Git subcommands that never write (their writing options are refused in
+/// `git_verdict`).
+const SAFE_GIT: &[&str] = &[
+    "status", "log", "diff", "show", "ls-files", "grep", "blame", "annotate", "rev-parse",
+    "describe", "shortlog", "cat-file", "ls-tree", "rev-list", "merge-base", "name-rev",
+    "show-ref", "for-each-ref", "count-objects", "whatchanged", "cherry", "range-diff",
+    "check-ignore", "check-attr", "check-ref-format", "var", "help", "version", "diff-tree",
+    "diff-files", "diff-index", "ls-remote", "verify-commit", "verify-tag", "show-branch",
 ];
 
-/// True when every stage of `command` is a known read-only command (no output
-/// redirection, no command substitution, no in-place edits).
+/// Nested `sh -c` levels checked before giving up.
+const MAX_SHELL_DEPTH: usize = 3;
+
+/// True when every part of `command` is a known read-only command.
 #[must_use]
 pub fn is_read_only_command(command: &str) -> bool {
+    read_only_verdict(command).is_ok()
+}
+
+/// `Ok` when every part of `command` only reads; otherwise the reason, naming
+/// the offending part, phrased for the model to correct itself.
+pub fn read_only_verdict(command: &str) -> Result<(), String> {
+    verdict_at(command, 0)
+}
+
+fn verdict_at(command: &str, depth: usize) -> Result<(), String> {
     let cmd = command.trim();
-    if cmd.is_empty() || cmd.len() > MAX_COMMAND_BYTES {
-        return false;
+    if cmd.is_empty() {
+        return Err("the command is empty".into());
+    }
+    if cmd.len() > MAX_COMMAND_BYTES {
+        return Err("the command is too long to check".into());
+    }
+    if depth > MAX_SHELL_DEPTH {
+        return Err("too many nested shells".into());
     }
     // Discarding output (`2>/dev/null`, `2>&1`) is harmless and very common.
     let stripped = strip_harmless_redirections(cmd);
-    let cmd = stripped.as_str();
-    // Redirection, substitution, subshells and backgrounding can all mutate.
-    let Some(stages) = split_stages(cmd) else { return false };
-    !stages.is_empty() && stages.iter().all(|words| read_only_stage(words))
+    let stages = split_stages(&stripped)?;
+    if stages.is_empty() {
+        return Err("the command is empty".into());
+    }
+    stages.iter().try_for_each(|words| stage_verdict(words, depth))
 }
 
-/// Splits a command into pipeline stages of words, honouring quotes.
-/// Returns `None` for constructs that can run or write anything: output
+/// Splits a command into simple commands of words, honouring quotes and
+/// comments. Refuses constructs that can run or write anything: output
 /// redirection, command substitution (also inside double quotes), subshells,
-/// newlines.
-fn split_stages(cmd: &str) -> Option<Vec<Vec<String>>> {
+/// here-documents.
+fn split_stages(cmd: &str) -> Result<Vec<Vec<String>>, String> {
+    const SUBST: &str = "`$(…)` and backticks run commands that cannot be checked; run them as separate commands";
     let mut stages: Vec<Vec<String>> = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
@@ -280,8 +322,8 @@ fn split_stages(cmd: &str) -> Option<Vec<Vec<String>>> {
             }
             Some(_) => match c {
                 '"' => quote = None,
-                '`' => return None,
-                '$' if chars.peek() == Some(&'(') => return None,
+                '`' => return Err(SUBST.into()),
+                '$' if chars.peek() == Some(&'(') => return Err(SUBST.into()),
                 '\\' => {
                     word.push(c);
                     if let Some(n) = chars.next() { word.push(n) }
@@ -294,18 +336,33 @@ fn split_stages(cmd: &str) -> Option<Vec<Vec<String>>> {
                     in_word = true;
                 }
                 '\\' => {
-                    if let Some(n) = chars.next() { word.push(n) }
-                    in_word = true;
+                    match chars.next() {
+                        // Line continuation.
+                        Some('\n') => {}
+                        Some(n) => {
+                            word.push(n);
+                            in_word = true;
+                        }
+                        None => {}
+                    }
                 }
-                '`' | '>' | '(' | ')' | '\n' => return None,
-                '$' if chars.peek() == Some(&'(') => return None,
-                '|' | ';' | '&' => {
+                '#' if !in_word => {
+                    while chars.peek().is_some_and(|&n| n != '\n') {
+                        chars.next();
+                    }
+                }
+                '`' => return Err(SUBST.into()),
+                '$' if chars.peek() == Some(&'(') => return Err(SUBST.into()),
+                '>' => return Err("`>` writes to a file; only `>/dev/null` and `2>&1` are allowed — read the output instead of saving it".into()),
+                '(' | ')' => return Err("subshells `( … )` are not supported here; chain the commands with && instead".into()),
+                '<' if chars.peek() == Some(&'<') => return Err("here-documents `<<` are not supported here".into()),
+                '|' | ';' | '&' | '\n' => {
                     end_word(&mut word, &mut in_word, &mut words);
                     if !words.is_empty() {
                         stages.push(std::mem::take(&mut words));
                     }
                 }
-                ' ' | '\t' => end_word(&mut word, &mut in_word, &mut words),
+                ' ' | '\t' | '\r' => end_word(&mut word, &mut in_word, &mut words),
                 _ => {
                     word.push(c);
                     in_word = true;
@@ -314,13 +371,13 @@ fn split_stages(cmd: &str) -> Option<Vec<Vec<String>>> {
         }
     }
     if quote.is_some() {
-        return None;
+        return Err("a quote is not closed".into());
     }
     end_word(&mut word, &mut in_word, &mut words);
     if !words.is_empty() {
         stages.push(words);
     }
-    Some(stages)
+    Ok(stages)
 }
 
 fn strip_harmless_redirections(cmd: &str) -> String {
@@ -335,34 +392,335 @@ fn strip_harmless_redirections(cmd: &str) -> String {
     out
 }
 
-fn read_only_stage(words: &[String]) -> bool {
-    let Some(exe) = words.first().map(String::as_str) else { return false };
-    let args = &words[1..];
-    if exe == "xargs" {
-        // `xargs [opts] cmd args`: read-only when `cmd` is.
-        const WITH_VALUE: &[&str] = &["-I", "-n", "-L", "-P", "-d", "-E", "-s", "-a"];
-        let mut i = 0;
-        while i < args.len() && args[i].starts_with('-') {
-            i += if WITH_VALUE.contains(&args[i].as_str()) { 2 } else { 1 };
+fn shown(words: &[String]) -> String {
+    let s = words.join(" ");
+    if s.chars().count() > 60 {
+        format!("{}…", s.chars().take(60).collect::<String>())
+    } else {
+        s
+    }
+}
+
+fn is_var_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// One simple command, possibly wrapped in shell control keywords.
+fn stage_verdict(words: &[String], depth: usize) -> Result<(), String> {
+    let mut w = words;
+    while let Some(first) = w.first() {
+        match first.as_str() {
+            "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" => w = &w[1..],
+            _ => break,
         }
-        return i < args.len() && read_only_stage(&args[i..]);
     }
-    if exe.contains('=') || !READ_ONLY_COMMANDS.contains(&exe) && exe != "git" {
-        return false;
+    let Some(first) = w.first() else { return Ok(()) };
+    match first.as_str() {
+        // Closing keywords may only take an input redirection (`done < list`).
+        "done" | "fi" | "}" => {
+            if w.len() == 1 || w[1].starts_with('<') {
+                Ok(())
+            } else {
+                Err(format!("unsupported shell syntax `{}`", shown(w)))
+            }
+        }
+        // `for NAME in WORDS`: the words are data; the body is checked as its
+        // own stages.
+        "for" => {
+            if w.len() >= 2 && is_var_name(&w[1]) && (w.len() == 2 || w[2] == "in") {
+                Ok(())
+            } else {
+                Err(format!("unsupported for-loop `{}`", shown(w)))
+            }
+        }
+        _ => command_verdict(w, depth),
     }
+}
+
+/// Variables that may prefix a command: they change formatting, not what runs.
+fn safe_env(name: &str, value: &str) -> bool {
+    match name {
+        "GIT_PAGER" | "PAGER" => matches!(value, "" | "cat" | "less"),
+        "LANG" | "LANGUAGE" | "TZ" | "NO_COLOR" | "CLICOLOR" | "CLICOLOR_FORCE" | "TERM"
+        | "COLUMNS" | "LINES" | "LESS" | "RUST_BACKTRACE" => true,
+        _ => name.starts_with("LC_"),
+    }
+}
+
+/// `/usr/bin/ls` → `ls`; any other path (`./run.sh`) stays as is and is refused.
+fn normalize_exe(exe: &str) -> &str {
+    for dir in ["/usr/bin/", "/bin/", "/usr/local/bin/"] {
+        if let Some(name) = exe.strip_prefix(dir)
+            && !name.contains('/')
+        {
+            return name;
+        }
+    }
+    exe
+}
+
+fn command_verdict(words: &[String], depth: usize) -> Result<(), String> {
+    let mut w = words;
+    while let Some(first) = w.first()
+        && let Some((name, value)) = first.split_once('=')
+        && is_var_name(name)
+    {
+        if !safe_env(name, value) {
+            return Err(format!("setting `{name}` can change what runs; drop the assignment"));
+        }
+        w = &w[1..];
+    }
+    let Some(exe) = w.first() else { return Ok(()) };
+    let exe = normalize_exe(exe);
+    let args = &w[1..];
     match exe {
-        "git" => args.first().is_some_and(|sub| READ_ONLY_GIT.contains(&sub.as_str())),
-        "sed" => !args.iter().any(|a| a.starts_with("-i") || a == "--in-place" || a.contains("w ") && !a.starts_with('-')),
-        "awk" => !args.iter().any(|a| a.contains("system") || a.contains('>') || a.contains('|') || a.contains("getline")),
-        "find" => !args.iter().any(|a| matches!(a.as_str(), "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fls")),
-        "sort" => !args.iter().any(|a| a.starts_with("-o") || a == "--output"),
-        _ => true,
+        "xargs" => {
+            // `xargs [opts] cmd args`: read-only when `cmd` is.
+            const WITH_VALUE: &[&str] = &["-I", "-n", "-L", "-P", "-d", "-E", "-s", "-a"];
+            let mut i = 0;
+            while i < args.len() && args[i].starts_with('-') {
+                i += if WITH_VALUE.contains(&args[i].as_str()) { 2 } else { 1 };
+            }
+            if i >= args.len() {
+                return Err("`xargs` needs an explicit read-only command (e.g. `xargs grep -l foo`)".into());
+            }
+            command_verdict(&args[i..], depth)
+        }
+        "time" | "nice" | "timeout" | "command" | "env" | "stdbuf" => wrapper_verdict(exe, args, depth),
+        "sh" | "bash" | "zsh" | "dash" => shell_verdict(exe, args, depth),
+        "git" => git_verdict(args),
+        "find" => find_verdict(args, depth),
+        "cargo" => match args.first().map(String::as_str) {
+            Some("metadata" | "tree" | "--version" | "-V" | "version" | "locate-project" | "pkgid" | "search" | "--list") => Ok(()),
+            _ => Err(format!("`{}` builds or changes files; describe what you would run instead", shown(w))),
+        },
+        "rustc" | "node" | "npm" | "python" | "python3" | "go" | "deno" | "bun" | "zig" | "java" | "gcc" | "clang" | "make" => {
+            if args.len() == 1 && matches!(args[0].as_str(), "--version" | "-V" | "-v" | "version") {
+                Ok(())
+            } else {
+                Err(format!("`{}` runs code; only `{exe} --version` is allowed in read-only mode", shown(w)))
+            }
+        }
+        _ if exe.starts_with('$') => Err(format!("`{exe}` runs a command chosen at run time; name the command explicitly")),
+        _ if READ_ONLY_COMMANDS.contains(&exe) => args_verdict(exe, args),
+        _ => Err(format!("`{exe}` is not a known read-only command")),
     }
+}
+
+fn wrapper_verdict(exe: &str, args: &[String], depth: usize) -> Result<(), String> {
+    let mut i = 0;
+    match exe {
+        "command" if args.first().is_some_and(|a| a == "-v" || a == "-V") => return Ok(()),
+        "timeout" => {
+            while i < args.len() && args[i].starts_with('-') {
+                i += if matches!(args[i].as_str(), "-s" | "-k" | "--signal" | "--kill-after") { 2 } else { 1 };
+            }
+            i += 1; // the duration
+        }
+        "env" => {
+            while i < args.len() && args[i].starts_with('-') {
+                i += if matches!(args[i].as_str(), "-u" | "--unset" | "-C" | "--chdir") { 2 } else { 1 };
+            }
+        }
+        "nice" => {
+            while i < args.len() && args[i].starts_with('-') {
+                i += if args[i] == "-n" { 2 } else { 1 };
+            }
+        }
+        _ => {
+            while i < args.len() && args[i].starts_with('-') {
+                i += 1;
+            }
+        }
+    }
+    match args.get(i..) {
+        Some(rest) if !rest.is_empty() => command_verdict(rest, depth),
+        _ => Ok(()),
+    }
+}
+
+/// `sh -c 'script'` is checked as a script; running a script file is refused.
+fn shell_verdict(exe: &str, args: &[String], depth: usize) -> Result<(), String> {
+    let mut has_c = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "-o" || a == "+o" {
+            i += 2;
+            continue;
+        }
+        if a.len() > 1 && a.starts_with('-') && a[1..].chars().all(|c| c.is_ascii_alphabetic()) {
+            has_c |= a.contains('c');
+            i += 1;
+            continue;
+        }
+        if has_c {
+            return verdict_at(a, depth + 1).map_err(|e| format!("inside `{exe} -c`: {e}"));
+        }
+        break;
+    }
+    Err(format!("`{exe}` running a script file cannot be checked; run its read-only commands directly"))
+}
+
+/// True when an argument is one of `flags` (also as `--flag=value`) or a
+/// bundle of short flags (`-dr`) containing one of `short`.
+fn has_flag(args: &[String], flags: &[&str], short: &str) -> bool {
+    args.iter().any(|a| {
+        flags.iter().any(|f| a == f || (f.starts_with("--") && a.starts_with(&format!("{f}="))))
+            || (!short.is_empty()
+                && a.len() > 2
+                && a.starts_with('-')
+                && !a.starts_with("--")
+                && a[1..].chars().all(|c| c.is_ascii_alphabetic())
+                && a[1..].chars().any(|c| short.contains(c)))
+    })
+}
+
+fn has_positional(args: &[String]) -> bool {
+    args.iter().any(|a| !a.starts_with('-'))
+}
+
+fn git_verdict(args: &[String]) -> Result<(), String> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--no-pager" | "-P" | "--no-optional-locks" | "--literal-pathspecs" | "--no-replace-objects" | "--bare" => i += 1,
+            "-C" => i += 2,
+            "-c" | "--config-env" => {
+                return Err("`git -c` can make git run other programs; drop the option".into());
+            }
+            _ if a.starts_with("--git-dir=") || a.starts_with("--work-tree=") || a.starts_with("--namespace=") => i += 1,
+            _ if a.starts_with('-') => return Err(format!("unknown git option `{a}`")),
+            _ => break,
+        }
+    }
+    let Some(sub) = args.get(i).map(String::as_str) else { return Ok(()) };
+    let rest = &args[i + 1..];
+    let first = rest.first().map(String::as_str);
+    let ok = match sub {
+        s if SAFE_GIT.contains(&s) => !has_flag(rest, &["--output", "--ext-diff", "-O", "--open-files-in-pager"], ""),
+        "branch" => {
+            !has_flag(
+                rest,
+                &["-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force", "-u",
+                  "--set-upstream-to", "--unset-upstream", "--edit-description", "-t", "--track", "--no-track"],
+                "dDmMcCfut",
+            ) && (!has_positional(rest)
+                || has_flag(rest, &["--list", "-l", "-a", "--all", "-r", "--remotes", "--contains", "--no-contains",
+                                    "--merged", "--no-merged", "--points-at"], ""))
+        }
+        "tag" => {
+            !has_flag(
+                rest,
+                &["-d", "--delete", "-a", "--annotate", "-s", "--sign", "-u", "--local-user", "-f", "--force",
+                  "-m", "--message", "-F", "--file", "-e", "--edit"],
+                "dasufmFe",
+            ) && (!has_positional(rest)
+                || has_flag(rest, &["-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged",
+                                    "--points-at", "-n"], ""))
+        }
+        "stash" => matches!(first, Some("list" | "show")),
+        "remote" => matches!(first, None | Some("-v" | "--verbose" | "show" | "get-url")),
+        "config" => {
+            matches!(first, Some("get" | "list"))
+                || (has_flag(rest, &["--get", "--get-all", "--get-regexp", "--list", "-l"], "")
+                    && !has_flag(rest, &["--add", "--unset", "--unset-all", "--replace-all", "--rename-section",
+                                         "--remove-section", "-e", "--edit"], ""))
+        }
+        "worktree" => first == Some("list"),
+        "notes" => matches!(first, None | Some("list" | "show")),
+        "submodule" => matches!(first, None | Some("status" | "summary")),
+        "symbolic-ref" => {
+            rest.iter().filter(|a| !a.starts_with('-')).count() <= 1 && !has_flag(rest, &["-d", "--delete", "-m"], "")
+        }
+        "reflog" => !matches!(first, Some("expire" | "delete")),
+        _ => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("`git {sub}` with these arguments can change the repository"))
+    }
+}
+
+fn find_verdict(args: &[String], depth: usize) -> Result<(), String> {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            a @ ("-delete" | "-fprint" | "-fprint0" | "-fprintf" | "-fls") => {
+                return Err(format!("`find {a}` writes or deletes files"));
+            }
+            "-exec" | "-execdir" | "-ok" | "-okdir" => {
+                let start = i + 1;
+                let mut end = start;
+                while end < args.len() && args[end] != ";" && args[end] != "+" {
+                    end += 1;
+                }
+                if end == start {
+                    return Err("`find -exec` without a command".into());
+                }
+                command_verdict(&args[start..end], depth).map_err(|e| format!("in `find -exec`: {e}"))?;
+                i = end + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Options that make an otherwise read-only command write or execute.
+fn args_verdict(exe: &str, args: &[String]) -> Result<(), String> {
+    static AWK_WRITE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:print|printf)\b[^;}]*(?:>|\|)|\bsystem\s*\(|\bgetline\b|\|&").expect("valid regex")
+    });
+    let ok = match exe {
+        "sed" => !args.iter().any(|a| {
+            a.starts_with("-i") || a == "--in-place" || (!a.starts_with('-') && sed_script_writes(a))
+        }),
+        "awk" => !args.iter().any(|a| AWK_WRITE.is_match(a)),
+        "sort" => !has_flag(args, &["--output"], "") && !args.iter().any(|a| a.starts_with("-o")),
+        "uniq" => args.iter().filter(|a| !a.starts_with('-')).count() <= 1,
+        "tree" => !args.iter().any(|a| a.starts_with("-o")),
+        "date" => !has_flag(args, &["-s", "--set"], ""),
+        "rg" => !has_flag(args, &["--pre"], ""),
+        "fd" => !has_flag(args, &["-x", "-X", "--exec", "--exec-batch"], ""),
+        "hostname" => !has_positional(args),
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("`{exe}` with these options writes files or runs commands"))
+    }
+}
+
+/// A sed script that writes files (`w`, `s///w`) or runs commands (`e`, `s///e`).
+fn sed_script_writes(script: &str) -> bool {
+    for cmd in script.split(['\n', ';']) {
+        let cmd = cmd.trim_start_matches([' ', '{', '}']);
+        // Address-less `w file` / `e cmd`, or after a line address like `1,5w`.
+        let body = cmd.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ',' | '$' | '!' | ' '));
+        if body.starts_with('w') || body.starts_with('W') || body == "e" || body.starts_with("e ") {
+            return true;
+        }
+        if let Some(rest) = body.strip_prefix('s')
+            && let Some(delim) = rest.chars().next()
+        {
+            let parts: Vec<&str> = rest[delim.len_utf8()..].split(delim).collect();
+            if parts.len() >= 3 && parts[parts.len() - 1].contains(['w', 'e']) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
 mod read_only_tests {
-    use super::is_read_only_command;
+    use super::{is_read_only_command, read_only_verdict};
 
     #[test]
     fn recognises_read_only_commands() {
@@ -414,5 +772,68 @@ mod read_only_tests {
         for cmd in ["ls > /dev/nullx", "cat a 2>/dev/null > out.txt", "echo x >> log", "ls 2>err.txt"] {
             assert!(!is_read_only_command(cmd), "{cmd}");
         }
+    }
+
+    #[test]
+    fn chained_git_inspection_is_read_only() {
+        for cmd in [
+            // Blocked in a real session before this classifier was widened.
+            "git status --short | head -30 && echo \"═══ BRANCH ═══\" && git branch --show-current && echo \"═══ UPSTREAM ═══\" && git rev-parse --abbrev-ref @{u} 2>/dev/null",
+            "git log --oneline -15 && echo \"═══ HEAD ═══\" && git log -1 --stat --format='%H%n%an <%ae>%n%ad%n%n%s%n%n%b'",
+            "git -C crates/core log -3", "git --no-pager diff HEAD~1 --stat", "git show HEAD:Cargo.toml | head",
+            "git branch -a", "git branch -vv", "git branch --list 'feat/*'", "git tag --list 'v*'", "git tag",
+            "git stash list", "git config --get user.name", "git config --list", "git remote -v",
+            "git worktree list", "git reflog -10", "git rev-list --count HEAD", "git for-each-ref refs/heads",
+        ] {
+            assert!(is_read_only_command(cmd), "{cmd}");
+        }
+        for cmd in [
+            "git branch new-feature", "git branch -D x", "git branch -dr origin/x", "git branch -m a b",
+            "git tag v1", "git tag -d v1", "git stash", "git stash pop", "git remote add o url",
+            "git config user.name x", "git config --unset --get x", "git -c core.pager=x log",
+            "git diff --output=x", "git log --ext-diff", "git reflog expire --all", "git push", "git reset --hard",
+        ] {
+            assert!(!is_read_only_command(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn loops_conditionals_and_wrappers_are_checked_through() {
+        for cmd in [
+            "for f in crates/*/Cargo.toml; do echo \"== $f\"; grep -n '^name' \"$f\"; done",
+            "for f in a b\ndo\n  wc -l \"$f\"\ndone | sort -n",
+            "if [ -f Cargo.toml ]; then cat Cargo.toml; else ls; fi",
+            "while read -r f; do wc -l \"$f\"; done < files.txt",
+            "find . -name '*.rs' -exec wc -l {} +",
+            "find . -name '*.rs' -exec grep -l foo {} \\;",
+            "bash -lc 'git log --oneline | head -5'",
+            "sh -c \"ls && cat README.md\"",
+            "ls\ncat a.txt  # show it",
+            "ls # rm -rf x",
+            "awk '$3 > 5 {print $1}' f",
+            "LC_ALL=C sort f", "GIT_PAGER=cat git log -3", "timeout 5 rg foo", "env", "command -v rg",
+            "/usr/bin/ls -la", "cargo metadata --no-deps", "rustc --version", "ls \\\n  -la",
+        ] {
+            assert!(read_only_verdict(cmd).is_ok(), "{cmd}: {:?}", read_only_verdict(cmd));
+        }
+        for cmd in [
+            "for f in *; do rm \"$f\"; done", "if true; then touch x; fi", "find . -exec rm {} \\;",
+            "bash -c 'rm -rf x'", "bash script.sh", "sh -c 'sh -c \"cat > x\"'", "ls\nrm x", "cat <<EOF\nx\nEOF",
+            "PATH=/tmp ls", "./run.sh", "$CMD", "xargs -0 rm", "timeout 5 rm x", "env rm x", "uniq a b",
+            "sed 's/a/b/e' f", "sed -n '1,5w out' f", "cargo check", "python3 x.py", "(cd x && ls)",
+            "fd -e rs -x rm", "rg --pre ./x foo",
+        ] {
+            assert!(!is_read_only_command(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_verdict_names_what_was_refused() {
+        let reason = read_only_verdict("git status && git branch -D old && ls").unwrap_err();
+        assert!(reason.contains("git branch"), "{reason}");
+        let reason = read_only_verdict("ls && make build").unwrap_err();
+        assert!(reason.contains("make"), "{reason}");
+        let reason = read_only_verdict("cat a > b").unwrap_err();
+        assert!(reason.contains('>'), "{reason}");
     }
 }

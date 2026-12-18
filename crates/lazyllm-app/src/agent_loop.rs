@@ -1168,14 +1168,12 @@ impl AgentLoop {
             return None;
         }
         let command = call.arguments.get("command").and_then(Value::as_str).unwrap_or("");
-        if lazyllm_core::shell_effect::is_read_only_command(command) {
-            return None;
-        }
+        let reason = lazyllm_core::shell_effect::read_only_verdict(command).err()?;
         Some(format!(
-            "BLOCKED: this mode is read-only and `{}` may modify the workspace, so it was not run. \
-             Use read-only commands (ls, cat, grep, find, git status/log/diff) to investigate, \
-             and describe the change in your answer instead of making it.",
-            command.chars().take(120).collect::<String>()
+            "BLOCKED (read-only mode): {reason}. Nothing in this command was run. \
+             Chaining with &&, |, ; and for/if/while is fine when every part only reads \
+             (ls, cat, grep, rg, find, git log/show/diff/status/branch, …). \
+             Fix that part and run it again; describe changes in your answer instead of making them."
         ))
     }
 

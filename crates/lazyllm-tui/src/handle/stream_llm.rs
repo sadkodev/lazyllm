@@ -21,6 +21,9 @@ pub(crate) fn handle_llm_chunk(tui: &mut Tui, chunk: String) -> io::Result<bool>
         tui.status_bar.streaming_chars += cleaned_len as u32;
     } else {
         tui.activity.on_answer(&chunk);
+        if std::mem::take(&mut tui.answer_break_pending) {
+            tui.chat_area.ai_paragraph_break();
+        }
         let (chunk_input, chunk_output) = tui.chat_area.append_to_ai_buffer(&chunk);
         let cleaned_len: usize = chunk.len();
         tui.thinking_bar.record_chunk(chunk.len(), cleaned_len);

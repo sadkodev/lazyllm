@@ -101,6 +101,8 @@ pub struct Tui {
     pub(crate) discard_stream: bool,
     /// `ai_buffer` length when the current model call started.
     pub(crate) answer_mark: usize,
+    /// A new model call began: its first answer chunk starts a new paragraph.
+    pub(crate) answer_break_pending: bool,
     /// First Esc of the two that cancel a running request.
     pub(crate) cancel_armed_at: Option<std::time::Instant>,
     /// Last text yanked from the chat (`p` pastes it into the prompt).
@@ -288,6 +290,7 @@ impl Tui {
             provider_is_ollama: config.default_provider.eq_ignore_ascii_case("ollama"),
             discard_stream: false,
             answer_mark: 0,
+            answer_break_pending: false,
             cancel_armed_at: None,
             yank_register: String::new(),
             notice: None,
@@ -513,6 +516,7 @@ impl Tui {
                         match &activity {
                             lazyllm_core::events::AgentActivity::ModelCall { .. } => {
                                 self.answer_mark = self.chat_area.ai_buffer_len();
+                                self.answer_break_pending = true;
                             }
                             lazyllm_core::events::AgentActivity::Retract(_) => {
                                 self.chat_area.truncate_ai_buffer(self.answer_mark);

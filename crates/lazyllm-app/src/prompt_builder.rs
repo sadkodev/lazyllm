@@ -96,8 +96,9 @@ impl PromptBlocks {
                 buf.push_str("1. Explore project: tree, ls, find first.\n");
                 buf.push_str("2. Read relevant files ONCE each. Never re-read.\n");
                 buf.push_str("3. If the user asks a QUESTION, answer it directly from what you read.\n");
-                buf.push_str("4. If the user asks for a CHANGE, do not make it: after at most 5 iterations output a numbered plan (Step 1, Step 2, ...) naming the exact files and edits.\n");
+                buf.push_str("4. If the user asks for a CHANGE, do not make it: once you have read enough, output a numbered plan (Step 1, Step 2, ...) naming the exact files and edits.\n");
                 buf.push_str("5. Use FUTURE tense for changes: 'we would need to modify X to...'. Never claim you changed anything.\n");
+                buf.push_str("6. shell_command accepts read-only pipelines: chain with &&, |, ; and for/if loops (e.g. `git log -3 && git branch --show-current`). Batch related reads into one call. Output redirection (>), $(...) and build/run commands are refused.\n");
             },
             AgentMode::Build => {
                 buf.push_str("\n## MODE: BUILD (YOU CAN EDIT FILES)\n");
@@ -137,7 +138,7 @@ impl PromptBlocks {
         let text = match mode {
             AgentMode::None => "## MODE: CHAT\nNo tools. Answer in plain text.\n",
             AgentMode::Plan => "## MODE: PLAN (READ-ONLY)\n\
-                You can read files and run read-only commands. You CANNOT change any file.\n\
+                You can read files and run read-only commands (chaining with && and | is fine). You CANNOT change any file.\n\
                 - Question → read what you need, then answer directly.\n\
                 - Change request → do NOT make it. Reply with a numbered plan: Step 1, Step 2... with exact files.\n\
                 - Never say you changed something.\n",

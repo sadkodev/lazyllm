@@ -820,6 +820,16 @@ impl ChatArea {
         }
     }
 
+    /// Separate the next model call's text from the previous one's, so
+    /// narration across tool calls does not run together ("…git.Primera…").
+    pub fn ai_paragraph_break(&mut self) {
+        if self.ai_buffer.trim_end_matches(' ').is_empty() || self.ai_buffer.ends_with("\n\n") {
+            return;
+        }
+        let sep = if self.ai_buffer.ends_with('\n') { "\n" } else { "\n\n" };
+        self.ai_buffer.push_str(sep);
+    }
+
     pub fn ai_buffer_content(&self) -> String {
         self.ai_buffer.clone()
     }
@@ -960,6 +970,19 @@ mod render_tests {
         chat.clear_ai_buffer();
         draw(&mut chat, 60, 12);
         assert_eq!(chat.total_items, 4);
+    }
+
+    #[test]
+    fn narration_across_model_calls_gets_a_paragraph_break() {
+        let mut chat = chat_with(0);
+        chat.ai_paragraph_break();
+        assert_eq!(chat.ai_buffer_content(), "");
+        chat.append_to_ai_buffer("Voy a revisar git.");
+        chat.ai_paragraph_break();
+        chat.append_to_ai_buffer("Primera llamada OK.");
+        chat.ai_paragraph_break();
+        chat.ai_paragraph_break();
+        assert_eq!(chat.ai_buffer_content(), "Voy a revisar git.\n\nPrimera llamada OK.\n\n");
     }
 
     fn keys(chat: &mut ChatArea, keys: &str) -> Vec<Outcome> {
