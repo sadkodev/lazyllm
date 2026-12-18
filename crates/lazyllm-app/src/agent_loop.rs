@@ -384,6 +384,10 @@ impl AgentLoop {
         // Prevents the model from re-reading the same file when it already has the full content
         let mut read_cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         let mut terminated_reason: Option<String> = None;
+        // PLAN exploration budget: model calls whose tools actually ran. A
+        // call whose tools were all refused (read-only guard, repeats) is the
+        // model correcting itself and does not use the budget.
+        let mut explore_spent: usize = 0;
         // The guard's tool budget is per run (= per user turn).
         if let Ok(mut guard) = self.loop_guard.lock() {
             guard.reset();
@@ -713,7 +717,7 @@ impl AgentLoop {
             info!("AGENT_LOOP | iteration={} | tool_calls={}", iteration, iteration_tool_calls.len());
 
             // Force plan output in PLAN mode after enough exploration iterations
-            if agent_mode == AgentMode::Plan && iteration >= policy.plan_explore_calls {
+            if agent_mode == AgentMode::Plan && explore_spent >= policy.plan_explore_calls {
                 let has_plan_output = iteration_content.contains("Step 1")
                     || iteration_content.contains("step 1")
                     || iteration_content.contains("Plan:")
@@ -755,6 +759,10 @@ impl AgentLoop {
                 .execute_tool_calls(&iteration_tool_calls, &mut outcomes, &mut read_cache, &mut guidance, ctx)
                 .await;
 
+            let refused = |o: &ToolOutcome| o.content.starts_with("BLOCKED") || o.content.starts_with("Not executed");
+            if outcomes.iter().flatten().any(|o| !refused(o)) {
+                explore_spent += 1;
+            }
             Self::push_tool_results(work, &iteration_tool_calls, outcomes, "Not executed.");
             for content in guidance {
                 work.push(LlmMessage {
@@ -907,6 +915,16 @@ impl AgentLoop {
     /// Key for the per-run read cache: tool name + full arguments.
     fn cache_key(call: &NativeToolCall) -> String {
         format!("{}:{}", call.name, serde_json::to_string(&call.arguments).unwrap_or_default())
+    }
+
+    /// The file a `cache_key` reads, normalised like `Access::of`.
+    fn cached_path(key: &str) -> Option<String> {
+        let (_, json) = key.split_once(':')?;
+        let args: Value = serde_json::from_str(json).ok()?;
+        ["file", "path", "filepath", "filename"]
+            .iter()
+            .find_map(|k| args.get(*k).and_then(Value::as_str))
+            .map(|p| p.trim().trim_start_matches("./").to_string())
     }
 
     /// Appends one Tool message per call, in order, each carrying its call id.
@@ -1353,10 +1371,16 @@ impl AgentLoop {
         if !is_error {
             self.mark_seen(call, ctx.tool_executor.root_path());
         }
-        if Access::of(call).mutates() {
-            // The workspace may have changed: cached reads are stale.
-            read_cache.clear();
-        } else if !is_error && CACHEABLE_TOOLS.contains(&call.name.as_str()) {
+        match Access::of(call) {
+            // A file write makes only that file's cached reads stale.
+            Access::Write(Some(path)) => {
+                read_cache.retain(|key, _| Self::cached_path(key).as_deref() != Some(path.as_str()));
+            }
+            // Anything else that mutates may have changed any file.
+            Access::Write(None) | Access::Exclusive => read_cache.clear(),
+            Access::Read(_) => {}
+        }
+        if !is_error && CACHEABLE_TOOLS.contains(&call.name.as_str()) {
             read_cache.insert(Self::cache_key(call), full_output.clone());
         }
 

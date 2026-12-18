@@ -128,3 +128,21 @@ async fn medium_model_gets_full_prompt() {
     let (messages, _tokens) = svc.build_conversation_messages(&chat, AgentMode::Plan).await.unwrap();
     assert!(messages[0].content.contains("Task contract"));
 }
+
+/// CHAT has no tools, so its system prompt carries none of the agent
+/// contract: shorter, and nothing that invites tool calls.
+#[tokio::test]
+async fn chat_mode_gets_a_short_tool_free_system_prompt() {
+    let svc = crate::use_cases::chat::tests::build_test_service();
+    let mut chat = Chat::new("modes");
+    chat.add_message(MessageRole::User, "hola").unwrap();
+    let (chat_msgs, _) = svc.build_conversation_messages(&chat, AgentMode::None).await.unwrap();
+    let (plan_msgs, _) = svc.build_conversation_messages(&chat, AgentMode::Plan).await.unwrap();
+    let chat_sys = &chat_msgs[0].content;
+    let plan_sys = &plan_msgs[0].content;
+    assert!(chat_sys.contains("MODE: CHAT"), "{chat_sys}");
+    assert!(!chat_sys.contains("autonomous coding agent"), "{chat_sys}");
+    assert!(!chat_sys.contains("shell_command"), "{chat_sys}");
+    assert!(plan_sys.contains("PLAN"), "{plan_sys}");
+    assert!(chat_sys.len() * 2 < plan_sys.len(), "chat {} vs plan {}", chat_sys.len(), plan_sys.len());
+}

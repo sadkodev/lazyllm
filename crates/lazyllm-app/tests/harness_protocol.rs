@@ -528,3 +528,72 @@ async fn long_runs_keep_the_prompt_prefix_stable() {
     assert!(rewrites.len() <= 2, "compaction should be batched: {rewrites:?}");
     assert!(pct >= 60, "reuse {pct}% with rewrites {rewrites:?}");
 }
+
+/// Writing one file keeps the cached reads of the others (BUILD re-reads
+/// only what changed).
+#[tokio::test]
+async fn a_write_invalidates_only_that_files_cached_reads() {
+    let provider = MockProvider::new(vec![
+        response_with_tool("", "read_file", json!({"file": "a"})),
+        response_with_tool("", "read_file", json!({"file": "b"})),
+        response_with_tool("", "write_file", json!({"path": "b", "content": "x"})),
+        response_with_tool("", "read_file", json!({"file": "a"})),
+        response_with_tool("", "read_file", json!({"file": "b"})),
+        response_text_only("done"),
+    ]);
+    let exec = executor(vec![
+        Arc::new(CounterTool::new("read_file")),
+        Arc::new(EchoTool::new("write_file").with_risk(RiskLevel::High)),
+    ]);
+    let perms = Arc::new(tokio::sync::Mutex::new(ToolPermissions::new()));
+    perms.lock().await.allow_always("write_file");
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+
+    let result = run(AgentLoop::new(), &provider, &exec, &["read_file", "write_file"], Some(perms), &tx).await;
+
+    let reads: Vec<_> = result
+        .messages
+        .iter()
+        .filter(|m| m.tool_name.as_deref() == Some("read_file"))
+        .map(|m| m.content.as_str())
+        .collect();
+    // a: read once, then served from cache; b: re-read after the write.
+    assert_eq!(reads, vec!["v1", "v2", "v1", "v3"]);
+}
+
+/// In PLAN, calls whose tools were all refused by the read-only guard do not
+/// use the exploration budget.
+#[tokio::test]
+async fn refused_calls_do_not_spend_the_plan_budget() {
+    use mock_tool::MockTool;
+    // Small-tier budget is 5 calls; 4 refused + 5 real reads still answer.
+    let mut responses = Vec::new();
+    for i in 0..4 {
+        responses.push(response_with_tool("", "shell_command", json!({"command": format!("rm f{i}")})));
+    }
+    for i in 0..5 {
+        responses.push(response_with_tool("", "read_file", json!({"file": format!("f{i}")})));
+    }
+    responses.push(response_text_only("plan done"));
+    let provider = MockProvider::new(responses);
+    let exec = executor(vec![
+        Arc::new(MockTool::new("read_file", "content")),
+        Arc::new(MockTool::new("shell_command", "ran")),
+    ]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+    let history = vec![msg(MessageRole::System, "sys"), msg(MessageRole::User, "plan it")];
+    let mut work = Vec::new();
+    let tools = ["read_file", "shell_command"];
+    let allowed = Some(tools.iter().map(|s| (*s).to_string()).collect());
+    let profile = lazyllm_core::model_profile::ModelProfile::from_metadata("small:1b", Some("1.0B"), None);
+    let result = AgentLoop::new()
+        .with_profile(profile)
+        .with_max_iterations(20)
+        .run(&provider, &exec, &history, &mut work, &defs(&tools), &allowed, &tx, None, AgentMode::Plan)
+        .await
+        .unwrap();
+
+    let reads = result.messages.iter().filter(|m| m.tool_name.as_deref() == Some("read_file") && m.content == "content").count();
+    assert_eq!(reads, 5, "all real reads ran: {:#?}", result.messages.iter().map(|m| &m.content).collect::<Vec<_>>());
+    assert!(result.content.contains("plan done"), "{}", result.content);
+}

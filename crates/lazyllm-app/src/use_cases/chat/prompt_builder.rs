@@ -60,6 +60,13 @@ pub struct PromptBuilderDeps<'a> {
     pub embedder: &'a OllamaEmbedder,
 }
 
+/// System prompt of CHAT mode (no tools).
+const CHAT_IDENTITY: &str = "# Identity\nYou are lazyllm, an assistant in the user's terminal.\n\n\
+## MODE: CHAT\nNo tools are available in this mode: you cannot read or change files or run commands.\n\
+- Answer directly and concisely, in Markdown.\n\
+- Never write tool calls or JSON, and never pretend to have run something.\n\
+- If the user wants files read or changed, say so and suggest switching mode (Tab): PLAN reads, BUILD edits.\n\n";
+
 /// Maximum tool-result characters kept in context per message.
 const TOOL_RESULT_MAX_PER_MSG: usize = 2_000;
 /// Total tool-result budget across all history messages.
@@ -113,7 +120,16 @@ impl ConversationPromptBuilder {
             system_content.push_str("<|think|>\n");
         }
 
-        if is_small {
+        if agent_mode == AgentMode::None {
+            // CHAT has no tools: the agent contract, tool discipline, ENV and
+            // skills would be tokens the model pays for and cannot use.
+            system_content.push_str(CHAT_IDENTITY);
+            self.prompt_blocks.constitution(&mut system_content);
+            if !is_small {
+                self.prompt_blocks.project_context(&mut system_content);
+            }
+            self.prompt_blocks.agent_role(&mut system_content, deps.active_agent);
+        } else if is_small {
             system_content.push_str(
                 "# Identity\nYou are lazyllm-cli, an autonomous coding agent. You execute tasks end-to-end.\n\n\
                  # Rules\n- shell_command for ANY shell operation. Never write commands in ```bash blocks.\n\
