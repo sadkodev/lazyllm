@@ -216,9 +216,10 @@ async fn test_agent_loop_simulation_detection() {
 
 #[tokio::test]
 async fn test_work_compaction_truncates_old_tool_results() {
-    // Build 6 iterations: each reads a different file with 500-char result
+    // 8 iterations, each reading a different file with a 5K-char result, in a
+    // 4K-token context: old output passes the compaction threshold (12K chars).
     let mut responses: Vec<MockResponse> = Vec::new();
-    for i in 0..6 {
+    for i in 0..8 {
         responses.push(response_with_tool(
             &format!("Reading file {}", i),
             "read_file",
@@ -228,13 +229,13 @@ async fn test_work_compaction_truncates_old_tool_results() {
     // Final response: text only, ends the loop
     responses.push(response_text_only("Done reading all files."));
 
-    let provider = MockProvider::new(responses);
-    let executor = make_executor(vec![Arc::new(MockTool::new("read_file", &"x".repeat(500)))]);
+    let provider = MockProvider::new(responses).with_context_limit(4096);
+    let executor = make_executor(vec![Arc::new(MockTool::new("read_file", &"x".repeat(5000)))]);
     let tool_defs = vec![make_tool_def("read_file")];
     let allowed = Some(vec!["read_file".to_string()]);
     let (tx, _rx) = tokio::sync::mpsc::channel::<lazyllm_core::events::AppEvent>(256);
 
-    let chat_history = vec![system_msg("You are a coding assistant."), user_msg("Read 6 files")];
+    let chat_history = vec![system_msg("You are a coding assistant."), user_msg("Read 8 files")];
     let mut work: Vec<LlmMessage> = Vec::new();
 
     let result = AgentLoop::new()
@@ -281,10 +282,10 @@ async fn test_work_compaction_truncates_old_tool_results() {
         }
     }
 
-    // At least some old tool results should be truncated
-    // (compaction happens on the iteration where work.len() > 8)
+    // Old results were compacted (in one batch, once past the threshold) and
+    // the latest ones are whole.
     assert!(
-        truncated_count > 0 || intact_count >= 5,
+        truncated_count > 0 && intact_count > 0,
         "expected some truncation or intact recent messages, got truncated={} intact={}",
         truncated_count,
         intact_count

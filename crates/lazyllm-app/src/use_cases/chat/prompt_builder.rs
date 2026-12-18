@@ -198,11 +198,11 @@ impl ConversationPromptBuilder {
             }
 
         let history = chat.messages();
-        let mut skip = if history.len() > max_history {
-            history.len() - max_history
-        } else {
-            0
-        };
+        // The window drops old messages in blocks of half its size, so its
+        // start (right after the system prompt) stays put for several turns
+        // and the runtime keeps serving the history from its KV cache. A
+        // window that slid by one message per turn invalidated it every turn.
+        let mut skip = window_start(history.len(), max_history);
         if skip > 0 {
             let trimmed = &history[skip..];
             if let Some(first) = trimmed.first()
@@ -217,7 +217,6 @@ impl ConversationPromptBuilder {
         }
         let mut tool_budget_used: usize = 0;
         let history_slice = &history[skip..];
-        let last_idx = history_slice.len().saturating_sub(1);
 
         let tool_msg_indices: Vec<usize> = history_slice
             .iter()
@@ -225,34 +224,33 @@ impl ConversationPromptBuilder {
             .filter(|(_, m)| m.role() == &MessageRole::Tool)
             .map(|(i, _)| i)
             .collect();
+        // A repeated tool result is replaced by a pointer to the first one.
+        // Collapsing the later copy (not the earlier) leaves already-sent
+        // messages untouched, which keeps the prompt prefix cacheable.
         let mut collapsed: HashSet<usize> = HashSet::new();
         {
-            let mut seen_prefixes: HashMap<String, usize> = HashMap::new();
+            let mut seen: HashMap<&str, usize> = HashMap::new();
             for &idx in &tool_msg_indices {
-                if collapsed.contains(&idx) {
-                    continue;
-                }
                 let content = history_slice[idx].content();
                 if content.len() < DEDUP_MIN_LEN {
                     continue;
                 }
-                let prefix = &content[..content.ceil_char_boundary(DEDUP_MIN_LEN.min(content.len()))];
-                if let Some(&prev_idx) = seen_prefixes.get(prefix) {
-                    collapsed.insert(prev_idx);
+                if seen.contains_key(content) {
+                    collapsed.insert(idx);
+                } else {
+                    seen.insert(content, idx);
                 }
-                seen_prefixes.insert(prefix.to_string(), idx);
             }
         }
 
+        // Each message renders the same way whatever its distance from the
+        // end, so a new turn only appends to the previous prompt.
         for (i, msg) in history_slice.iter().enumerate() {
-            let is_recent = i >= last_idx.saturating_sub(2);
             let content = match msg.role() {
                 MessageRole::Tool => {
                     let raw = msg.content();
-                    if collapsed.contains(&i) && !is_recent {
-                        "[Duplicate tool result omitted — see later output]".to_string()
-                    } else if is_recent {
-                        raw.to_string()
+                    if collapsed.contains(&i) {
+                        "[Same result as an earlier identical call above]".to_string()
                     } else if raw.len() > TOOL_RESULT_MAX_PER_MSG {
                         format!(
                             "{}\n[...truncated {} chars, use read_file to inspect]",
@@ -265,7 +263,7 @@ impl ConversationPromptBuilder {
                 }
                 MessageRole::Assistant => {
                     let raw = msg.content();
-                    if !is_recent && raw.contains("<thinking>") {
+                    if raw.contains("<thinking>") {
                         text_utils::strip_thinking_blocks(raw).0
                     } else {
                         raw.to_string()
@@ -273,8 +271,7 @@ impl ConversationPromptBuilder {
                 }
                 _ => msg.content().to_string(),
             };
-            let always_keep = i >= last_idx.saturating_sub(4);
-            let final_content = if msg.role() == &MessageRole::Tool && !is_recent && !always_keep {
+            let final_content = if msg.role() == &MessageRole::Tool {
                 let content_len = content.len();
                 if tool_budget_used + content_len > TOOL_RESULT_BUDGET {
                     let remaining = TOOL_RESULT_BUDGET.saturating_sub(tool_budget_used);
@@ -333,10 +330,21 @@ impl ConversationPromptBuilder {
                         for (i, r) in results.iter().take(3).enumerate() {
                             rag_block.push_str(&format!("{}) {}\n", i + 1, &r.text[..r.text.len().min(300)]));
                         }
-                        if let Some(first) = messages.first_mut()
-                            && first.role == MessageRole::System {
-                                first.content.push_str(&rag_block);
-                            }
+                        // Its own message just before the user's question: in
+                        // the system prompt it changed the very first message
+                        // every turn, so nothing could be served from cache.
+                        let rag_msg = LlmMessage {
+                            role: MessageRole::System,
+                            content: rag_block.trim_start().to_string(),
+                            tool_call_id: None,
+                            tool_name: None,
+                            tool_calls: None,
+                        };
+                        let at = match messages.last() {
+                            Some(last) if last.role == MessageRole::User => messages.len() - 1,
+                            _ => messages.len(),
+                        };
+                        messages.insert(at, rag_msg);
                     }
                     Ok(_) => tracing::debug!("RAG_NO_HITS | query='{}'", &query[..query.len().min(40)]),
                     Err(e) => tracing::warn!("RAG_RETRIEVE_ERR | {}", e),
@@ -345,5 +353,37 @@ impl ConversationPromptBuilder {
         }
 
         Ok((messages, system_prompt_tokens))
+    }
+}
+
+/// First history message sent, for `len` messages and a window of `max`.
+/// Over the limit, messages are dropped in blocks of `max / 2`: the window
+/// holds between `max / 2` and `max` messages and its start only moves once
+/// per block.
+#[must_use]
+pub fn window_start(len: usize, max: usize) -> usize {
+    if len <= max || max == 0 {
+        return 0;
+    }
+    let step = (max / 2).max(1);
+    (len - max).div_ceil(step) * step
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::window_start;
+
+    #[test]
+    fn window_start_moves_in_blocks() {
+        assert_eq!(window_start(10, 16), 0);
+        assert_eq!(window_start(16, 16), 0);
+        // 17..=24 messages: the same 8 dropped, start unchanged.
+        let starts: Vec<usize> = (17..=24).map(|n| window_start(n, 16)).collect();
+        assert!(starts.iter().all(|&s| s == 8), "{starts:?}");
+        assert_eq!(window_start(25, 16), 16);
+        for n in 17..200 {
+            let kept = n - window_start(n, 16);
+            assert!((8..=16).contains(&kept), "{n}: {kept}");
+        }
     }
 }

@@ -474,3 +474,57 @@ async fn naming_a_tool_in_an_answer_is_not_simulation() {
     assert_eq!(provider.call_count(), 1);
     assert_eq!(result.content, text);
 }
+
+/// Runs `calls` tool calls (3.3K chars of output each) and returns the
+/// overall prompt reuse (%) and the calls that rewrote an earlier message as
+/// (call, message, reuse %).
+async fn prompt_reuse_over_a_run(calls: usize, context_limit: usize) -> (usize, Vec<(usize, usize, u8)>) {
+    use lazyllm_core::events::AgentActivity;
+    use lazyllm_core::prompt_reuse::PrefixMeter;
+    use mock_tool::MockTool;
+
+    let mut responses: Vec<_> = (0..calls)
+        .map(|i| response_with_tool("", "read_file", json!({"file": format!("f{i}.txt")})))
+        .collect();
+    responses.push(response_text_only("done"));
+    let provider = MockProvider::new(responses).with_context_limit(context_limit);
+    let exec = executor(vec![Arc::new(MockTool::new("read_file", &"line of a source file\n".repeat(150)))]);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+    let meter = Arc::new(std::sync::Mutex::new(PrefixMeter::default()));
+
+    let agent = AgentLoop::new().with_max_iterations(calls + 5).with_prefix_meter(meter);
+    let result = run(agent, &provider, &exec, &["read_file"], None, &tx).await;
+    assert!(result.content.contains("done"));
+
+    drop(tx);
+    let mut rewrites = Vec::new();
+    let (mut reused, mut total) = (0usize, 0usize);
+    while let Some(ev) = rx.recv().await {
+        if let AppEvent::AgentActivity(AgentActivity::ModelCall { iteration, reuse: Some(r), .. }) = ev {
+            reused += r.reused;
+            total += r.total;
+            if let Some(at) = r.changed_at {
+                rewrites.push((iteration, at, r.percent()));
+            }
+        }
+    }
+    (reused * 100 / total.max(1), rewrites)
+}
+
+/// Within one run every request should only append to the previous one, so
+/// the runtime serves the whole earlier context from its KV cache. Rewriting
+/// old messages (compacting tool results) makes it reprocess everything after
+/// the change, so it must be rare and done in one go. Before this was fixed,
+/// every call from the 5th on rewrote one message: 25% reuse overall.
+#[tokio::test]
+async fn long_runs_keep_the_prompt_prefix_stable() {
+    let (pct, rewrites) = prompt_reuse_over_a_run(14, 32_768).await;
+    assert!(rewrites.is_empty(), "requests rewrote earlier messages: {rewrites:?} (reuse {pct}%)");
+
+    // A small context must compact, but in few batches.
+    let (pct, rewrites) = prompt_reuse_over_a_run(14, 8_192).await;
+    eprintln!("8K context: reuse {pct}%, rewrites {rewrites:?}");
+    assert!(!rewrites.is_empty(), "a small context should compact");
+    assert!(rewrites.len() <= 2, "compaction should be batched: {rewrites:?}");
+    assert!(pct >= 60, "reuse {pct}% with rewrites {rewrites:?}");
+}

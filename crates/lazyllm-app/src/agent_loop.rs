@@ -103,6 +103,12 @@ struct ToolCtx<'a> {
     read_only: bool,
 }
 
+/// Old tool output (chars) this turn may accumulate before it is compacted:
+/// about a third of the context window (~4 chars per token), at least 12K.
+fn compact_threshold_chars(context_limit_tokens: usize) -> usize {
+    (context_limit_tokens.max(4096) * 4 / 3).max(12_000)
+}
+
 /// Repeated-call warnings tolerated in one run before the loop is stopped.
 const MAX_LOOP_STRIKES: usize = 3;
 
@@ -360,6 +366,7 @@ impl AgentLoop {
             "AGENT_PROFILE | model={} | tier={} | thinking={} | parallel={} | delegation={} | result_max={}",
             profile.name, profile.tier, policy.thinking, policy.max_parallel_tools, delegation, policy.tool_result_max_chars
         );
+        let compact_threshold = compact_threshold_chars(provider.get_context_limit());
         // Set when a thinking response came back empty: answer without it.
         let mut thinking_disabled = false;
 
@@ -400,17 +407,7 @@ impl AgentLoop {
                     break;
                 }
 
-            // Fix 3: Compact old tool results in work to prevent context bloat.
-            // Keep last 6 messages at full fidelity; truncate older Tool messages to ~150 chars.
-            if work.len() > 8 {
-                let keep_from = work.len().saturating_sub(6);
-                for msg in &mut work[..keep_from] {
-                    if msg.role == MessageRole::Tool && msg.content.len() > 200 {
-                        let summary = &msg.content[..msg.content.ceil_char_boundary(150)];
-                        msg.content = format!("{}... [{} chars total, truncated]", summary, msg.content.len());
-                    }
-                }
-            }
+            Self::compact_work(work, compact_threshold);
 
             let request = LlmRequest {
                 messages: Self::request_messages(chat_history, work, &operating_hint),
@@ -1030,6 +1027,32 @@ impl AgentLoop {
 
     /// Chat history plus work messages, with the model's operating hint
     /// appended to the system prompt (never persisted).
+    /// Shrinks this turn's old tool results so the context does not grow
+    /// without bound. Runs only once their size passes `threshold`, and then
+    /// shrinks all of them at once: rewriting a message invalidates the
+    /// runtime's prompt cache from that point on, so doing it rarely and in
+    /// one go keeps most requests append-only. The last messages stay whole.
+    fn compact_work(work: &mut [LlmMessage], threshold: usize) {
+        const KEEP_LAST: usize = 6;
+        const COMPACT_ABOVE: usize = 200;
+        let keep_from = work.len().saturating_sub(KEEP_LAST);
+        let pending: usize = work[..keep_from]
+            .iter()
+            .filter(|m| m.role == MessageRole::Tool && m.content.len() > COMPACT_ABOVE)
+            .map(|m| m.content.len())
+            .sum();
+        if pending <= threshold {
+            return;
+        }
+        info!("AGENT_COMPACT | tool_chars={pending} | threshold={threshold}");
+        for msg in &mut work[..keep_from] {
+            if msg.role == MessageRole::Tool && msg.content.len() > COMPACT_ABOVE {
+                let summary = &msg.content[..msg.content.ceil_char_boundary(150)];
+                msg.content = format!("{}... [{} chars total, truncated]", summary, msg.content.len());
+            }
+        }
+    }
+
     fn request_messages(chat_history: &[LlmMessage], work: &[LlmMessage], hint: &str) -> Vec<LlmMessage> {
         let mut messages: Vec<LlmMessage> = Vec::with_capacity(chat_history.len() + work.len() + 1);
         messages.extend_from_slice(chat_history);
