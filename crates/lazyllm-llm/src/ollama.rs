@@ -40,6 +40,43 @@ pub struct OllamaProvider {
     cached_context_limit: Option<usize>,
     model_info_cache: std::sync::RwLock<ModelInfoCache>,
     profile: tokio::sync::OnceCell<ModelProfile>,
+    /// Largest `num_ctx` requested so far: it never shrinks, because a
+    /// different `num_ctx` makes Ollama reload the model.
+    num_ctx_floor: std::sync::atomic::AtomicU32,
+}
+
+/// Smallest context window requested from a local model.
+const NUM_CTX_MIN: usize = 8192;
+/// Room left for the answer when sizing `num_ctx` (the prompt is what Ollama
+/// truncates when it does not fit, silently, from the start).
+const OUTPUT_RESERVE_TOKENS: usize = 4096;
+/// How long Ollama keeps the model (and its prompt cache) loaded after a
+/// request. Its default, 5 minutes, unloads it while the user reads and
+/// types, and the next turn reloads the weights and reprocesses everything.
+const DEFAULT_KEEP_ALIVE: &str = "30m";
+
+/// `num_ctx` for a prompt of `prompt_chars`: the next power of two (from
+/// `NUM_CTX_MIN`, never below `floor`) that fits the prompt plus the answer,
+/// capped at `limit` (0 = no cap). Powers of two keep reloads rare.
+fn sized_num_ctx(prompt_chars: usize, limit: usize, floor: usize) -> usize {
+    // ~3 chars per token: code and JSON tokenize denser than prose.
+    let needed = prompt_chars.div_ceil(3) + OUTPUT_RESERVE_TOKENS;
+    let mut ctx = NUM_CTX_MIN.max(floor);
+    while ctx < needed {
+        ctx *= 2;
+    }
+    if limit > 0 { ctx.min(limit) } else { ctx }
+}
+
+/// Cloud models run on the provider's side: `num_ctx` does not apply.
+fn is_cloud_model(model: &str) -> bool {
+    model.ends_with(":cloud") || model.ends_with("-cloud")
+}
+
+/// Optional cap on the context window (env `LAZYLLM_OLLAMA_MAX_CTX`), for
+/// GPUs that cannot hold a model's full context.
+fn max_ctx_override() -> Option<usize> {
+    std::env::var("LAZYLLM_OLLAMA_MAX_CTX").ok()?.trim().parse().ok().filter(|&n| n >= 2048)
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -97,12 +134,18 @@ struct OllamaChatRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     think: Option<bool>,
     options: Option<OllamaOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_alive: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct OllamaOptions {
     temperature: Option<f32>,
     num_predict: Option<u32>,
+    /// Context window. Without it Ollama uses its small default and cuts the
+    /// start of longer prompts (system prompt included).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    num_ctx: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     top_p: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -232,6 +275,7 @@ impl OllamaProvider {
             cached_context_limit: None,
             model_info_cache: std::sync::RwLock::new(ModelInfoCache::load()),
             profile: tokio::sync::OnceCell::new(),
+            num_ctx_floor: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -245,7 +289,29 @@ impl OllamaProvider {
             cached_context_limit: None,
             model_info_cache: std::sync::RwLock::new(ModelInfoCache::load()),
             profile: tokio::sync::OnceCell::new(),
+            num_ctx_floor: std::sync::atomic::AtomicU32::new(0),
         }
+    }
+
+    /// Context length the model supports (from `/api/show`, cached).
+    fn model_context_limit(&self) -> usize {
+        if let Some(limit) = self.cached_context_limit {
+            return limit;
+        }
+        let base_name: String = self.model.split(':').next().unwrap_or(&self.model).to_string();
+        let cache = self.model_info_cache.read().expect("RwLock poisoned");
+        for key in [&self.model, &base_name, &self.model.replace(":cloud", ""), &self.model.replace(":latest", "")] {
+            if let Some((limit, source)) = cache.get_context_length(key) {
+                tracing::info!(
+                    "Ollama context limit {} for '{}' (matched key: {}) from cache (source: {:?})",
+                    limit, self.model, key, source
+                );
+                return limit as usize;
+            }
+        }
+        let fallback = resolve_context_limit_by_family(&self.model);
+        tracing::info!("Ollama context limit {} for '{}' from heuristic fallback", fallback, self.model);
+        fallback
     }
 
     async fn fetch_model_context_length(&self, model_name: &str) -> usize {
@@ -335,9 +401,26 @@ impl LlmProvider for OllamaProvider {
         }).collect();
 
         let is_gemma4 = self.model.contains("gemma4") || self.model.contains("gemma-4");
+        let num_ctx = (!is_cloud_model(&self.model)).then(|| {
+            use std::sync::atomic::Ordering;
+            let prompt_chars: usize = request.messages.iter().map(|m| {
+                m.content.len()
+                    + m.tool_calls.as_ref().map_or(0, |c| c.iter().map(|c| c.name.len() + c.arguments.to_string().len()).sum())
+            }).sum::<usize>()
+                + request.tools.as_ref().map_or(0, |t| serde_json::to_string(t).map_or(0, |s| s.len()));
+            let floor = self.num_ctx_floor.load(Ordering::Relaxed) as usize;
+            let ctx = sized_num_ctx(prompt_chars, self.get_context_limit(), floor);
+            if prompt_chars.div_ceil(3) + OUTPUT_RESERVE_TOKENS > ctx {
+                tracing::warn!("OLLAMA_CTX | prompt ~{} tokens does not fit num_ctx={ctx}: Ollama will cut its start", prompt_chars.div_ceil(3));
+            }
+            let ctx = u32::try_from(ctx).unwrap_or(u32::MAX);
+            self.num_ctx_floor.fetch_max(ctx, Ordering::Relaxed);
+            ctx
+        });
         let ollama_options = OllamaOptions {
             temperature: Some(request.temperature),
             num_predict: Some(request.max_tokens),
+            num_ctx,
             top_p: if is_gemma4 { Some(0.95) } else { None },
             top_k: if is_gemma4 { Some(64) } else { None },
         };
@@ -374,11 +457,14 @@ impl LlmProvider for OllamaProvider {
             options: Some(ollama_options),
             stream: true,
             think,
+            keep_alive: Some(
+                std::env::var("LAZYLLM_OLLAMA_KEEP_ALIVE").unwrap_or_else(|_| DEFAULT_KEEP_ALIVE.to_string()),
+            ),
         };
 
         info!(
-            "LLM_REQ → POST {} | model={} | tier={} | think={:?} | msgs={} | max_tok={} | temp={:.1} | tools={} | top_p={:?} | top_k={:?}",
-            url, self.model, profile.tier, think, request.messages.len(), request.max_tokens, request.temperature,
+            "LLM_REQ → POST {} | model={} | tier={} | think={:?} | msgs={} | max_tok={} | num_ctx={:?} | temp={:.1} | tools={} | top_p={:?} | top_k={:?}",
+            url, self.model, profile.tier, think, request.messages.len(), request.max_tokens, num_ctx, request.temperature,
             request.tools.as_ref().map_or(0, std::vec::Vec::len),
             if is_gemma4 { Some(0.95_f32) } else { None::<f32> },
             if is_gemma4 { Some(64_u32) } else { None::<u32> }
@@ -562,23 +648,11 @@ impl LlmProvider for OllamaProvider {
     }
 
     fn get_context_limit(&self) -> usize {
-        if let Some(limit) = self.cached_context_limit {
-            return limit;
+        let limit = self.model_context_limit();
+        match max_ctx_override() {
+            Some(cap) if !is_cloud_model(&self.model) => limit.min(cap),
+            _ => limit,
         }
-        let base_name: String = self.model.split(':').next().unwrap_or(&self.model).to_string();
-        let cache = self.model_info_cache.read().expect("RwLock poisoned");
-        for key in [&self.model, &base_name, &self.model.replace(":cloud", ""), &self.model.replace(":latest", "")] {
-            if let Some((limit, source)) = cache.get_context_length(key) {
-                tracing::info!(
-                    "Ollama context limit {} for '{}' (matched key: {}) from cache (source: {:?})",
-                    limit, self.model, key, source
-                );
-                return limit as usize;
-            }
-        }
-        let fallback = resolve_context_limit_by_family(&self.model);
-        tracing::info!("Ollama context limit {} for '{}' from heuristic fallback", fallback, self.model);
-        fallback
     }
 
     async fn model_profile(&self) -> ModelProfile {
@@ -638,13 +712,37 @@ mod stream_tests {
             tool_choice: None,
             stream: true,
             think: Some(false),
-            options: Some(OllamaOptions { temperature: Some(0.3), num_predict: Some(10), top_p: None, top_k: None }),
+            options: Some(OllamaOptions { temperature: Some(0.3), num_predict: Some(10), num_ctx: Some(8192), top_p: None, top_k: None }),
+            keep_alive: Some("30m".into()),
         };
         let v = serde_json::to_value(&req).unwrap();
         assert_eq!(v["think"], json!(false));
         assert!(v["options"].get("thinking").is_none());
 
+        assert_eq!(v["options"]["num_ctx"], json!(8192));
+        assert_eq!(v["keep_alive"], json!("30m"));
+
         let no_cap = OllamaChatRequest { think: None, ..req };
         assert!(serde_json::to_value(&no_cap).unwrap().get("think").is_none());
+    }
+
+    #[test]
+    fn num_ctx_fits_the_prompt_in_powers_of_two_and_never_shrinks() {
+        // Small prompt: the minimum.
+        assert_eq!(sized_num_ctx(3_000, 131_072, 0), 8192);
+        // 60K chars ≈ 20K tokens + 4K answer → 32K.
+        assert_eq!(sized_num_ctx(60_000, 131_072, 0), 32_768);
+        // A shorter prompt later keeps the larger window (no reload).
+        assert_eq!(sized_num_ctx(3_000, 131_072, 32_768), 32_768);
+        // Capped by what the model supports.
+        assert_eq!(sized_num_ctx(600_000, 131_072, 0), 131_072);
+        assert_eq!(sized_num_ctx(600_000, 0, 0), 262_144);
+    }
+
+    #[test]
+    fn cloud_models_are_recognised() {
+        assert!(is_cloud_model("deepseek-v4.1-flash:cloud"));
+        assert!(is_cloud_model("gpt-oss:120b-cloud"));
+        assert!(!is_cloud_model("qwen3:8b"));
     }
 }

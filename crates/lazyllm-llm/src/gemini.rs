@@ -42,6 +42,44 @@ struct GeminiCandidate {
     content: GeminiContent,
 }
 
+/// Maps messages to Gemini's `contents` and `systemInstruction`.
+///
+/// Only the leading system message (the system prompt) becomes the system
+/// instruction. Later system messages (turn digests, retrieved context, mode
+/// notes) stay where they are as user content: hoisted into the instruction
+/// they changed the head of every request and defeated Gemini's prefix cache.
+fn to_gemini(messages: &[lazyllm_core::llm::LlmMessage]) -> (Vec<GeminiContent>, Option<GeminiContent>) {
+    use lazyllm_core::message::MessageRole;
+    let mut contents: Vec<GeminiContent> = Vec::new();
+    let mut system_instruction = None;
+    // Consecutive user-side parts share one content (Gemini expects turns).
+    let mut push = |contents: &mut Vec<GeminiContent>, role: &str, text: String| {
+        if let Some(last) = contents.last_mut()
+            && last.role.as_deref() == Some(role)
+        {
+            last.parts.push(GeminiPart { text });
+            return;
+        }
+        contents.push(GeminiContent { role: Some(role.to_string()), parts: vec![GeminiPart { text }] });
+    };
+    for (i, msg) in messages.iter().enumerate() {
+        match msg.role {
+            MessageRole::System if i == 0 => {
+                system_instruction = Some(GeminiContent { role: None, parts: vec![GeminiPart { text: msg.content.clone() }] });
+            }
+            MessageRole::System => push(&mut contents, "user", format!("[context]\n{}", msg.content)),
+            MessageRole::User => push(&mut contents, "user", msg.content.clone()),
+            MessageRole::Tool => push(
+                &mut contents,
+                "user",
+                format!("[TOOL_RESULT: {}]\n{}", msg.tool_name.as_deref().unwrap_or("tool"), msg.content),
+            ),
+            MessageRole::Assistant => push(&mut contents, "model", msg.content.clone()),
+        }
+    }
+    (contents, system_instruction)
+}
+
 impl GeminiProvider {
     #[must_use]
     pub fn new(api_key: String, model: String) -> Self {
@@ -68,41 +106,7 @@ impl LlmProvider for GeminiProvider {
             self.model, self.api_key
         );
 
-        let mut system_parts = Vec::new();
-        let mut contents = Vec::new();
-
-        for msg in &request.messages {
-            match msg.role {
-                lazyllm_core::message::MessageRole::System => {
-                    system_parts.push(GeminiPart { text: msg.content.clone() });
-                }
-                lazyllm_core::message::MessageRole::User => {
-                    contents.push(GeminiContent {
-                        role: Some("user".to_string()),
-                        parts: vec![GeminiPart { text: msg.content.clone() }],
-                    });
-                }
-                lazyllm_core::message::MessageRole::Tool => {
-                    let content = format!("[TOOL_RESULT: {}]\n{}", msg.tool_name.as_deref().unwrap_or("tool"), msg.content);
-                    contents.push(GeminiContent {
-                        role: Some("user".to_string()),
-                        parts: vec![GeminiPart { text: content }],
-                    });
-                }
-                lazyllm_core::message::MessageRole::Assistant => {
-                    contents.push(GeminiContent {
-                        role: Some("model".to_string()),
-                        parts: vec![GeminiPart { text: msg.content.clone() }],
-                    });
-                }
-            }
-        }
-
-        let system_instruction = if system_parts.is_empty() {
-            None
-        } else {
-            Some(GeminiContent { role: None, parts: system_parts })
-        };
+        let (contents, system_instruction) = to_gemini(&request.messages);
 
         let gemini_req = GeminiRequest {
             contents,
@@ -183,5 +187,34 @@ impl LlmProvider for GeminiProvider {
         } else {
             1000000
         }
+    }
+}
+
+#[cfg(test)]
+mod mapping_tests {
+    use super::to_gemini;
+    use lazyllm_core::llm::LlmMessage;
+    use lazyllm_core::message::MessageRole;
+
+    fn msg(role: MessageRole, content: &str) -> LlmMessage {
+        LlmMessage { role, content: content.into(), tool_call_id: None, tool_name: None, tool_calls: None }
+    }
+
+    #[test]
+    fn only_the_system_prompt_is_the_instruction() {
+        let (contents, system) = to_gemini(&[
+            msg(MessageRole::System, "rules"),
+            msg(MessageRole::User, "q1"),
+            msg(MessageRole::System, "[Actions in the previous turn…]"),
+            msg(MessageRole::Assistant, "a1"),
+            msg(MessageRole::System, "rag"),
+            msg(MessageRole::User, "q2"),
+        ]);
+        assert_eq!(system.unwrap().parts[0].text, "rules");
+        let roles: Vec<_> = contents.iter().map(|c| c.role.clone().unwrap()).collect();
+        assert_eq!(roles, ["user", "model", "user"]);
+        assert_eq!(contents[0].parts.len(), 2, "digest stays after q1");
+        assert!(contents[2].parts[0].text.contains("rag"));
+        assert_eq!(contents[2].parts[1].text, "q2");
     }
 }
