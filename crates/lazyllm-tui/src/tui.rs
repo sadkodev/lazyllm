@@ -558,7 +558,24 @@ impl Tui {
         }
     }
 
+    /// True (after telling the user) when a request is running. Switching
+    /// session or model mid-run would leave the answer in the wrong place.
+    pub(crate) fn refuse_while_running(&mut self, what: &str) -> bool {
+        if self.header.data.status != CallStatus::Active {
+            return false;
+        }
+        self.chat_area.push_message(
+            ChatMessageType::System,
+            format!("{ICON_WARNING}{what} is not possible while a request is running: wait for it or cancel it (Esc Esc)."),
+        );
+        true
+    }
+
     pub(crate) async fn switch_to_selected_session(&mut self) {
+        if self.refuse_while_running("Switching session") {
+            self.current_view = View::Normal;
+            return;
+        }
         if let Some(session) = self.session_picker.get_selected() {
             match self.session_ctrl.load_session(&session.id).await {
                 Ok(result) => {
@@ -590,6 +607,9 @@ impl Tui {
     }
 
     pub(crate) async fn create_new_session(&mut self) {
+        if self.refuse_while_running("Creating a session") {
+            return;
+        }
         let session_id = uuid::Uuid::new_v4().to_string();
         let mode = self.input_area.agent_mode();
         let session_type = mode.session_type();
@@ -682,6 +702,9 @@ impl Tui {
     }
 
     pub(crate) async fn clear_active_session(&mut self) {
+        if self.refuse_while_running("Clearing the session") {
+            return;
+        }
         let _ = self.session_ctrl.clear_active_session().await;
         let _ = self.chat_port.clear_history().await;
 
@@ -703,6 +726,9 @@ impl Tui {
         provider: lazyllm_core::model::ModelProvider,
         model_name: String,
     ) {
+        if self.refuse_while_running("Changing model") {
+            return;
+        }
         let is_ollama = provider == lazyllm_core::model::ModelProvider::Ollama;
         match self.model_ctrl.switch_model(provider, &model_name).await {
             Ok(result) => {

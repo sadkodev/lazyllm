@@ -25,4 +25,4 @@ pub use error::ChatServiceError;
 pub use service::ChatService;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -147,6 +147,12 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
             let prev_mode = tui.input_area.agent_mode();
             let prev_type = prev_mode.session_type();
             let new_type = agent_mode.session_type();
+            // CHAT and the coding modes use different sessions: switching
+            // mid-run would move the UI away from the running request.
+            if prev_type != new_type && tui.refuse_while_running("Switching between CHAT and the coding modes") {
+                tui.input_area.set_agent_mode(prev_mode);
+                return Ok(false);
+            }
             tui.input_area.set_agent_mode(agent_mode);
             tui.header.data.agent_mode = agent_mode;
             tui.agent_status.agent_mode = agent_mode;

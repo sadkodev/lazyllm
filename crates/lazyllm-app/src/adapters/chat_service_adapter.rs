@@ -16,12 +16,33 @@ use crate::use_cases::chat_management::ChatService;
 pub struct ChatServiceAdapter {
     svc: Arc<Mutex<ChatService>>,
     config: GlobalConfig,
+    /// Last model seen, answered while the service is busy.
+    model: std::sync::RwLock<Option<Model>>,
 }
 
+/// Returned when the service is held by a running request.
+pub const BUSY: &str = "A request is running: wait for it or cancel it (Esc Esc) first.";
+
+/// How long a UI call waits for the service before reporting it busy. A
+/// running agent request holds the service for its whole run (minutes); the
+/// UI awaits these calls on its event loop, so waiting for the lock froze the
+/// whole interface, Esc included.
+const UI_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl ChatServiceAdapter {
     pub fn new(svc: Arc<Mutex<ChatService>>, config: &GlobalConfig) -> Self {
-        Self { svc, config: config.clone() }
+        Self { svc, config: config.clone(), model: std::sync::RwLock::new(None) }
+    }
+
+    /// The service, unless a running request holds it.
+    async fn lock_unless_busy(&self) -> Result<tokio::sync::MutexGuard<'_, ChatService>, String> {
+        tokio::time::timeout(UI_LOCK_WAIT, self.svc.lock()).await.map_err(|_| BUSY.to_string())
+    }
+
+    fn remember_model(&self, model: &Model) {
+        if let Ok(mut slot) = self.model.write() {
+            *slot = Some(model.clone());
+        }
     }
 
 }
@@ -73,18 +94,21 @@ impl ChatPort for ChatServiceAdapter {
     }
 
     async fn activate_agent(&self, name: &str) -> Result<Agent, String> {
-        let mut guard = self.svc.lock().await;
+        let mut guard = self.lock_unless_busy().await?;
         guard.set_active_agent(name)?;
         guard.active_agent().cloned().ok_or_else(|| "Agent activation failed".to_string())
     }
 
     async fn deactivate_agent(&self) {
-        let mut guard = self.svc.lock().await;
+        let Ok(mut guard) = self.lock_unless_busy().await else {
+            tracing::warn!("deactivate_agent: {BUSY}");
+            return;
+        };
         guard.clear_active_agent();
     }
 
     async fn get_active_agent(&self) -> Option<Agent> {
-        let guard = self.svc.lock().await;
+        let guard = self.lock_unless_busy().await.ok()?;
         guard.active_agent().cloned()
     }
 
@@ -93,7 +117,7 @@ impl ChatPort for ChatServiceAdapter {
         messages: Vec<(MessageRole, String)>,
         session_id: String,
     ) -> Result<(), String> {
-        let mut guard = self.svc.lock().await;
+        let mut guard = self.lock_unless_busy().await?;
         guard.create_new_chat_session(session_id.clone())
             .await
             .map_err(|e| format!("Failed to create chat session: {e}"))?;
@@ -109,7 +133,7 @@ impl ChatPort for ChatServiceAdapter {
     }
 
     async fn clear_history(&self) -> Result<(), String> {
-        let mut guard = self.svc.lock().await;
+        let mut guard = self.lock_unless_busy().await?;
         guard.clear_chat().await.map_err(|e| format!("{e}"))
     }
 
@@ -133,16 +157,29 @@ impl ChatPort for ChatServiceAdapter {
         let new_model = Model::new(model_name.to_string(), provider.clone())
             .map_err(|e| format!("Invalid model: {e}"))?;
 
-        let mut guard = self.svc.lock().await;
+        let mut guard = self.lock_unless_busy().await?;
         guard.set_provider(new_provider);
+        self.remember_model(&new_model);
         guard.set_model(new_model);
         let ctx = guard.get_context_limit();
         Ok((provider, model_name.to_string(), ctx))
     }
 
     async fn current_model(&self) -> Model {
-        let guard = self.svc.lock().await;
-        guard.current_model().clone()
+        if let Ok(guard) = self.lock_unless_busy().await {
+            let model = guard.current_model().clone();
+            self.remember_model(&model);
+            return model;
+        }
+        if let Ok(slot) = self.model.read()
+            && let Some(model) = slot.as_ref()
+        {
+            return model.clone();
+        }
+        // Never seen yet (nothing can be running before the first call).
+        let model = self.svc.lock().await.current_model().clone();
+        self.remember_model(&model);
+        model
     }
 
     async fn run_chat_request(
@@ -180,28 +217,23 @@ impl ChatPort for ChatServiceAdapter {
     }
 
     async fn is_multi_agent_enabled(&self) -> bool {
-        let guard = self.svc.lock().await;
-        guard.is_multi_agent_enabled()
+        self.lock_unless_busy().await.is_ok_and(|g| g.is_multi_agent_enabled())
     }
 
     async fn agent_count(&self) -> usize {
-        let guard = self.svc.lock().await;
-        guard.list_agents().len()
+        self.lock_unless_busy().await.map_or(0, |g| g.list_agents().len())
     }
 
     async fn mcp_servers_info(&self) -> Vec<McpServerItem> {
-        let guard = self.svc.lock().await;
-        guard.mcp_servers_info()
+        self.lock_unless_busy().await.map_or_else(|_| Vec::new(), |g| g.mcp_servers_info())
     }
 
     async fn mcp_tool_count(&self) -> usize {
-        let guard = self.svc.lock().await;
-        guard.mcp_tool_count()
+        self.lock_unless_busy().await.map_or(0, |g| g.mcp_tool_count())
     }
 
     async fn mcp_tool_names(&self) -> Vec<String> {
-        let guard = self.svc.lock().await;
-        guard.mcp_tool_names_list()
+        self.lock_unless_busy().await.map_or_else(|_| Vec::new(), |g| g.mcp_tool_names_list())
     }
 
     async fn reconnect_mcp(&self) {
@@ -223,7 +255,33 @@ impl ChatPort for ChatServiceAdapter {
     }
 
     async fn skill_count(&self) -> usize {
-        let guard = self.svc.lock().await;
-        guard.list_skills().len()
+        self.lock_unless_busy().await.map_or(0, |g| g.list_skills().len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::use_cases::chat::tests::build_test_service;
+    use std::time::{Duration, Instant};
+
+    /// While a request holds the service, UI calls return at once (busy, or
+    /// the last known value) instead of freezing the UI's event loop.
+    #[tokio::test]
+    async fn ui_calls_do_not_wait_for_a_running_request() {
+        let svc = Arc::new(Mutex::new(build_test_service()));
+        let adapter = ChatServiceAdapter::new(Arc::clone(&svc), &GlobalConfig::default());
+        let model = adapter.current_model().await;
+
+        let running = svc.lock().await; // a request in progress
+        let started = Instant::now();
+        assert_eq!(adapter.clear_history().await, Err(BUSY.to_string()));
+        assert!(adapter.update_model("ollama", "other").await.unwrap_err().contains("request is running"));
+        assert_eq!(adapter.current_model().await.name(), model.name());
+        assert_eq!(adapter.mcp_tool_count().await, 0);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+
+        drop(running);
+        assert_ne!(adapter.clear_history().await, Err(BUSY.to_string()), "free again once the request ends");
     }
 }
