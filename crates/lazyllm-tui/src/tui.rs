@@ -60,7 +60,8 @@ pub struct Tui {
     pub(crate) global_config: GlobalConfig,
     pub(crate) event_sender: mpsc::Sender<AppEvent>,
     pub(crate) event_receiver: mpsc::Receiver<AppEvent>,
-    pub(crate) explanation_buffer: String,
+    /// Streamed answer of an Explain/Review action (its window reads it).
+    pub(crate) explanation_buffer: crate::window::lines::LineBuffer,
     pub(crate) is_waiting_explanation: bool,
     pub(crate) active_cancel_token: Option<CancellationToken>,
     pub(crate) session_picker: SessionPicker,
@@ -71,7 +72,6 @@ pub struct Tui {
     pub(crate) last_tool_output: String,
     pub(crate) last_tool_call_hash: String,
     pub(crate) repetition_count: usize,
-    pub(crate) popup_scroll: usize,
     pub(crate) shortcut_picker: ShortcutPicker,
     pub(crate) config_repo: FileConfigRepository,
     pub pending_tool_input: Option<String>,
@@ -85,7 +85,10 @@ pub struct Tui {
         Arc<tokio::sync::Mutex<lazyllm_core::permissions::ToolPermissions>>,
     pub(crate) pending_permission_tx: Option<tokio::sync::oneshot::Sender<PermissionResponse>>,
     pub(crate) permission_bar: Option<PermissionBar>,
-    pub(crate) agent_action_buffer: String,
+    /// Tool results of the session, shown by the actions window (`a`).
+    pub(crate) agent_actions: crate::window::lines::LineBuffer,
+    /// Open content windows (activity, actions, help, …).
+    pub(crate) windows: crate::window::Windows,
     pub(crate) pending_messages: std::collections::VecDeque<String>,
     /// Set by any state change that affects the screen; the main loop only
     /// draws when it is true.
@@ -109,9 +112,21 @@ pub struct Tui {
     pub(crate) yank_register: String,
     /// One-shot status message (e.g. "3 lines yanked").
     pub(crate) notice: Option<String>,
-    /// Visible content rows of the last text popup (for scroll bounds).
-    pub(crate) popup_rows: u16,
 }
+
+/// Borrow the data windows read (`window::PaneCx`) from a `Tui`, field by
+/// field, so `tui.windows` can be borrowed mutably at the same time.
+macro_rules! pane_cx {
+    ($tui:expr) => {
+        crate::window::PaneCx {
+            theme: &$tui.status_bar.theme,
+            activity: &$tui.activity,
+            actions: &$tui.agent_actions,
+            explanation: &$tui.explanation_buffer,
+        }
+    };
+}
+pub(crate) use pane_cx;
 
 #[allow(dead_code)]
 fn generate_session_title(first_message: &str) -> String {
@@ -253,7 +268,7 @@ impl Tui {
             global_config: config.clone(),
             event_sender,
             event_receiver,
-            explanation_buffer: String::new(),
+            explanation_buffer: crate::window::lines::LineBuffer::default(),
             is_waiting_explanation: false,
             active_cancel_token: None,
             session_picker: SessionPicker::new(),
@@ -264,7 +279,6 @@ impl Tui {
             last_tool_output: String::new(),
             last_tool_call_hash: String::new(),
             repetition_count: 0,
-            popup_scroll: 0,
             shortcut_picker: ShortcutPicker::new(),
             agent_ctx: agent_ctx.clone(),
             shared_tx: Some(shared_tx.clone()),
@@ -278,7 +292,8 @@ impl Tui {
                     .join("lazyllm.toml"),
             ),
             pending_tool_input: None,
-            agent_action_buffer: String::new(),
+            agent_actions: crate::window::lines::LineBuffer::default(),
+            windows: crate::window::Windows::default(),
             pending_messages: std::collections::VecDeque::new(),
             agent_status,
             tool_permissions,
@@ -294,7 +309,6 @@ impl Tui {
             cancel_armed_at: None,
             yank_register: String::new(),
             notice: None,
-            popup_rows: 0,
         })
     }
     fn load_master_prompt() -> String {
@@ -424,7 +438,7 @@ impl Tui {
 
     /// Draw one frame: the base UI exactly once, then the active overlay.
     fn render(&mut self) -> io::Result<()> {
-        let mut popup_rows = self.popup_rows;
+        self.sync_window_view();
         self.thinking_bar.waiting_detail = self.activity.waiting_detail();
         self.thinking_bar.cancel_armed = self.cancel_armed();
         self.terminal_manager.terminal_mut().draw(|f| {
@@ -440,29 +454,15 @@ impl Tui {
             let region = areas.overlay;
             let theme = &self.status_bar.theme;
 
+            // Content windows sit under any legacy popup (e.g. a permission
+            // prompt that arrives while one is open).
+            if self.windows.is_open() {
+                let cx = pane_cx!(self);
+                self.windows.render(f, region, &cx);
+            }
+
             match &self.current_view {
-                View::Normal | View::Settings | View::Watch | View::Search => {}
-                View::Help => {
-                    let title = format!("Help · v{}", self.header.data.version);
-                    popup_rows = LayoutManager::render_text_popup(
-                        f, region, &title, Self::get_help_text(), self.popup_scroll, theme,
-                    );
-                }
-                View::Explanation => {
-                    popup_rows = LayoutManager::render_text_popup(
-                        f, region, "AI Explanation", &self.explanation_buffer, self.popup_scroll, theme,
-                    );
-                }
-                View::Secondary(title, content) => {
-                    popup_rows = LayoutManager::render_text_popup(
-                        f, region, title.trim(), content, self.popup_scroll, theme,
-                    );
-                }
-                View::Shell(content) => {
-                    popup_rows = LayoutManager::render_text_popup(
-                        f, region, "Shell Output", content, self.popup_scroll, theme,
-                    );
-                }
+                View::Normal | View::Window | View::Settings | View::Watch | View::Search => {}
                 View::ModelPicker => self.model_picker.render(f, region, theme),
                 View::ActionMenu => {
                     self.action_menu.render(f, region, &self.global_config.ui.icons, theme)
@@ -474,9 +474,6 @@ impl Tui {
                     let bindings = self.input_area.shortcut_engine.all_bindings_for_mode(mode);
                     self.shortcut_picker.render(f, region, theme, &self.status_bar.icons, &bindings);
                 }
-                View::AgentActionPopup => {
-                    LayoutManager::render_agent_action_popup(f, region, &self.agent_action_buffer, theme)
-                }
                 View::ConfirmAction(tool_name) => LayoutManager::render_confirmation_popup(
                     f, region, self.pending_tool_input.as_ref(), tool_name, theme,
                 ),
@@ -485,12 +482,77 @@ impl Tui {
                         perm_bar.render(f, region, theme);
                     }
                 }
-                View::Activity => popup_rows = self.activity.render(f, region, theme),
                 View::QuitConfirm => LayoutManager::render_quit_popup(f, region, theme),
             }
         })?;
-        self.popup_rows = popup_rows;
         Ok(())
+    }
+
+    // ── windows ────────────────────────────────────────────────────────────
+
+    /// Open a content window on top; it takes the keyboard.
+    pub(crate) fn open_window(&mut self, pane: impl crate::window::Pane + 'static) {
+        self.windows.open(Box::new(pane));
+        self.current_view = View::Window;
+        self.needs_redraw = true;
+    }
+
+    /// Toggle the window of `kind`: close it if it is on top, else open
+    /// the one `make` builds.
+    pub(crate) fn toggle_window<P: crate::window::Pane + 'static>(
+        &mut self,
+        kind: crate::window::PaneKind,
+        make: impl FnOnce() -> P,
+    ) {
+        if self.windows.top_kind() == Some(kind) {
+            self.windows.close(kind);
+            self.sync_window_view();
+        } else {
+            self.open_window(make());
+        }
+    }
+
+    /// Keep `current_view` in step with the window stack: windows own the
+    /// keyboard whenever no legacy popup is up.
+    pub(crate) fn sync_window_view(&mut self) {
+        match (self.windows.is_open(), &self.current_view) {
+            (true, View::Normal) => self.current_view = View::Window,
+            (false, View::Window) => self.current_view = View::Normal,
+            _ => {}
+        }
+    }
+
+    /// Route a key to the top window and act on what it asks.
+    pub(crate) async fn window_key(&mut self, key: crossterm::event::KeyEvent) -> io::Result<bool> {
+        use crate::window::Outcome;
+        let outcome = {
+            let cx = pane_cx!(self);
+            self.windows.handle_key(key, &cx)
+        };
+        match outcome {
+            Outcome::Ignored | Outcome::Consumed => {}
+            Outcome::Close => {
+                self.windows.close_top();
+                self.notice = None;
+            }
+            Outcome::Yank { text, lines } => {
+                let copied = clipboard_copy(&text).is_ok();
+                let what = if lines == 1 { "1 line".to_string() } else { format!("{lines} lines") };
+                self.notice = Some(if copied {
+                    format!("{what} copied to clipboard")
+                } else {
+                    format!("{what} copied (clipboard unavailable)")
+                });
+                self.yank_register = text;
+            }
+            Outcome::Send(text) => {
+                self.windows.close_top();
+                self.sync_window_view();
+                return handle::ui_send_message::handle_send_message(self, text).await;
+            }
+        }
+        self.sync_window_view();
+        Ok(false)
     }
 
     fn handle_event(
@@ -819,11 +881,10 @@ impl Tui {
             }
             (View::Normal, TuiMode::Visual) => self.chat_status_hint(),
             (View::Normal, TuiMode::Command) => "Enter: Execute | Esc: Cancel".to_string(),
-            (View::Help, _) => "Esc: Back to Normal".to_string(),
-            (
-                View::ModelPicker | View::ActionMenu | View::McpList | View::Explanation,
-                _,
-            ) => "Enter/Esc: Close".to_string(),
+            (View::Window, _) => self.notice.clone().unwrap_or_default(),
+            (View::ModelPicker | View::ActionMenu | View::McpList, _) => {
+                "Enter/Esc: Close".to_string()
+            }
             (View::PermissionPrompt, _) => {
                 "[y] Allow once | [a] Always allow | [n] Never | [Esc] Deny once".to_string()
             }
@@ -882,6 +943,16 @@ Normal Mode (Esc):
      Esc in Insert mode or in a popup never cancels)
   T: Activity — what the current request is doing (model calls,
      reasoning, tool calls, silence and whether Ollama still answers)
+  a: Agent actions — every tool result of the session, with diffs
+
+Windows (Activity, Actions, Help, tool output) — all work the same:
+  Move      j k ↓ ↑ · Ctrl+d Ctrl+u half page · PgDn PgUp · g G
+            (G / reaching the bottom follows new lines again)
+  Sections  Tab → l next · Shift+Tab ← h previous · z zoom the focused one
+  Copy      v start/stop selecting lines · y copy the selection, or the
+            whole focused section when nothing is selected
+  Leave     Esc (drops selection → unzooms → closes) · q closes
+            the key that opened it (T, a) also closes it
 
 Insert Mode (i):
   Enter: Send Message

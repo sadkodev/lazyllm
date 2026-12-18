@@ -46,8 +46,8 @@ pub(crate) fn handle_tick(tui: &mut Tui) -> io::Result<bool> {
     if tui.activity.tick() {
         changed = true;
     }
-    // The open activity panel shows live timers.
-    if tui.current_view == crate::components::View::Activity && tui.activity.phase().is_live() {
+    // An open window may show live timers (activity).
+    if tui.windows.is_open() && tui.windows.is_live(&crate::tui::pane_cx!(tui)) {
         changed = true;
     }
     if tool_timed_out {
@@ -169,6 +169,21 @@ pub(crate) fn handle_error(tui: &mut Tui, e: String) -> io::Result<bool> {
 }
 
 pub(crate) fn handle_mouse(tui: &mut Tui, mouse: event::MouseEvent) -> io::Result<bool> {
+    // The wheel scrolls the open window's focused section, not the chat
+    // underneath it.
+    tui.sync_window_view();
+    if tui.current_view == crate::components::View::Window {
+        let code = match mouse.kind {
+            event::MouseEventKind::ScrollUp => event::KeyCode::Up,
+            event::MouseEventKind::ScrollDown => event::KeyCode::Down,
+            _ => return Ok(false),
+        };
+        let cx = crate::tui::pane_cx!(tui);
+        for _ in 0..3 {
+            tui.windows.handle_key(event::KeyEvent::new(code, event::KeyModifiers::NONE), &cx);
+        }
+        return Ok(false);
+    }
     match mouse.kind {
         event::MouseEventKind::ScrollUp => tui.chat_area.scroll_up_lines(3),
         event::MouseEventKind::ScrollDown => tui.chat_area.scroll_down_lines(3),
