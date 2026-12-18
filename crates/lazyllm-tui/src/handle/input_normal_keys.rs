@@ -162,7 +162,7 @@ pub(crate) fn handle_quit_confirm_keys(tui: &mut Tui, key: event::KeyEvent) -> O
 
 pub(crate) fn handle_agent_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
     if tui.current_view != View::AgentActionPopup { return None; }
-    if key.code == event::KeyCode::Esc {
+    if matches!(key.code, event::KeyCode::Esc | event::KeyCode::Char('q') | event::KeyCode::Char('a')) {
         tui.current_view = View::Normal;
     }
     Some(Ok(false))

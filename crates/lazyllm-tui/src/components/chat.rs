@@ -808,6 +808,18 @@ impl ChatArea {
         self.ai_buffer.clear();
     }
 
+    /// Length of the streaming buffer, to mark where a model call began.
+    pub fn ai_buffer_len(&self) -> usize {
+        self.ai_buffer.len()
+    }
+
+    /// Drop everything streamed after `len` (a rejected model reply).
+    pub fn truncate_ai_buffer(&mut self, len: usize) {
+        if len <= self.ai_buffer.len() && self.ai_buffer.is_char_boundary(len) {
+            self.ai_buffer.truncate(len);
+        }
+    }
+
     pub fn ai_buffer_content(&self) -> String {
         self.ai_buffer.clone()
     }

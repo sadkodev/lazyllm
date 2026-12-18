@@ -427,3 +427,50 @@ async fn token_budget_ignores_resent_context_and_still_ends_the_response() {
     }
     assert_eq!(ends, 1, "budget exit must still end the response");
 }
+
+/// A real answer without tool calls is accepted on the first call; only a
+/// short "I'll do X" reply is nudged, and its text is retracted so the user
+/// does not see two answers.
+#[tokio::test]
+async fn substantive_text_answer_is_not_re_asked() {
+    use lazyllm_core::events::AgentActivity;
+
+    let long = "La arquitectura es hexagonal. ".repeat(20);
+    let provider = MockProvider::new(vec![response_text_only(&long)]);
+    let exec = executor(vec![Arc::new(EchoTool::new("echo"))]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+    let result = run(AgentLoop::new(), &provider, &exec, &["echo"], None, &tx).await;
+    assert_eq!(provider.call_count(), 1, "answered once, not re-asked");
+    assert_eq!(result.content, long);
+
+    let provider = MockProvider::new(vec![
+        response_text_only("Voy a leer el archivo."),
+        response_text_only("Listo, este es el resultado."),
+    ]);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let result = run(AgentLoop::new(), &provider, &exec, &["echo"], None, &tx).await;
+    assert_eq!(provider.call_count(), 2, "short intent reply is nudged");
+    assert_eq!(result.content, "Listo, este es el resultado.");
+    drop(tx);
+    let mut retracted = 0;
+    while let Some(ev) = rx.recv().await {
+        if matches!(ev, AppEvent::AgentActivity(AgentActivity::Retract(_))) {
+            retracted += 1;
+        }
+    }
+    assert_eq!(retracted, 1, "the nudged reply is withdrawn from the UI");
+}
+
+/// Explaining a blocked tool call is not "simulating" a tool call.
+#[tokio::test]
+async fn naming_a_tool_in_an_answer_is_not_simulation() {
+    let text = "Dos llamadas a read_file y shell_command fueron bloqueadas por el modo PLAN, \
+                así que respondo con lo que pude ver del manifiesto del workspace y de la estructura de carpetas. "
+        .repeat(3);
+    let provider = MockProvider::new(vec![response_text_only(&text)]);
+    let exec = executor(vec![Arc::new(EchoTool::new("read_file"))]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+    let result = run(AgentLoop::new(), &provider, &exec, &["read_file"], None, &tx).await;
+    assert_eq!(provider.call_count(), 1);
+    assert_eq!(result.content, text);
+}

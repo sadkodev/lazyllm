@@ -36,6 +36,9 @@ pub enum AgentActivity {
     },
     /// The model asked for these tools: (name, short argument preview).
     ToolCalls(Vec<(String, String)>),
+    /// The text streamed by the current model call was rejected by the
+    /// harness (the call is retried): the UI must drop it.
+    Retract(String),
     /// Anything else worth knowing: retries, guards, cancellation.
     Note(String),
 }

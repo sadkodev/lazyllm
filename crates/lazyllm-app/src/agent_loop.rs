@@ -586,10 +586,8 @@ impl AgentLoop {
                 // Guardrail: detect text-based simulation of commands.
                 // Models that can't do tool calls (or choose not to) simulate
                 // commands in text with fake "Output:" sections.
-                let mentions_tools = iteration_content.contains("read_file")
-                    || iteration_content.contains("shell_command")
-                    || iteration_content.contains("write_file")
-                    || iteration_content.contains("replace_in_file");
+                // Merely naming a tool is not simulating it: an answer that
+                // explains "the read_file call was blocked" is legitimate.
                 let has_fake_output = iteration_content.contains("Output:")
                     || iteration_content.contains("output:");
                 let simulates = iteration_content.contains("$ ")
@@ -598,8 +596,7 @@ impl AgentLoop {
                     || iteration_content.contains("```shell")
                     || (iteration_content.contains("```") && iteration_content.contains("tree"))
                     || (iteration_content.contains("# ") && has_fake_output)
-                    || (has_fake_output && (iteration_content.contains("ls") || iteration_content.contains("cat") || iteration_content.contains("find") || iteration_content.contains("pwd") || iteration_content.contains("grep") || iteration_content.contains("echo")))
-                    || (mentions_tools && iteration_content.len() > 100);
+                    || (has_fake_output && (iteration_content.contains("ls") || iteration_content.contains("cat") || iteration_content.contains("find") || iteration_content.contains("pwd") || iteration_content.contains("grep") || iteration_content.contains("echo")));
                 
                 // Only meaningful when the model actually has tools to call;
                 // in CHAT mode a code block is just a normal answer.
@@ -610,6 +607,9 @@ impl AgentLoop {
                     // Inject a correction. Don't break the loop — let the model try again.
                     // This is more agentic: the model gets feedback, not termination.
                     if text_only_count <= 2 {
+                        let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::Retract(
+                            "wrote commands as text instead of calling tools — retrying".into(),
+                        ))).await;
                         let inject = format!("You wrote simulated commands in text ({} chars). Use the shell_command tool to execute them. Do not write code/output in text — call the tool.", iteration_content.len());
                         work.push(LlmMessage {
                             role: MessageRole::System,
@@ -632,7 +632,12 @@ impl AgentLoop {
                     // After: inject a system reminder listing available tools, continue
                     // the loop. After 2 such reminders, accept the text response
                     // (prevents infinite loops and respects CHAT mode behavior).
-                    if agent_mode == AgentMode::None || iteration >= 1 {
+                    // A substantive answer is accepted as is: re-asking made
+                    // the model answer twice ("this is purely conversational…").
+                    // Only a short reply ("I'll read the file.") is nudged.
+                    const NUDGE_MAX_CHARS: usize = 400;
+                    let substantive = iteration_content.trim().chars().count() > NUDGE_MAX_CHARS;
+                    if agent_mode == AgentMode::None || iteration >= 1 || substantive {
                         // CHAT mode or already retried once: accept text response
                         info!("AGENT_LOOP | iteration={} | no tool_calls, text accepted (mode={:?})", iteration, agent_mode);
                         break;
@@ -648,6 +653,9 @@ impl AgentLoop {
                         "AGENT_LOOP | no_tool_calls_text | iter={} | content_len={} | tools={} | mode={:?} | injecting reminder",
                         iteration, iteration_content.len(), tool_definitions.len(), agent_mode
                     );
+                    let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::Retract(
+                        "short reply without tool calls — asking the model to act".into(),
+                    ))).await;
                     work.push(LlmMessage {
                         role: MessageRole::System,
                         content: reminder,
@@ -686,7 +694,7 @@ impl AgentLoop {
             info!("AGENT_LOOP | iteration={} | tool_calls={}", iteration, iteration_tool_calls.len());
 
             // Force plan output in PLAN mode after enough exploration iterations
-            if agent_mode == AgentMode::Plan && iteration >= 5 {
+            if agent_mode == AgentMode::Plan && iteration >= policy.plan_explore_calls {
                 let has_plan_output = iteration_content.contains("Step 1")
                     || iteration_content.contains("step 1")
                     || iteration_content.contains("Plan:")
@@ -704,6 +712,10 @@ impl AgentLoop {
                         tool_call_id: None, tool_name: None, tool_calls: None,
                     });
                     info!("AGENT_LOOP | plan mode force-stop at iteration={}", iteration);
+                    let _ = event_tx.send(AppEvent::AgentActivity(AgentActivity::Note(format!(
+                        "PLAN mode exploration limit ({} model calls) — answering with what was read",
+                        policy.plan_explore_calls
+                    )))).await;
                     if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
                     break;
                 }

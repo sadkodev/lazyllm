@@ -400,6 +400,11 @@ impl<'a> BlockRenderer<'a> {
                     self.push_text(&text);
                 }
             }
+            Event::Code(code) if self.in_table => {
+                // Cells are collected as plain text; pushing to `current`
+                // made the code spans escape the table.
+                self.table_cell.push_str(&code);
+            }
             Event::Code(code) => {
                 let style = Style::default()
                     .fg(self.theme.fg_inline_code())
@@ -744,6 +749,15 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn inline_code_stays_inside_table_cells() {
+        let out = rendered_text("| Capa | Crate |\n|---|---|\n| Dominio | `lazyllm-core` |\n| Infra | `lazyllm-llm`, `lazyllm-storage` |");
+        let row = out.lines().find(|l| l.contains("Dominio")).unwrap_or_default();
+        assert!(row.contains("lazyllm-core"), "code escaped the cell: {out}");
+        let infra = out.lines().find(|l| l.contains("Infra")).unwrap_or_default();
+        assert!(infra.contains("lazyllm-llm, lazyllm-storage"), "{out}");
     }
 
     #[test]

@@ -39,6 +39,10 @@ pub(crate) fn handle_tick(tui: &mut Tui) -> io::Result<bool> {
     let mut changed = false;
 
     let tool_timed_out = tui.thinking_bar.tick();
+    if tui.cancel_armed_at.is_some() && !tui.cancel_armed() {
+        tui.cancel_armed_at = None;
+        changed = true;
+    }
     if tui.activity.tick() {
         changed = true;
     }

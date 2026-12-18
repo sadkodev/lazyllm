@@ -8,6 +8,9 @@ fn needs_shell(command: &str) -> bool {
             if !token.quoted {
                 if token.value == "|" { return true; }
                 if redirection_kind(&token.value).is_some() { return true; }
+                // Unquoted globs and `~` only expand through a shell; in exec
+                // form `crates/*/Cargo.toml` reached grep literally.
+                if token.value.contains(['*', '?', '[']) || token.value.starts_with('~') { return true; }
             }
         }
     }
@@ -138,5 +141,14 @@ mod tests {
     fn test_resolve_quoted_pipe() {
         let inv = resolve("grep 'a|b' file").unwrap();
         assert!(!inv.use_shell);
+    }
+
+    #[test]
+    fn unquoted_globs_go_through_the_shell() {
+        assert!(resolve("grep -n name crates/*/Cargo.toml").unwrap().use_shell);
+        assert!(resolve("ls ~/notes").unwrap().use_shell);
+        // Quoted patterns are arguments, not globs.
+        assert!(!resolve("find . -name '*.rs'").unwrap().use_shell);
+        assert!(!resolve("grep -rn \"a.*b\" src").unwrap().use_shell);
     }
 }

@@ -56,6 +56,8 @@ pub struct ThinkingBar {
     pub debug_info: Option<String>,
     /// Why the stream is silent (from the activity log), shown in WAITING.
     pub waiting_detail: String,
+    /// One Esc was pressed; the next one cancels.
+    pub cancel_armed: bool,
     /// Total raw bytes received (including thinking tags, formatting)
     pub raw_bytes: usize,
     /// Total visible characters sent to chat buffer
@@ -79,6 +81,7 @@ impl Default for ThinkingBar {
             tool_name: None,
             debug_info: None,
             waiting_detail: String::new(),
+            cancel_armed: false,
             raw_bytes: 0,
             visible_chars: 0,
             chunk_count: 0,
@@ -282,13 +285,18 @@ impl ThinkingBar {
         // Right side: hints or debug info
         // Only offer "cancel" while there is something to cancel; general
         // key hints live in the status bar.
-        let right_text: &str = match self.debug_info {
-            Some(ref debug) => debug,
-            None if self.is_active || self.tool_active => "T activity · Esc cancel ",
-            None => "",
+        let busy = self.is_active || self.tool_active;
+        let (right_text, right_style): (&str, Style) = match self.debug_info {
+            Some(ref debug) => (debug, Style::default().fg(self.theme.fg_dim())),
+            None if busy && self.cancel_armed => (
+                "Esc again to cancel ",
+                Style::default().fg(self.theme.warning()).add_modifier(Modifier::BOLD),
+            ),
+            None if busy => ("T activity · Esc Esc cancel ", Style::default().fg(self.theme.fg_dim())),
+            None => ("", Style::default()),
         };
 
-        let hints = Span::styled(right_text, Style::default().fg(self.theme.fg_dim()));
+        let hints = Span::styled(right_text, right_style);
         let hints_paragraph = Paragraph::new(hints).alignment(Alignment::Right);
         f.render_widget(hints_paragraph, chunks[1]);
     }

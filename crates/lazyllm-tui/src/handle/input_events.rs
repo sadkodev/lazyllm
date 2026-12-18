@@ -10,18 +10,31 @@ use crate::handle;
 use crate::handle::input_popup_keys;
 use crate::handle::input_normal_keys;
 
+/// Time within which the second Esc cancels a running request.
+pub(crate) const CANCEL_ARM_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Result<bool> {
     // Esc cancels a running request — except while navigating the chat,
     // where Esc drops the selection / leaves navigation instead.
-    // Esc in an open popup closes the popup; it never cancels behind it.
-    if tui.header.data.status == CallStatus::Active
+    // Cancelling a running request takes Esc twice, in Normal mode with no
+    // popup open. Esc in Insert mode only leaves Insert, Esc in a popup only
+    // closes it, so moving around never stops the model by accident.
+    let request_running = tui.header.data.status == CallStatus::Active;
+    if request_running
         && key.code == event::KeyCode::Esc
-        && tui.input_area.input_mode() != TuiMode::Visual
+        && tui.input_area.input_mode() == TuiMode::Normal
         && tui.current_view == View::Normal
     {
-        handle::stream_events::handle_stop_signal(tui)?;
+        if tui.cancel_armed() {
+            tui.cancel_armed_at = None;
+            handle::stream_events::handle_stop_signal(tui)?;
+        } else {
+            tui.cancel_armed_at = Some(std::time::Instant::now());
+        }
         return Ok(false);
     }
+    // Any other key disarms the pending cancel.
+    tui.cancel_armed_at = None;
 
     if let Some(result) = input_normal_keys::handle_quit_confirm_keys(tui, key) {
         return result;

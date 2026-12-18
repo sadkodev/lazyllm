@@ -99,6 +99,10 @@ pub struct Tui {
     /// Set by a cancel: late chunks of the cancelled request are dropped
     /// until its end/error event arrives.
     pub(crate) discard_stream: bool,
+    /// `ai_buffer` length when the current model call started.
+    pub(crate) answer_mark: usize,
+    /// First Esc of the two that cancel a running request.
+    pub(crate) cancel_armed_at: Option<std::time::Instant>,
     /// Last text yanked from the chat (`p` pastes it into the prompt).
     pub(crate) yank_register: String,
     /// One-shot status message (e.g. "3 lines yanked").
@@ -283,6 +287,8 @@ impl Tui {
             activity: crate::components::activity::ActivityLog::new(),
             provider_is_ollama: config.default_provider.eq_ignore_ascii_case("ollama"),
             discard_stream: false,
+            answer_mark: 0,
+            cancel_armed_at: None,
             yank_register: String::new(),
             notice: None,
             popup_rows: 0,
@@ -417,6 +423,7 @@ impl Tui {
     fn render(&mut self) -> io::Result<()> {
         let mut popup_rows = self.popup_rows;
         self.thinking_bar.waiting_detail = self.activity.waiting_detail();
+        self.thinking_bar.cancel_armed = self.cancel_armed();
         self.terminal_manager.terminal_mut().draw(|f| {
             let areas = LayoutManager::render_main_ui(
                 f,
@@ -503,6 +510,15 @@ impl Tui {
                 }
                 AppEvent::AgentActivity(activity) => {
                     if !self.discard_stream {
+                        match &activity {
+                            lazyllm_core::events::AgentActivity::ModelCall { .. } => {
+                                self.answer_mark = self.chat_area.ai_buffer_len();
+                            }
+                            lazyllm_core::events::AgentActivity::Retract(_) => {
+                                self.chat_area.truncate_ai_buffer(self.answer_mark);
+                            }
+                            _ => {}
+                        }
                         self.activity.on_agent(activity);
                     }
                     Ok(false)
@@ -754,6 +770,12 @@ impl Tui {
         parts.join("   ")
     }
 
+    /// Esc was pressed once and a second Esc now cancels the request.
+    pub(crate) fn cancel_armed(&self) -> bool {
+        self.cancel_armed_at
+            .is_some_and(|t| t.elapsed() < crate::handle::input_events::CANCEL_ARM_WINDOW)
+    }
+
     /// Base URL of the Ollama daemon, when the active provider is Ollama.
     pub(crate) fn ollama_url(&self) -> Option<String> {
         if !self.provider_is_ollama {
@@ -852,6 +874,8 @@ Normal Mode (Esc):
   Ctrl+l: Clear Chat History
   Ctrl+k: Open Shortcut Editor
   Enter: Open Model Picker
+  Esc Esc: Cancel the running request (Normal mode, no popup open;
+     Esc in Insert mode or in a popup never cancels)
   T: Activity — what the current request is doing (model calls,
      reasoning, tool calls, silence and whether Ollama still answers)
 

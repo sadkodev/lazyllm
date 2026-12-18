@@ -55,6 +55,9 @@ pub struct HarnessPolicy {
     pub max_subagents: usize,
     /// Max size of one tool result in the model's context.
     pub tool_result_max_chars: usize,
+    /// Model calls PLAN mode may spend exploring before it must answer.
+    /// Small models wander; large ones need room to read a codebase.
+    pub plan_explore_calls: usize,
 }
 
 const BILLION: f64 = 1_000_000_000.0;
@@ -110,6 +113,7 @@ impl ModelProfile {
                 delegation: false,
                 max_subagents: 0,
                 tool_result_max_chars: 4 * 1024,
+                plan_explore_calls: 5,
             },
             ModelTier::Medium => HarnessPolicy {
                 thinking: self.supports_thinking,
@@ -117,6 +121,7 @@ impl ModelProfile {
                 delegation: false,
                 max_subagents: 0,
                 tool_result_max_chars: 8 * 1024,
+                plan_explore_calls: 10,
             },
             ModelTier::Large => HarnessPolicy {
                 thinking: self.supports_thinking,
@@ -124,6 +129,7 @@ impl ModelProfile {
                 delegation: self.supports_tools,
                 max_subagents: 4,
                 tool_result_max_chars: 16 * 1024,
+                plan_explore_calls: 16,
             },
         }
     }

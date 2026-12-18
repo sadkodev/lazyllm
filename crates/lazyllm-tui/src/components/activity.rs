@@ -216,6 +216,10 @@ impl ActivityLog {
                 }
                 self.phase = Phase::ToolsRequested;
             }
+            AgentActivity::Retract(why) => {
+                self.push(Kind::Warn, format!("reply discarded: {why}"));
+                self.answer_chars = 0;
+            }
             AgentActivity::Note(note) => self.push(Kind::Warn, note),
         }
         self.touch();
