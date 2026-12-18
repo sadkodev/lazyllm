@@ -16,6 +16,7 @@ pub mod debug_logger;
 pub mod pipeline_executor;
 pub mod llm_api;
 pub mod agent_loop;
+pub mod turn_digest;
 pub mod agent_hook;
 pub mod pipeline;
 pub mod mcp_client;

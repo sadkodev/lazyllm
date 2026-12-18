@@ -84,13 +84,16 @@ pub async fn run_agent_loop(
     let mut work: Vec<LlmMessage> = Vec::new();
 
     if agent_mode == AgentMode::Build {
-        let has_plan_context = messages.iter()
-            .any(|m| m.role == MessageRole::Tool
-                && m.tool_name.as_deref() == Some("read_file"));
+        // Files read in earlier turns: raw tool messages in old sessions, the
+        // turn digest in new ones.
+        let has_plan_context = messages.iter().any(|m| {
+            (m.role == MessageRole::Tool && m.tool_name.as_deref() == Some("read_file"))
+                || (crate::turn_digest::is_digest(&m.content) && m.content.contains("- read `"))
+        });
         if has_plan_context {
             work.push(LlmMessage {
                 role: MessageRole::System,
-                content: "You are transitioning from PLAN to BUILD mode. Files were already explored in previous turns. Do NOT re-read files or run tree/ls again. Start implementing changes directly using write_file/replace_in_file based on what was found in Plan.".to_string(),
+                content: "You are switching from PLAN to BUILD mode. The plan above is based on files read in earlier turns; their contents are no longer in context. Do NOT explore the project again (no tree/ls). Read only the files you are about to change, once each, then edit them with replace_in_file/write_file.".to_string(),
                 tool_call_id: None,
                 tool_name: None,
                 tool_calls: None,
@@ -122,17 +125,15 @@ pub async fn run_agent_loop(
         cleaned
     };
 
-    let cleaned_messages: Vec<(MessageRole, String)> = result.messages
-        .iter()
-        .filter(|m| !m.content.trim().is_empty())
-        .map(|m| {
-            let (clean_content, _) = lazyllm_core::text_utils::strip_thinking_blocks(&m.content);
-            (m.role.clone(), if clean_content.is_empty() { m.content.clone() } else { clean_content })
-        })
-        .collect();
-
-    for (role, content) in &cleaned_messages {
-        active_chat.add_message(role.clone(), content)
+    // The turn is kept as a digest of its tool calls plus the final answer:
+    // raw tool output would be re-sent on every later turn, unpaired with the
+    // calls that produced it (see `turn_digest`).
+    if let Some(digest) = crate::turn_digest::turn_digest(&result.messages) {
+        active_chat.add_message(MessageRole::System, &digest)
+            .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
+    }
+    if !final_content.trim().is_empty() {
+        active_chat.add_message(MessageRole::Assistant, &final_content)
             .map_err(|e| ChatServiceError::DomainError(e.to_string()))?;
     }
 
