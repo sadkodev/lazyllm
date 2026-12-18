@@ -5,10 +5,10 @@ use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     text::{Line, Span},
-    widgets::{List, ListDirection, ListItem, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
 };
 
-use super::popup::{PopupFrame, PopupSize, ScrollableContent, style};
+use super::popup::{PopupFrame, PopupSize, style};
 use super::{AgentStatus, ChatArea, Header, InputArea, StatusBar, ThinkingBar};
 use lazyllm_core::theme::Theme;
 
@@ -57,68 +57,6 @@ impl LayoutManager {
         status_bar.render(f, chunks[5]);
 
         MainAreas { overlay: chunks[0].union(chunks[1]) }
-    }
-
-    /// Large scrollable text popup (help, explanations, shell output, info).
-    /// Returns the number of visible content rows (for scroll bounds).
-    pub fn render_text_popup(
-        f: &mut Frame,
-        region: Rect,
-        title: &str,
-        content: &str,
-        scroll_offset: usize,
-        theme: &Theme,
-    ) -> u16 {
-        let inner = PopupFrame::new(title)
-            .size(PopupSize::Large)
-            .with_hint("j/k scroll · g/G top/bottom · Esc close")
-            .render(f, region, theme);
-        ScrollableContent::render(f, inner, content, scroll_offset, theme);
-        inner.height
-    }
-
-    /// Agent action log — tail mode, newest line at the bottom.
-    pub fn render_agent_action_popup(f: &mut Frame, region: Rect, content: &str, theme: &Theme) {
-        let inner = PopupFrame::new("Agent Actions")
-            .size(PopupSize::Large)
-            .with_hint("Esc close")
-            .render(f, region, theme);
-
-        let visible = inner.height as usize;
-        let width = (inner.width as usize).max(1);
-
-        // Walk lines from the end and stop once the popup is full: only the
-        // tail is ever wrapped.
-        let mut rows: Vec<String> = Vec::with_capacity(visible);
-        for line in content.lines().rev() {
-            if rows.len() >= visible {
-                break;
-            }
-            let chars: Vec<char> = line.chars().collect();
-            if chars.is_empty() {
-                rows.push(String::new());
-                continue;
-            }
-            let chunks: Vec<String> = chars.chunks(width).map(|c| c.iter().collect()).collect();
-            for chunk in chunks.into_iter().rev() {
-                if rows.len() >= visible {
-                    break;
-                }
-                rows.push(chunk);
-            }
-        }
-
-        // `rows` is newest-first, which is what BottomToTop expects.
-        let items: Vec<ListItem> = rows
-            .into_iter()
-            .map(|r| ListItem::new(r).style(style::muted(theme)))
-            .collect();
-        f.render_widget(
-            List::new(items)
-                .style(style::base(theme))
-                .direction(ListDirection::BottomToTop),
-            inner,
-        );
     }
 
     /// Confirmation popup for tool execution.

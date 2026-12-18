@@ -128,22 +128,53 @@ fn shortcut_picker_and_prompts_render() {
 }
 
 #[test]
-fn text_popups_render_and_report_visible_rows() {
+fn content_windows_render_inside_the_overlay_region() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use lazyllm_tui::components::activity::ActivityLog;
+    use lazyllm_tui::window::lines::{LineBuffer, LineStyle};
+    use lazyllm_tui::window::panes::{ActionsPane, ActivityPane, TextPane, record_tool_result};
+    use lazyllm_tui::window::{Pane, PaneCx};
+
     let theme = Theme::default();
     let text = (0..200).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
-    let mut rows = 0;
-    let out = screen(120, 40, |f, r| {
-        rows = LayoutManager::render_text_popup(f, r, "Help", &text, 10, &theme);
-    });
-    assert!(rows > 10 && rows < 35, "rows={rows}");
-    assert!(out.contains("line 10") && !out.contains("line 9\n"), "{out}");
+    let mut actions = LineBuffer::default();
+    for i in 0..30 {
+        record_tool_result(&mut actions, &format!("tool{i}"), "ok", false, 3, None);
+    }
+    let explanation = LineBuffer::from_text("streamed", LineStyle::Normal);
+    let mut activity = ActivityLog::new();
+    activity.begin("m", None);
+    activity.on_reasoning("thinking hard");
+    let cx = PaneCx { theme: &theme, activity: &activity, actions: &actions, explanation: &explanation };
 
-    let out = screen(120, 40, |f, r| LayoutManager::render_agent_action_popup(f, r, &text, &theme));
-    // Tail mode: newest line visible, at the bottom of the popup.
-    assert!(out.contains("line 199"), "{out}");
-    let pos_last = out.find("line 199").unwrap();
-    let pos_prev = out.find("line 198").unwrap();
-    assert!(pos_prev < pos_last, "newest line should be below older ones");
+    // A document opens at the top and scrolls with the cursor.
+    let mut help = TextPane::help("Help", &text);
+    let out = screen(120, 40, |f, r| help.render(f, r, &cx));
+    assert!(out.contains("line 0") && !out.contains("line 199"), "{out}");
+    for _ in 0..60 {
+        help.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE), &cx);
+    }
+    let out = screen(120, 40, |f, r| help.render(f, r, &cx));
+    assert!(out.contains("line 60") && !out.contains("line 0 "), "{out}");
+
+    // A log opens at the tail, newest entry at the bottom.
+    let mut pane = ActionsPane::default();
+    let out = screen(120, 40, |f, r| pane.render(f, r, &cx));
+    let last = out.find("tool29").expect("newest entry visible");
+    let prev = out.find("tool28").expect("previous entry visible");
+    assert!(prev < last, "newest entry should be below older ones");
+
+    // Every window stays inside the overlay region on any terminal size.
+    for (w, h) in sizes() {
+        let out = screen(w, h, |f, r| TextPane::help("Help", &text).render(f, r, &cx));
+        bottom_rows_untouched(&out, h);
+        let out = screen(w, h, |f, r| ActionsPane::default().render(f, r, &cx));
+        bottom_rows_untouched(&out, h);
+        let out = screen(w, h, |f, r| ActivityPane::default().render(f, r, &cx));
+        bottom_rows_untouched(&out, h);
+        let out = screen(w, h, |f, r| TextPane::explanation().render(f, r, &cx));
+        bottom_rows_untouched(&out, h);
+    }
 }
 
 mod chrome {

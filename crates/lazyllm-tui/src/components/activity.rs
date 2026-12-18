@@ -6,21 +6,18 @@
 //! cancellation), keeps the live reasoning text, and, when the stream goes
 //! silent, checks whether the Ollama daemon itself still answers.
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lazyllm_core::events::AgentActivity;
 use lazyllm_core::theme::Theme;
 use ratatui::{
-    Frame,
-    layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
 };
 
-use crate::components::popup::{PopupFrame, PopupSize, style};
+use crate::components::popup::style;
+use crate::window::lines::{LineBuffer, LineStyle};
 
 const MAX_ENTRIES: usize = 300;
 const MAX_THINKING_BYTES: usize = 24_000;
@@ -62,11 +59,18 @@ enum Kind {
     Error,
 }
 
-#[derive(Debug, Clone)]
-struct Entry {
-    at: Duration,
-    kind: Kind,
-    text: String,
+impl Kind {
+    fn style(self) -> LineStyle {
+        match self {
+            Kind::Info | Kind::Answer => LineStyle::Normal,
+            Kind::Model => LineStyle::Ai,
+            Kind::Reasoning => LineStyle::Dim,
+            Kind::Tool => LineStyle::Warning,
+            Kind::Ok => LineStyle::Success,
+            Kind::Warn => LineStyle::Notice,
+            Kind::Error => LineStyle::Error,
+        }
+    }
 }
 
 /// Result of checking whether the local daemon answers HTTP.
@@ -83,9 +87,11 @@ pub struct ActivityLog {
     finished: Option<Instant>,
     model: String,
     phase: Phase,
-    entries: VecDeque<Entry>,
-    reasoning: String,
-    reasoning_chars: usize,
+    /// One line per step, gutter = time since the request started.
+    pub timeline: LineBuffer,
+    /// Live reasoning text of the request (bounded).
+    pub reasoning: LineBuffer,
+    pub reasoning_chars: usize,
     answer_chars: usize,
     model_calls: usize,
     last_event: Option<Instant>,
@@ -93,8 +99,6 @@ pub struct ActivityLog {
     probe_addr: Option<String>,
     probe: Arc<Mutex<Probe>>,
     probe_at: Option<Instant>,
-    /// Rows scrolled up from the bottom of the timeline.
-    pub scroll: usize,
 }
 
 impl Default for ActivityLog {
@@ -110,8 +114,8 @@ impl ActivityLog {
             finished: None,
             model: String::new(),
             phase: Phase::Idle,
-            entries: VecDeque::new(),
-            reasoning: String::new(),
+            timeline: LineBuffer::new(MAX_ENTRIES, usize::MAX),
+            reasoning: LineBuffer::new(usize::MAX, MAX_THINKING_BYTES),
             reasoning_chars: 0,
             answer_chars: 0,
             model_calls: 0,
@@ -119,7 +123,6 @@ impl ActivityLog {
             probe_addr: None,
             probe: Arc::new(Mutex::new(Probe::Unknown)),
             probe_at: None,
-            scroll: 0,
         }
     }
 
@@ -156,14 +159,7 @@ impl ActivityLog {
             self.phase = Phase::Reasoning;
         }
         self.reasoning_chars += text.chars().count();
-        self.reasoning.push_str(text);
-        if self.reasoning.len() > MAX_THINKING_BYTES {
-            let mut cut = self.reasoning.len() - MAX_THINKING_BYTES / 2;
-            while !self.reasoning.is_char_boundary(cut) {
-                cut += 1;
-            }
-            self.reasoning.drain(..cut);
-        }
+        self.reasoning.stream(text, LineStyle::Thought);
         self.touch();
     }
 
@@ -284,7 +280,6 @@ impl ActivityLog {
     fn finish(&mut self, phase: Phase) {
         self.phase = phase;
         self.finished = Some(Instant::now());
-        self.scroll = 0;
     }
 
     fn touch(&mut self) {
@@ -293,10 +288,7 @@ impl ActivityLog {
 
     fn push(&mut self, kind: Kind, text: String) {
         let at = self.started.map(|s| s.elapsed()).unwrap_or_default();
-        if self.entries.len() >= MAX_ENTRIES {
-            self.entries.pop_front();
-        }
-        self.entries.push_back(Entry { at, kind, text });
+        self.timeline.push(kind.style(), format!("{:>7} ", format_duration(at)), text);
     }
 
     // ── liveness ───────────────────────────────────────────────────────────
@@ -363,38 +355,10 @@ impl ActivityLog {
         format!("{what}{probe} · T details")
     }
 
-    // ── rendering ──────────────────────────────────────────────────────────
+    // ── presentation (drawn by `window::panes::activity`) ─────────────────
 
-    pub fn render(&self, f: &mut Frame, region: Rect, theme: &Theme) -> u16 {
-        let inner = PopupFrame::new("Activity")
-            .size(PopupSize::Large)
-            .with_hint("j/k scroll · Esc close")
-            .render(f, region, theme);
-        if inner.height < 4 {
-            return inner.height;
-        }
-
-        let show_reasoning = !self.reasoning.is_empty();
-        let summary_rows = 3u16;
-        let reasoning_rows = if show_reasoning { (inner.height / 3).max(4) } else { 0 };
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(summary_rows),
-                Constraint::Min(1),
-                Constraint::Length(reasoning_rows),
-            ])
-            .split(inner);
-
-        f.render_widget(Paragraph::new(self.summary_lines(theme)).style(style::base(theme)), chunks[0]);
-        self.render_timeline(f, chunks[1], theme);
-        if show_reasoning {
-            self.render_reasoning(f, chunks[2], theme);
-        }
-        chunks[1].height
-    }
-
-    fn summary_lines(&self, theme: &Theme) -> Vec<Line<'static>> {
+    /// Header block: phase, model, timers, daemon health.
+    pub fn summary_lines(&self, theme: &Theme) -> Vec<Line<'static>> {
         let Some(started) = self.started else {
             return vec![Line::styled("No request yet.", style::muted(theme))];
         };
@@ -449,71 +413,6 @@ impl ActivityLog {
             _ => Line::default(),
         };
         vec![Line::from(first), Line::from(second), third]
-    }
-
-    fn render_timeline(&self, f: &mut Frame, area: Rect, theme: &Theme) {
-        let visible = area.height as usize;
-        let total = self.entries.len();
-        let scroll = self.scroll.min(total.saturating_sub(visible));
-        let end = total - scroll;
-        let start = end.saturating_sub(visible);
-        let lines: Vec<Line> = self
-            .entries
-            .iter()
-            .skip(start)
-            .take(end - start)
-            .map(|e| {
-                let color = match e.kind {
-                    Kind::Info | Kind::Answer => theme.foreground(),
-                    Kind::Model => theme.fg_ai(),
-                    Kind::Reasoning => theme.fg_dim(),
-                    Kind::Tool => theme.warning(),
-                    Kind::Ok => theme.success(),
-                    Kind::Warn => theme.bar_runtime(),
-                    Kind::Error => theme.error(),
-                };
-                Line::from(vec![
-                    Span::styled(format!("{:>7} ", format_duration(e.at)), style::dim(theme)),
-                    Span::styled(e.text.clone(), Style::default().fg(color)),
-                ])
-            })
-            .collect();
-        f.render_widget(Paragraph::new(lines).style(style::base(theme)), area);
-    }
-
-    fn render_reasoning(&self, f: &mut Frame, area: Rect, theme: &Theme) {
-        let width = area.width.max(1) as usize;
-        let body_rows = area.height.saturating_sub(1) as usize;
-        // Wrap only the tail that can be shown.
-        let mut rows: Vec<String> = Vec::new();
-        'outer: for line in self.reasoning.lines().rev() {
-            let chars: Vec<char> = line.chars().collect();
-            let mut chunks: Vec<String> = chars.chunks(width).map(|c| c.iter().collect()).collect();
-            if chunks.is_empty() {
-                chunks.push(String::new());
-            }
-            for c in chunks.into_iter().rev() {
-                if rows.len() >= body_rows {
-                    break 'outer;
-                }
-                rows.push(c);
-            }
-        }
-        rows.reverse();
-        let mut lines = vec![Line::styled(
-            format!("─ reasoning ({}) ", human_chars(self.reasoning_chars)),
-            style::dim(theme),
-        )];
-        lines.extend(
-            rows.into_iter()
-                .map(|r| Line::styled(r, Style::default().fg(theme.fg_dim()).add_modifier(Modifier::ITALIC))),
-        );
-        f.render_widget(Paragraph::new(lines).style(style::base(theme)).wrap(Wrap { trim: false }), area);
-    }
-
-    pub fn scroll_by(&mut self, delta: isize) {
-        let max = self.entries.len();
-        self.scroll = self.scroll.saturating_add_signed(delta).min(max);
     }
 }
 
@@ -613,7 +512,8 @@ mod tests {
         for _ in 0..2000 {
             log.on_reasoning("ñandú pensando ");
         }
-        assert!(log.reasoning.len() <= MAX_THINKING_BYTES);
+        // Bounded by bytes (plus at most one line still being streamed).
+        assert!(log.reasoning.bytes() <= MAX_THINKING_BYTES + 4096);
     }
 
     #[test]
@@ -627,23 +527,5 @@ mod tests {
     async fn probe_reports_a_closed_port_as_down() {
         // Port 9 (discard) is essentially never listening on localhost.
         assert!(matches!(probe_ollama("127.0.0.1:9").await, Probe::Down(_)));
-    }
-
-    #[test]
-    fn renders_without_panicking() {
-        use ratatui::{Terminal, backend::TestBackend};
-        let mut log = ActivityLog::new();
-        log.begin("qwen3:4b", Some("http://localhost:11434"));
-        log.on_reasoning("step one\nstep two");
-        log.on_agent(AgentActivity::ToolCalls(vec![("grep".into(), "pattern=foo".into())]));
-        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| {
-            log.render(f, f.area(), &Theme::default());
-        })
-        .unwrap();
-        let screen: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(screen.contains("Activity"));
-        assert!(screen.contains("grep"));
-        assert!(screen.contains("reasoning"));
     }
 }

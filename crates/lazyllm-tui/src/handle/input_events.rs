@@ -14,6 +14,7 @@ use crate::handle::input_normal_keys;
 pub(crate) const CANCEL_ARM_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Result<bool> {
+    tui.sync_window_view();
     // Esc cancels a running request — except while navigating the chat,
     // where Esc drops the selection / leaves navigation instead.
     // Cancelling a running request takes Esc twice, in Normal mode with no
@@ -36,6 +37,11 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
     // Any other key disarms the pending cancel.
     tui.cancel_armed_at = None;
 
+    // An open content window has the keyboard.
+    if tui.current_view == View::Window {
+        return tui.window_key(key).await;
+    }
+
     if let Some(result) = input_normal_keys::handle_quit_confirm_keys(tui, key) {
         return result;
     }
@@ -44,20 +50,7 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
         return result;
     }
 
-    // Scrollable popup views (Help, Secondary, Shell) — scroll + Esc
-    if let Some(result) = input_normal_keys::handle_popup_scroll_keys(tui, key) {
-        return result;
-    }
-
     if let Some(result) = input_popup_keys::handle_mcp_popup_keys(tui, key) {
-        return result;
-    }
-
-    if let Some(result) = input_normal_keys::handle_secondary_view_keys(tui, key) {
-        return result;
-    }
-
-    if let Some(result) = input_normal_keys::handle_agent_popup_keys(tui, key) {
         return result;
     }
 
@@ -90,10 +83,6 @@ pub(crate) async fn handle_key(tui: &mut Tui, key: event::KeyEvent) -> io::Resul
     }
 
     if let Some(result) = input_popup_keys::handle_model_picker_keys(tui, key).await {
-        return result;
-    }
-
-    if let Some(result) = input_popup_keys::handle_shell_popup_keys(tui, key).await {
         return result;
     }
 

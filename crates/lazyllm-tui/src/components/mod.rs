@@ -5,7 +5,8 @@ pub use lazyllm_core::mode::AgentMode;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
     Normal,
-    Help,
+    /// A content window (`crate::window`) has the keyboard.
+    Window,
     Settings,
     Watch,
     /// Visual-mode search: the query is typed in the input line.
@@ -15,15 +16,8 @@ pub enum View {
     McpList,
     SessionList,
     ShortcutEditor,
-    /// Streaming answer of a parallel action (`explanation_buffer`).
-    Explanation,
-    Secondary(String, String),
-    Shell(String),
     ConfirmAction(String),
     PermissionPrompt,
-    AgentActionPopup,
-    /// Live log of the current request (`T`).
-    Activity,
     QuitConfirm,
 }
 

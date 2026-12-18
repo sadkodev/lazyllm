@@ -8,6 +8,7 @@ use crate::event::AppEvent;
 use crate::components::chat::{ChatMessageType, ContentFormat};
 use crate::components::{PermissionBar, TuiMode, View};
 use crate::icons::{ICON_SUCCESS, ICON_WARNING};
+use crate::window::panes::{TextPane, record_tool_result};
 use crate::tui::Tui;
 use crate::handle;
 
@@ -52,8 +53,8 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
             Ok(false)
         }
         AppEvent::ShowHelp => {
-            tui.current_view = View::Help;
-            tui.popup_scroll = 0;
+            let title = format!("Help · v{}", tui.header.data.version);
+            tui.open_window(TextPane::help(title, Tui::get_help_text()));
             Ok(false)
         }
         AppEvent::ClearChat => {
@@ -116,8 +117,7 @@ pub(crate) async fn handle_ui_event(tui: &mut Tui, event: AppEvent) -> io::Resul
         }
         AppEvent::OpenShellPopup(content) => {
             let final_content = content.unwrap_or_else(|| tui.last_tool_output.clone());
-            tui.current_view = View::Shell(final_content);
-            tui.popup_scroll = 0;
+            tui.open_window(TextPane::shell(final_content));
             Ok(false)
         }
         AppEvent::ModelsLoaded(models) => {
@@ -244,11 +244,8 @@ fn handle_git_context(tui: &mut Tui) {
 
 fn handle_debug_context(tui: &mut Tui, args: &str) {
     if let Some(ref tool_output) = tui.pending_tool_input {
-        tui.popup_scroll = 0;
-        tui.current_view = View::Secondary(
-            "Debugging Context".to_string(),
-            format!("Last Tool Output: {}\n\nDebug Args: {}", tool_output, args),
-        );
+        let text = format!("Last Tool Output: {}\n\nDebug Args: {}", tool_output, args);
+        tui.open_window(TextPane::text("Debugging Context", &text));
     } else {
         tui.chat_area.push_message(
             ChatMessageType::System,
@@ -339,30 +336,8 @@ fn handle_tool_result(
     duration_ms: u64,
     diff: Option<String>,
 ) {
-    let icon = if is_error { ICON_WARNING } else { ICON_SUCCESS };
-    let dur = if duration_ms > 0 { format!("{}ms", duration_ms) } else { String::new() };
-    let header = format!("{} {} {}", icon, tool_name, dur);
-
-    let mut entry = format!("\n---  {}  ({}) ---\n{}\n", header, dur, output);
-
-    if let Some(ref d) = diff {
-        if !d.trim().is_empty() {
-            entry.push_str("\n--- diff ---\n");
-            entry.push_str(&d.lines().take(30).collect::<Vec<_>>().join("\n"));
-            if d.lines().count() > 30 {
-                entry.push_str("\n ... [more diff lines] ...");
-            }
-            entry.push_str("\n");
-        }
-    }
-
-    const MAX_BUFFER: usize = 50_000;
-    if tui.agent_action_buffer.len() > MAX_BUFFER {
-        let keep = tui.agent_action_buffer.len() - MAX_BUFFER / 2;
-        tui.agent_action_buffer = tui.agent_action_buffer[keep..].to_string();
-    }
-    let is_first = tui.agent_action_buffer.is_empty();
-    tui.agent_action_buffer.push_str(&entry);
+    let is_first = tui.agent_actions.is_empty();
+    record_tool_result(&mut tui.agent_actions, &tool_name, &output, is_error, duration_ms, diff.as_deref());
     if is_first {
         tui.chat_area.push_message(
             ChatMessageType::System,

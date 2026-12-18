@@ -7,6 +7,8 @@ use crate::components::chat::ChatMessageType;
 use crate::components::header::CallStatus;
 use crate::components::{TuiMode, View};
 use crate::tui::Tui;
+use crate::window::PaneKind;
+use crate::window::panes::{ActionsPane, ActivityPane, TextPane};
 
 /// Visual mode = the chat as a read-only, vim-navigable buffer. Every key
 /// goes to the chat's navigation engine; none leaks into the prompt.
@@ -99,11 +101,7 @@ pub(crate) fn handle_normal_scroll_keys(tui: &mut Tui, key: event::KeyEvent) -> 
             tui.chat_area.half_page_down();
         }
         event::KeyCode::Char('a') => {
-            if tui.current_view == View::AgentActionPopup {
-                tui.current_view = View::Normal;
-            } else if !tui.agent_action_buffer.is_empty() {
-                tui.current_view = View::AgentActionPopup;
-            }
+            tui.toggle_window(PaneKind::Actions, ActionsPane::default);
         }
         _ => return None,
     }
@@ -120,26 +118,13 @@ pub(crate) fn handle_error_state_keys(tui: &mut Tui, key: event::KeyEvent) -> Op
     match key.code {
         event::KeyCode::Char('d') => {
             if let CallStatus::Error(ref err_msg) = tui.header.data.status {
-                tui.current_view = View::Secondary(
-                    "Debugging Failed Call".to_string(),
-                    err_msg.clone(),
-                );
+                let text = err_msg.clone();
+                tui.open_window(TextPane::text("Debugging Failed Call", &text));
             }
         }
         event::KeyCode::Esc => {
             tui.header.data.status = CallStatus::Idle;
             tui.thinking_bar.end_request();
-        }
-        _ => return None,
-    }
-    Some(Ok(false))
-}
-
-pub(crate) fn handle_secondary_view_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    if !matches!(tui.current_view, View::Secondary(_, _)) { return None; }
-    match key.code {
-        event::KeyCode::Esc | event::KeyCode::Enter => {
-            tui.current_view = View::Normal;
         }
         _ => return None,
     }
@@ -160,77 +145,14 @@ pub(crate) fn handle_quit_confirm_keys(tui: &mut Tui, key: event::KeyEvent) -> O
     Some(Ok(false))
 }
 
-pub(crate) fn handle_agent_popup_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    if tui.current_view != View::AgentActionPopup { return None; }
-    if matches!(key.code, event::KeyCode::Esc | event::KeyCode::Char('q') | event::KeyCode::Char('a')) {
-        tui.current_view = View::Normal;
-    }
-    Some(Ok(false))
-}
-
-/// `T` (Normal mode) toggles the activity panel; inside it j/k scroll the
-/// timeline and Esc / q / T close it.
+/// `T` (Normal mode, no popup) opens the activity window; inside it, `T`
+/// closes it again (see `window::panes::ActivityPane`).
 pub(crate) fn handle_activity_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
     let is_t = key.code == event::KeyCode::Char('T')
         && !key.modifiers.intersects(event::KeyModifiers::CONTROL | event::KeyModifiers::ALT);
-    if tui.current_view == View::Activity {
-        match key.code {
-            event::KeyCode::Esc | event::KeyCode::Char('q') => tui.current_view = View::Normal,
-            _ if is_t => tui.current_view = View::Normal,
-            event::KeyCode::Char('k') | event::KeyCode::Up => tui.activity.scroll_by(1),
-            event::KeyCode::Char('j') | event::KeyCode::Down => tui.activity.scroll_by(-1),
-            event::KeyCode::PageUp => tui.activity.scroll_by(10),
-            event::KeyCode::PageDown => tui.activity.scroll_by(-10),
-            event::KeyCode::Char('G') | event::KeyCode::End => tui.activity.scroll = 0,
-            _ => {}
-        }
-        return Some(Ok(false));
-    }
     if is_t && tui.current_view == View::Normal && tui.input_area.input_mode() == TuiMode::Normal {
-        tui.activity.scroll = 0;
-        tui.current_view = View::Activity;
+        tui.open_window(ActivityPane::default());
         return Some(Ok(false));
     }
     None
-}
-
-/// Handle scroll keys (j/k/↑/↓/PgUp/PgDn/g/G) and Esc for scrollable popup
-/// views (Help, Secondary, Shell). Returns Some if the key was consumed.
-pub(crate) fn handle_popup_scroll_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    let is_scrollable = matches!(
-        tui.current_view,
-        View::Help | View::Secondary(_, _) | View::Shell(_) | View::Explanation
-    );
-    if !is_scrollable { return None; }
-
-    // Esc closes any scrollable popup
-    if key.code == event::KeyCode::Esc {
-        tui.current_view = View::Normal;
-        tui.popup_scroll = 0;
-        return Some(Ok(false));
-    }
-
-    // Visible rows as measured by the last render of the popup.
-    let visible = (tui.popup_rows as usize).max(1);
-
-    // Estimate total lines from the content (best effort)
-    let total = match &tui.current_view {
-        View::Help => Tui::get_help_text().lines().count(),
-        View::Secondary(_, content) | View::Shell(content) => content.lines().count(),
-        View::Explanation => tui.explanation_buffer.lines().count(),
-        _ => 0,
-    };
-
-    let consumed = crate::components::popup::ScrollableContent::handle_key(
-        &mut tui.popup_scroll,
-        key.code,
-        visible,
-        total,
-    );
-
-    if consumed {
-        Some(Ok(false))
-    } else {
-        None
-    }
 }

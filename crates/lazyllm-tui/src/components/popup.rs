@@ -12,7 +12,6 @@ use ratatui::{
     text::{Line, Span},
     widgets::{
         Block, BorderType, Borders, Clear, HighlightSpacing, List, ListItem, ListState, Paragraph,
-        Wrap,
     },
 };
 
@@ -192,60 +191,6 @@ impl<'a> PopupFrame<'a> {
             ..inner
         }
     }
-}
-
-/// Scrollable text content for popups that may overflow (Help, Secondary, Shell).
-pub struct ScrollableContent {
-    pub offset: usize,
-}
-
-impl ScrollableContent {
-    pub fn new() -> Self {
-        Self { offset: 0 }
-    }
-
-    pub fn reset(&mut self) {
-        self.offset = 0;
-    }
-
-    /// Render wrapped text at the current scroll offset.
-    pub fn render(f: &mut Frame, area: Rect, content: &str, offset: usize, theme: &Theme) {
-        let paragraph = Paragraph::new(content)
-            .scroll((offset.min(u16::MAX as usize) as u16, 0))
-            .wrap(Wrap { trim: false })
-            .style(style::base(theme));
-        f.render_widget(paragraph, area);
-    }
-
-    /// Handle a key for scrolling. Returns `true` if the key was consumed.
-    pub fn handle_key(offset: &mut usize, code: crossterm::event::KeyCode, visible: usize, total: usize) -> bool {
-        use crossterm::event::KeyCode;
-        match code {
-            KeyCode::Down | KeyCode::Char('j') => {
-                if *offset + visible < total { *offset += 1; }
-                true
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                if *offset > 0 { *offset -= 1; }
-                true
-            }
-            KeyCode::PageDown => {
-                *offset = (*offset + visible).min(total.saturating_sub(visible));
-                true
-            }
-            KeyCode::PageUp => {
-                *offset = offset.saturating_sub(visible);
-                true
-            }
-            KeyCode::Char('g') => { *offset = 0; true }
-            KeyCode::Char('G') => { *offset = total.saturating_sub(visible); true }
-            _ => false,
-        }
-    }
-}
-
-impl Default for ScrollableContent {
-    fn default() -> Self { Self::new() }
 }
 
 /// Selectable list used by every picker/menu: same cursor glyph, same
