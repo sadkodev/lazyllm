@@ -60,6 +60,11 @@ pub struct PromptBuilderDeps<'a> {
     pub embedder: &'a OllamaEmbedder,
 }
 
+/// Repo map size in the system prompt (~2.5K tokens with a large context,
+/// ~500 otherwise).
+const REPO_MAP_LARGE_CHARS: usize = 8_000;
+const REPO_MAP_SMALL_CHARS: usize = 1_500;
+
 /// System prompt of CHAT mode (no tools).
 const CHAT_IDENTITY: &str = "# Identity\nYou are lazyllm, an assistant in the user's terminal.\n\n\
 ## MODE: CHAT\nNo tools are available in this mode: you cannot read or change files or run commands.\n\
@@ -146,6 +151,7 @@ impl ConversationPromptBuilder {
             let env_state = crate::security::system_info::SystemInfo::get_full_environment();
             let pwd = std::env::current_dir().map_or_else(|_| deps.root_path.to_string_lossy().to_string(), |p| p.to_string_lossy().to_string());
             system_content.push_str(&format!("\n## ENV\nPWD: {pwd}\n{env_state}\n"));
+            // No repo map: small models get a deliberately compact prompt.
         } else {
             system_content.push_str(
                 "# Identity\nYou are lazyllm, an autonomous coding agent. You execute tasks end-to-end without asking for confirmation at every step.\n\n\
@@ -160,7 +166,7 @@ impl ConversationPromptBuilder {
                  - read_file for reading files. Never use cat/head/less via shell.\n\
                  - write_file / replace_in_file for edits.\n\
                  - Only call tools that are listed in your available tools. If a tool name is not in your tool list, it does NOT exist.\n\n\
-                 # Explore First\nBefore searching or editing, use shell_command to run: tree -I 'node_modules|.git|dist|target' -L 3\n\
+                 # Explore First\nThe REPO MAP below lists the project's files and public symbols: locate code there instead of running tree/ls. Without a map, first run: tree -I 'node_modules|.git|dist|target' -L 3\n\
                  Never guess file locations: list the directory before reading a path you have not seen. Skip dist/, build/, target/.\n\n\
                  # Iteration\n- Take as many tool calls as needed. Don't artificially limit yourself.\n\
                  - If a tool fails, try a different approach. Don't repeat the same call 3 times.\n\
@@ -173,6 +179,8 @@ impl ConversationPromptBuilder {
             if context_limit >= 8192 {
                 self.prompt_blocks.ground_truth(&mut system_content);
             }
+            let map_budget = if context_limit >= 32_768 { REPO_MAP_LARGE_CHARS } else { REPO_MAP_SMALL_CHARS };
+            self.prompt_blocks.repo_map(&mut system_content, map_budget);
             self.prompt_blocks.agent_role(&mut system_content, deps.active_agent);
             self.prompt_blocks.skills(&mut system_content);
             self.prompt_blocks.mode(&mut system_content, agent_mode);

@@ -6,12 +6,14 @@ pub struct PromptBlocks {
     master_prompt: Option<String>,
     root_path: PathBuf,
     skills_listing: Option<String>,
+    /// Built on first use and then fixed for the session (see `repo_map`).
+    repo_map: std::sync::OnceLock<String>,
 }
 
 impl PromptBlocks {
     #[must_use]
     pub fn new(master_prompt: Option<String>, root_path: PathBuf) -> Self {
-        Self { master_prompt, root_path, skills_listing: None }
+        Self { master_prompt, root_path, skills_listing: None, repo_map: std::sync::OnceLock::new() }
     }
 
     pub fn set_master_prompt(&mut self, prompt: String) {
@@ -49,6 +51,19 @@ impl PromptBlocks {
         buf.push('\n');
         buf.push_str(&env_state);
         buf.push_str("\n\n");
+    }
+
+    /// The project's files and public symbols, so the model locates code
+    /// without `tree`/`ls` calls. Built once (with the first `budget`) and
+    /// reused unchanged: it is part of the cached system prompt.
+    pub fn repo_map(&self, buf: &mut String, budget: usize) {
+        let map = self.repo_map.get_or_init(|| crate::repo_map::build(&self.root_path, budget));
+        if map.is_empty() {
+            return;
+        }
+        buf.push_str("## REPO MAP\nFiles and public symbols when the session started (files created later are not listed). Use it to find code instead of running tree/ls/find; read_file to see it.\n");
+        buf.push_str(map);
+        buf.push('\n');
     }
 
     pub fn agent_role(&self, buf: &mut String, active_agent: Option<&Agent>) {

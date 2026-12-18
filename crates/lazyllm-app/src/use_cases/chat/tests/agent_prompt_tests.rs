@@ -146,3 +146,18 @@ async fn chat_mode_gets_a_short_tool_free_system_prompt() {
     assert!(plan_sys.contains("PLAN"), "{plan_sys}");
     assert!(chat_sys.len() * 2 < plan_sys.len(), "chat {} vs plan {}", chat_sys.len(), plan_sys.len());
 }
+
+/// Larger models get the repo map in the coding modes, identical on every
+/// turn (it is part of the cached system prompt); CHAT does not.
+#[tokio::test]
+async fn coding_modes_carry_a_stable_repo_map() {
+    let (svc, mut chat) = build_test_service("llama-70b-cloud");
+    let (first, _) = svc.build_conversation_messages(&chat, AgentMode::Plan).await.unwrap();
+    assert!(first[0].content.contains("## REPO MAP"), "{}", &first[0].content[..300]);
+    assert!(first[0].content.contains("src/repo_map.rs"));
+    chat.add_message(MessageRole::User, "next turn").unwrap();
+    let (second, _) = svc.build_conversation_messages(&chat, AgentMode::Plan).await.unwrap();
+    assert_eq!(first[0].content, second[0].content, "system prompt must not change between turns");
+    let (chat_msgs, _) = svc.build_conversation_messages(&chat, AgentMode::None).await.unwrap();
+    assert!(!chat_msgs[0].content.contains("REPO MAP"));
+}
