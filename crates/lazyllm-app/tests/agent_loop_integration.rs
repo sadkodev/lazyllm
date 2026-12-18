@@ -292,38 +292,9 @@ async fn test_work_compaction_truncates_old_tool_results() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Test 5: force_summary truncation logic (Fix 7)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_force_summary_truncation() {
-    // Build 30 messages: 1 system + 29 user
-    let messages: Vec<LlmMessage> = (0..30)
-        .map(|i| {
-            if i == 0 {
-                system_msg("System prompt")
-            } else {
-                user_msg(&format!("Message {}", i))
-            }
-        })
-        .collect();
-
-    // Apply the same truncation logic as force_summary
-    let truncated: Vec<LlmMessage> = if messages.len() > 10 {
-        let system = messages.iter().take(1).cloned().collect::<Vec<_>>();
-        let recent = messages.iter().skip(messages.len() - 8).cloned().collect::<Vec<_>>();
-        system.into_iter().chain(recent).collect()
-    } else {
-        messages.to_vec()
-    };
-
-    assert_eq!(truncated.len(), 9, "should have 1 system + 8 recent = 9 messages");
-    assert_eq!(truncated[0].role, MessageRole::System, "first message should be System");
-    assert_eq!(truncated[0].content, "System prompt");
-    assert_eq!(truncated[8].content, "Message 29", "last message should be #29");
-    assert_eq!(truncated[1].content, "Message 22", "second message should be #22");
-}
+// Test 5 (force_summary truncation) was removed: the forced answer now
+// extends the last request instead of truncating it; see
+// `the_forced_final_answer_extends_the_last_request` in harness_protocol.rs.
 
 // ---------------------------------------------------------------------------
 // Test 6: Plan→Build transition detection (Fix 6)

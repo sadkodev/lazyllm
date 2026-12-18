@@ -109,6 +109,12 @@ fn compact_threshold_chars(context_limit_tokens: usize) -> usize {
     (context_limit_tokens.max(4096) * 4 / 3).max(12_000)
 }
 
+/// Size of this turn's messages (chars) above which the oldest are replaced
+/// by a model-written summary: ~60% of the context window.
+fn summarize_threshold_chars(context_limit_tokens: usize) -> usize {
+    context_limit_tokens.max(4096) * 4 * 6 / 10
+}
+
 /// Repeated-call warnings tolerated in one run before the loop is stopped.
 const MAX_LOOP_STRIKES: usize = 3;
 
@@ -367,6 +373,7 @@ impl AgentLoop {
             profile.name, profile.tier, policy.thinking, policy.max_parallel_tools, delegation, policy.tool_result_max_chars
         );
         let compact_threshold = compact_threshold_chars(provider.get_context_limit());
+        let summarize_threshold = summarize_threshold_chars(provider.get_context_limit());
         // Set when a thinking response came back empty: answer without it.
         let mut thinking_disabled = false;
 
@@ -569,7 +576,7 @@ impl AgentLoop {
                         "token budget exhausted ({spent} > {budget}) — forcing a final summary"
                     )))).await;
                     final_content = format!("[BudgetExceeded] Token budget exhausted ({spent} > {budget}). Forcing final summary.");
-                    if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
+                    if let Ok(summary) = Self::force_summary(provider, Self::request_messages(chat_history, work, &operating_hint), &tool_definitions, policy.thinking && !thinking_disabled, event_tx).await { final_content = summary; }
                     // Leave through the common exit so the UI gets its
                     // end-of-response event (returning here left it waiting).
                     terminated_reason = Some("BudgetExceeded".to_string());
@@ -645,7 +652,7 @@ impl AgentLoop {
                     // After 2 corrections, accept that this model can't use tools
                     // and let it summarize. Better to give a text answer than loop.
                     info!("AGENT_LOOP | text simulation persists after 2 corrections, accepting summary");
-                    if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
+                    if let Ok(summary) = Self::force_summary(provider, Self::request_messages(chat_history, work, &operating_hint), &tool_definitions, policy.thinking && !thinking_disabled, event_tx).await { final_content = summary; }
                     break;
                 } else {
                     // Sub-fix A: when the model responds with text but no tool calls
@@ -739,7 +746,7 @@ impl AgentLoop {
                         "PLAN mode exploration limit ({} model calls) — answering with what was read",
                         policy.plan_explore_calls
                     )))).await;
-                    if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
+                    if let Ok(summary) = Self::force_summary(provider, Self::request_messages(chat_history, work, &operating_hint), &tool_definitions, policy.thinking && !thinking_disabled, event_tx).await { final_content = summary; }
                     break;
                 }
             }
@@ -775,7 +782,7 @@ impl AgentLoop {
             if tool_budget_exceeded {
                 warn!("AGENT_LOOP_TOOL_BUDGET | per-turn tool execution limit reached at iteration={}, forcing final answer", iteration);
                 terminated_reason = Some("ToolBudgetExceeded".to_string());
-                if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
+                if let Ok(summary) = Self::force_summary(provider, Self::request_messages(chat_history, work, &operating_hint), &tool_definitions, policy.thinking && !thinking_disabled, event_tx).await { final_content = summary; }
                 break;
             }
 
@@ -785,12 +792,12 @@ impl AgentLoop {
             if strikes >= MAX_LOOP_STRIKES {
                 warn!("AGENT_LOOP_STUCK | {} loop strikes at iteration={}, forcing final answer", strikes, iteration);
                 terminated_reason = Some("LoopDetected".to_string());
-                if let Ok(summary) = Self::force_summary(provider, &chat_history.iter().chain(work.iter()).cloned().collect::<Vec<_>>(), event_tx).await { final_content = summary; }
+                if let Ok(summary) = Self::force_summary(provider, Self::request_messages(chat_history, work, &operating_hint), &tool_definitions, policy.thinking && !thinking_disabled, event_tx).await { final_content = summary; }
                 break;
             }
 
             // Compact history if it has grown too large (Riesgo #6).
-            self.compact_history_if_needed(work, provider, event_tx).await;
+            self.compact_history_if_needed(work, provider, event_tx, summarize_threshold).await;
 
             // If we hit the absolute iteration ceiling, accept whatever content
             // we have. The user can ask the model to continue if needed.
@@ -1555,13 +1562,19 @@ impl AgentLoop {
         work: &mut Vec<LlmMessage>,
         provider: &dyn LlmProvider,
         _event_tx: &mpsc::Sender<AppEvent>,
+        threshold_chars: usize,
     ) {
         const COMPACT_THRESHOLD: usize = 20;
         const KEEP_RECENT: usize = 8;
 
-        if work.len() <= COMPACT_THRESHOLD {
+        // An extra model call that also rewrites the start of the turn (no
+        // prompt cache after it): only when the turn really nears the
+        // context window, not merely after 20 messages.
+        let total: usize = work.iter().map(|m| m.content.len()).sum();
+        if work.len() <= COMPACT_THRESHOLD || total <= threshold_chars {
             return;
         }
+        info!("AGENT_SUMMARIZE_WORK | msgs={} | chars={total} | threshold={threshold_chars}", work.len());
 
         // Never split an assistant tool_call message from its Tool results:
         // move the cut back until the kept tail does not start with a Tool
@@ -1655,63 +1668,71 @@ impl AgentLoop {
               work.len(), summary_content.len());
     }
 
+    /// Asks for the final answer without more tool calls.
+    ///
+    /// `messages` must be exactly what the loop last sent (`request_messages`)
+    /// and the tool list and thinking flag the same: the request then only
+    /// appends one message, so the runtime serves the rest from its prompt
+    /// cache, and the model answers with everything it explored. (It used to
+    /// rebuild a shorter list without tools: a full reprocess that also hid
+    /// most of what had been read.)
     async fn force_summary(
         provider: &dyn LlmProvider,
-        messages: &[LlmMessage],
+        mut messages: Vec<LlmMessage>,
+        tools: &[ToolDefinition],
+        thinking: bool,
         event_tx: &mpsc::Sender<AppEvent>,
     ) -> Result<String, LlmError> {
-        // Fix 7: Truncate to system prompt + last 8 messages to avoid
-        // re-sending the entire accumulated context (which can be 20K+ chars).
-        let summary_messages: Vec<LlmMessage> = if messages.len() > 10 {
-            let system = messages.iter().take(1).cloned().collect::<Vec<_>>();
-            let recent = messages.iter().skip(messages.len() - 8).cloned().collect::<Vec<_>>();
-            system.into_iter().chain(recent).collect()
-        } else {
-            messages.to_vec()
-        };
-
-        let mut summary_messages = summary_messages;
-        summary_messages.push(LlmMessage {
+        messages.push(LlmMessage {
             role: MessageRole::User,
-            content: "Summarize what you've found so far. Do not use any more tools — provide your final answer now.".to_string(),
+            content: "Stop exploring: do not call any more tools. Give your final answer now from what you have found so far.".to_string(),
             tool_call_id: None,
             tool_name: None,
             tool_calls: None,
         });
+        info!("AGENT_FINAL_ANSWER | msgs={} | tools={}", messages.len(), tools.len());
 
-        let request = LlmRequest {
-            messages: summary_messages,
+        let mut request = LlmRequest {
+            messages,
             max_tokens: 4096,
-            temperature: 0.5,
-            tools: None,
-            tool_choice: None,
-        thinking: true,
+            temperature: 0.3,
+            tools: if tools.is_empty() { None } else { Some(tools.to_vec()) },
+            tool_choice: Some("none".to_string()),
+            thinking,
         };
 
-        let stream = provider.generate_response_stream(&request).await?;
-        let mut content = String::new();
-        let mut stream = Box::pin(stream);
-
-        while let Some(chunk_result) = stream.next().await {
-            match chunk_result {
-                Ok(chunk) => {
-                    if !chunk.content.is_empty() {
-                        content.push_str(&chunk.content);
-                        let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content)).await;
+        // Runtimes that ignore tool_choice may still answer with a tool call
+        // and no text: then ask once more with no tools declared.
+        for attempt in 0..2 {
+            let stream = provider.generate_response_stream(&request).await?;
+            let mut content = String::new();
+            let mut stream = Box::pin(stream);
+            while let Some(chunk_result) = stream.next().await {
+                match chunk_result {
+                    Ok(chunk) => {
+                        if !chunk.content.is_empty() {
+                            content.push_str(&chunk.content);
+                            let _ = event_tx.send(AppEvent::LlmResponseChunk(chunk.content)).await;
+                        }
+                    }
+                    Err(e) => {
+                        warn!("AGENT_LOOP_SUMMARY_ERR | error={}", e);
+                        break;
                     }
                 }
-                Err(e) => {
-                    warn!("AGENT_LOOP_SUMMARY_ERR | error={}", e);
-                    break;
-                }
+            }
+            if !content.trim().is_empty() {
+                return Ok(content);
+            }
+            if attempt == 0 && request.tools.is_some() {
+                warn!("AGENT_FINAL_ANSWER | empty with tools declared, retrying without them");
+                request.tools = None;
+                request.tool_choice = None;
+            } else {
+                break;
             }
         }
-
-        if content.is_empty() {
-            Err(LlmError::Provider("Summary produced empty content".to_string()))
-        } else {
-            Ok(content)
-        }
+        Err(LlmError::Provider("Summary produced empty content".to_string()))
     }
 }
 

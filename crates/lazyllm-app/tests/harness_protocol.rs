@@ -597,3 +597,61 @@ async fn refused_calls_do_not_spend_the_plan_budget() {
     assert_eq!(reads, 5, "all real reads ran: {:#?}", result.messages.iter().map(|m| &m.content).collect::<Vec<_>>());
     assert!(result.content.contains("plan done"), "{}", result.content);
 }
+
+/// When a limit forces the final answer, the request repeats the last one
+/// exactly (same messages, operating hint, tools and thinking flag) plus one
+/// instruction, so the runtime serves it from its prompt cache and the model
+/// still sees everything it explored.
+#[tokio::test]
+async fn the_forced_final_answer_extends_the_last_request() {
+    use lazyllm_core::prompt_reuse::PrefixMeter;
+    use mock_tool::MockTool;
+
+    // Small tier: PLAN may spend 5 calls exploring; the 6th forces the answer.
+    let mut responses: Vec<_> = (0..6)
+        .map(|i| response_with_tool("", "read_file", json!({"file": format!("f{i}")})))
+        .collect();
+    responses.push(response_text_only("final answer"));
+    let provider = MockProvider::new(responses);
+    let exec = executor(vec![Arc::new(MockTool::new("read_file", &"source line\n".repeat(50)))]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+    let history = vec![msg(MessageRole::System, "sys"), msg(MessageRole::User, "plan it")];
+    let mut work = Vec::new();
+    let allowed = Some(vec!["read_file".to_string()]);
+    let profile = lazyllm_core::model_profile::ModelProfile::from_metadata("small:1b", Some("1.0B"), None);
+    let result = AgentLoop::new()
+        .with_profile(profile)
+        .run(&provider, &exec, &history, &mut work, &defs(&["read_file"]), &allowed, &tx, None, AgentMode::Plan)
+        .await
+        .unwrap();
+    assert_eq!(result.content, "final answer");
+
+    let requests = provider.captured_requests.lock().unwrap().clone();
+    let (last_loop, final_req) = (&requests[requests.len() - 2], &requests[requests.len() - 1]);
+    let mut meter = PrefixMeter::default();
+    meter.measure("m", &last_loop.messages);
+    let reuse = meter.measure("m", &final_req.messages).unwrap();
+    assert_eq!(reuse.changed_at, None, "the final request must only append: {reuse:?}");
+    assert_eq!(final_req.tools, last_loop.tools, "same tools declared (they are part of the cached prefix)");
+    assert_eq!(final_req.thinking, last_loop.thinking);
+    assert_eq!(final_req.tool_choice.as_deref(), Some("none"));
+}
+
+/// A long turn in a large context does not pay an extra model call to
+/// summarise itself (it used to after 20 messages, whatever the context).
+#[tokio::test]
+async fn long_turns_in_a_large_context_make_no_summary_call() {
+    let calls = 14;
+    let mut responses: Vec<_> = (0..calls)
+        .map(|i| response_with_tool("", "read_file", json!({"file": format!("f{i}.txt")})))
+        .collect();
+    responses.push(response_text_only("done"));
+    let provider = MockProvider::new(responses).with_context_limit(131_072);
+    let exec = executor(vec![Arc::new(EchoTool::new("read_file"))]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
+
+    let result = run(AgentLoop::new().with_max_iterations(30), &provider, &exec, &["read_file"], None, &tx).await;
+
+    assert!(result.content.contains("done"), "{}", result.content);
+    assert_eq!(provider.call_count(), calls + 1, "one model call per step, no summary call");
+}
