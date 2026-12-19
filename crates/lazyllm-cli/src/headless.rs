@@ -508,12 +508,24 @@ async fn run_one_shot(
     }
 
     let started = std::time::Instant::now();
-    let result = {
+    let (result, journal) = {
         let mut guard = chat_service.lock().await;
-        guard.run_agent_loop(prompt, event_tx.clone(), mode, None).await
+        let result = guard.run_agent_loop(prompt, event_tx.clone(), mode, None).await;
+        (result, guard.journal())
     };
     drop(event_tx);
     let _ = consumer.await;
+
+    // This run's journal events (a persistent journal also holds earlier
+    // runs of the session).
+    let events = journal.since(lazyllm_core::journal::Cursor::default()).events;
+    let last_run = events.iter().rev().find_map(|e| match e.kind {
+        lazyllm_core::journal::EventKind::RunStarted { run, .. } => Some(run),
+        _ => None,
+    });
+    for event in events.iter().filter(|e| Some(e.kind.run()) == last_run) {
+        record(json!({ "type": "journal", "event": &**event }));
+    }
 
     let ok = match &result {
         Ok(r) => {

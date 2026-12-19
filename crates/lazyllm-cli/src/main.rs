@@ -82,6 +82,16 @@ fn setup_panic_hook() {
     }));
 }
 
+/// `~/.config/lazyllm/workspaces/<workspace>/journal`.
+fn journal_dir() -> PathBuf {
+    let mut ws = WorkspaceState::load_or_default();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).to_string_lossy().to_string();
+    let name = ws.activate_or_register_current_dir(&cwd);
+    WorkspaceState::db_path_for(&name)
+        .parent()
+        .map_or_else(|| PathBuf::from("journal"), |p| p.join("journal"))
+}
+
 #[allow(dead_code)]
 fn build_session_manager(config: &lazyllm_core::config::GlobalConfig) -> Option<SessionManager> {
     let mut ws = WorkspaceState::load_or_default();
@@ -189,6 +199,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     );
     chat_service_instance.set_tool_permissions(tool_permissions.clone());
+    // Session journal next to the workspace's sessions.db, one file per
+    // session; `--isolated` keeps it in memory.
+    if !cli.isolated {
+        chat_service_instance.set_journal(Arc::new(lazyllm_core::journal::Journal::persistent(journal_dir())));
+    }
 
     // ── Background LLM Sidecar ─────────────────────────────────────────
     let (bg_tx, bg_rx) = tokio::sync::mpsc::channel::<BgTask>(100);

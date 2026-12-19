@@ -20,7 +20,9 @@
 //! # Adding a window
 //!
 //! 1. Put its data where producers can append to it (a `LineBuffer` field
-//!    of `Tui`, or later the session journal) and expose it in [`PaneCx`].
+//!    of `Tui`) and expose it in [`PaneCx`] — or read the session journal
+//!    (`PaneCx::journal`), which already has every run, tool call and file
+//!    change with exact hunks.
 //! 2. Implement [`Pane`]: describe its sections with [`sections::SectionSpec`],
 //!    hand each one its [`lines::LineSource`], delegate keys to
 //!    [`sections::Sections::handle`].
@@ -29,6 +31,7 @@
 // Small accessors and builders: `#[must_use]` on each would be noise.
 #![allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
 
+pub mod icons;
 pub mod keymap;
 pub mod lines;
 pub mod panes;
@@ -64,6 +67,7 @@ pub enum Outcome {
 pub enum PaneKind {
     Activity,
     Actions,
+    Changes,
     Help,
     Explanation,
     Shell,
@@ -75,8 +79,12 @@ pub enum PaneKind {
 pub struct PaneCx<'a> {
     pub theme: &'a Theme,
     pub activity: &'a ActivityLog,
-    pub actions: &'a LineBuffer,
+    pub actions: &'a panes::ActionLog,
     pub explanation: &'a LineBuffer,
+    /// Session journal (runs, tool calls, file changes). Keep a
+    /// `journal::Cursor` in the pane and read new events with
+    /// `Journal::since` when rendering: never copy the history.
+    pub journal: Option<&'a lazyllm_core::journal::Journal>,
 }
 
 pub trait Pane: Send {
@@ -87,6 +95,11 @@ pub trait Pane: Send {
     /// so it needs redraws on ticks.
     fn is_live(&self, _cx: &PaneCx<'_>) -> bool {
         false
+    }
+    /// The window covers whatever is under it, so windows below need not be
+    /// drawn.
+    fn is_opaque(&self) -> bool {
+        true
     }
 }
 
@@ -127,9 +140,11 @@ impl Windows {
         self.stack.retain(|p| p.kind() != kind);
     }
 
-    /// Draw every window, bottom to top.
+    /// Draw the visible windows, bottom to top: from the topmost opaque
+    /// one up (what is under it would be painted over anyway).
     pub fn render(&mut self, f: &mut Frame, region: Rect, cx: &PaneCx<'_>) {
-        for pane in &mut self.stack {
+        let from = self.stack.iter().rposition(|p| p.is_opaque()).unwrap_or(0);
+        for pane in &mut self.stack[from..] {
             pane.render(f, region, cx);
         }
     }

@@ -86,7 +86,7 @@ pub struct Tui {
     pub(crate) pending_permission_tx: Option<tokio::sync::oneshot::Sender<PermissionResponse>>,
     pub(crate) permission_bar: Option<PermissionBar>,
     /// Tool results of the session, shown by the actions window (`a`).
-    pub(crate) agent_actions: crate::window::lines::LineBuffer,
+    pub(crate) agent_actions: crate::window::panes::ActionLog,
     /// Open content windows (activity, actions, help, …).
     pub(crate) windows: crate::window::Windows,
     pub(crate) pending_messages: std::collections::VecDeque<String>,
@@ -112,6 +112,8 @@ pub struct Tui {
     pub(crate) yank_register: String,
     /// One-shot status message (e.g. "3 lines yanked").
     pub(crate) notice: Option<String>,
+    /// Session journal from the chat port (history, diffs).
+    pub(crate) journal: Option<Arc<lazyllm_core::journal::Journal>>,
 }
 
 /// Borrow the data windows read (`window::PaneCx`) from a `Tui`, field by
@@ -123,6 +125,7 @@ macro_rules! pane_cx {
             activity: &$tui.activity,
             actions: &$tui.agent_actions,
             explanation: &$tui.explanation_buffer,
+            journal: $tui.journal.as_deref(),
         }
     };
 }
@@ -210,6 +213,7 @@ impl Tui {
 
         let agent_status = AgentStatus::new(theme.clone());
         let session_ctrl = SessionController::new(session_port.clone());
+        let journal = chat_port.journal();
         let commands_ctrl = CommandsController::new(chat_port.clone());
         let model_ctrl = ModelController::new(chat_port.clone());
 
@@ -292,7 +296,7 @@ impl Tui {
                     .join("lazyllm.toml"),
             ),
             pending_tool_input: None,
-            agent_actions: crate::window::lines::LineBuffer::default(),
+            agent_actions: crate::window::panes::ActionLog::default(),
             windows: crate::window::Windows::default(),
             pending_messages: std::collections::VecDeque::new(),
             agent_status,
@@ -309,6 +313,7 @@ impl Tui {
             cancel_armed_at: None,
             yank_register: String::new(),
             notice: None,
+            journal,
         })
     }
     fn load_master_prompt() -> String {
@@ -969,7 +974,10 @@ Normal Mode (Esc):
      Esc in Insert mode or in a popup never cancels)
   T: Activity — what the current request is doing (model calls,
      reasoning, tool calls, silence and whether Ollama still answers)
-  a: Agent actions — every tool result of the session, with diffs
+  a: Agent actions — one line per tool call; Enter unfolds its output
+     and diff, + / - unfold / fold all
+  C: Changes — every file changed this session: list | diff, with line
+     numbers. J/K or ]f [f file · n/N or ]c [c hunk · Enter list → diff
 
 Windows (Activity, Actions, Help, tool output) — all work the same:
   Move      j k ↓ ↑ · Ctrl+d Ctrl+u half page · PgDn PgUp · g G

@@ -137,6 +137,11 @@ pub enum Check {
         expect_exit: i32,
     },
     MaxSeconds { n: u64 },
+    /// The session journal recorded a change to `path`, matching what is on
+    /// disk now (lines added/removed agree with the fixture vs the result).
+    JournalRecorded { path: String },
+    /// The session journal recorded no file change at all.
+    JournalNoChanges,
 }
 
 fn one() -> usize {
@@ -157,6 +162,8 @@ impl Check {
             Self::FileExists { path } => format!("file_exists {path}"),
             Self::FileAbsent { path } => format!("file_absent {path}"),
             Self::FileUnchanged { path } => format!("file_unchanged {path}"),
+            Self::JournalRecorded { path } => format!("journal_recorded {path}"),
+            Self::JournalNoChanges => "journal_no_changes".into(),
             Self::ToolUsed { name, min } => format!("tool_used {name} ≥{min}"),
             Self::ToolNotUsed { name } => format!("tool_not_used {name}"),
             Self::MaxToolCalls { n } => format!("max_tool_calls {n}"),

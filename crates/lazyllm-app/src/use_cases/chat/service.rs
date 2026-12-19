@@ -40,6 +40,9 @@ pub struct ChatService {
     pub(crate) rag: crate::use_cases::chat::rag_service::RagService,
     /// Prompt-cache reuse between consecutive model requests (all turns).
     pub(crate) prefix_meter: Arc<std::sync::Mutex<lazyllm_core::prompt_reuse::PrefixMeter>>,
+    /// Session journal (runs, tool calls, file changes). In memory unless
+    /// `set_journal` gives a persistent one.
+    pub(crate) journal: Arc<lazyllm_core::journal::Journal>,
 }
 
 impl ChatService {
@@ -66,7 +69,19 @@ impl ChatService {
             last_system_prompt_tokens: 0,
             rag: crate::use_cases::chat::rag_service::RagService::new(),
             prefix_meter: Arc::default(),
+            journal: Arc::new(lazyllm_core::journal::Journal::in_memory()),
         }
+    }
+
+    /// Use `journal` for this service's runs (e.g. a persistent one).
+    pub fn set_journal(&mut self, journal: Arc<lazyllm_core::journal::Journal>) {
+        self.journal = journal;
+    }
+
+    /// The session journal, to read history from.
+    #[must_use]
+    pub fn journal(&self) -> Arc<lazyllm_core::journal::Journal> {
+        Arc::clone(&self.journal)
     }
 
     pub fn set_secondary_model(&mut self, model: Model) { self.llm.set_secondary_model(model); }

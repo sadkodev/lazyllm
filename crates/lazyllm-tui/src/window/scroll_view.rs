@@ -71,6 +71,19 @@ impl ScrollView {
         (self.clamped_cursor(src) - src.start() + 1, total)
     }
 
+    /// Index of the cursor line in `src`.
+    pub fn cursor(&self, src: &(impl LineSource + ?Sized)) -> usize {
+        self.clamped_cursor(src)
+    }
+
+    /// Put the cursor on line `idx` (jumps, folding): stops following and
+    /// drops any selection.
+    pub fn set_cursor(&mut self, idx: usize) {
+        self.cursor = idx;
+        self.follow = false;
+        self.anchor = None;
+    }
+
     fn clamped_cursor(&self, src: &(impl LineSource + ?Sized)) -> usize {
         if src.is_empty() {
             return src.start();

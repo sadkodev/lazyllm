@@ -1,6 +1,7 @@
-//! Windows split into stacked sections (e.g. Activity: summary, timeline,
-//! reasoning). Handles focus, zoom and the section title rows, and turns
-//! keys into an [`Outcome`] so every split window behaves the same.
+//! Windows split into sections, stacked (Activity: summary, timeline,
+//! reasoning) or side by side (Changes: file list | diff). Handles focus,
+//! zoom, title rows and column separators, and turns keys into an
+//! [`Outcome`] so every split window behaves the same.
 
 use lazyllm_core::theme::Theme;
 use ratatui::{
@@ -41,6 +42,7 @@ pub struct Sections {
     views: Vec<ScrollView>,
     focus: usize,
     zoomed: bool,
+    direction: Direction,
 }
 
 impl Sections {
@@ -48,7 +50,24 @@ impl Sections {
     /// If `views` is empty.
     pub fn new(views: Vec<ScrollView>) -> Self {
         assert!(!views.is_empty(), "a window has at least one section");
-        Self { views, focus: 0, zoomed: false }
+        Self { views, focus: 0, zoomed: false, direction: Direction::Vertical }
+    }
+
+    /// Lay sections out side by side (left to right) instead of stacked.
+    pub fn horizontal(mut self) -> Self {
+        self.direction = Direction::Horizontal;
+        self
+    }
+
+    /// Focus section `idx` (e.g. jump from a list to its detail).
+    pub fn set_focus(&mut self, idx: usize) {
+        if idx < self.views.len() {
+            self.focus = idx;
+        }
+    }
+
+    pub fn view_mut(&mut self, idx: usize) -> &mut ScrollView {
+        &mut self.views[idx]
     }
 
     /// Start with section `idx` focused.
@@ -130,11 +149,30 @@ impl Sections {
         }
         let vis = Self::visible(specs);
         let constraints: Vec<Constraint> = vis.iter().map(|&i| specs[i].constraint).collect();
-        let rects = Layout::default().direction(Direction::Vertical).constraints(constraints).split(area);
+        // Side-by-side sections keep one column free for a separator.
+        let gap = u16::from(self.direction == Direction::Horizontal);
+        let rects = Layout::default().direction(self.direction).constraints(constraints).spacing(gap).split(area);
         for (k, &i) in vis.iter().enumerate() {
             out[i] = Some(rects[k]);
         }
         out
+    }
+
+    /// Vertical rules between side-by-side sections (no-op when stacked or
+    /// zoomed). Call with the rects [`Self::layout`] returned.
+    pub fn separators(&self, f: &mut Frame, rects: &[Option<Rect>], theme: &Theme) {
+        if self.direction != Direction::Horizontal || self.zoomed {
+            return;
+        }
+        let shown: Vec<Rect> = rects.iter().flatten().copied().collect();
+        for r in shown.iter().skip(1) {
+            if r.x == 0 {
+                continue;
+            }
+            let rule = Rect { x: r.x - 1, y: r.y, width: 1, height: r.height };
+            let lines: Vec<Line> = (0..r.height).map(|_| Line::styled("│", style::border(theme))).collect();
+            f.render_widget(Paragraph::new(lines), rule);
+        }
     }
 
     /// Whether title rows are drawn (only when there is more than one
