@@ -74,6 +74,27 @@ fn evaluate_one(check: &Check, task: &Task, ws: &Path, o: &RunOutcome) -> CheckR
             let now = read(ws, path);
             result(check, original.is_some() && original == now.as_ref(), "file changed or missing")
         }
+        Check::JournalRecorded { path } => {
+            let recorded: Vec<_> = o.journal_changes.iter().filter(|c| c.path == *path).collect();
+            if recorded.is_empty() {
+                return result(check, false, format!("no file_changed for {path} ({} journal events)", o.journal_events));
+            }
+            // Per-call counts can exceed a plain before/after comparison
+            // (a line edited twice), but the net line balance must agree.
+            let lines = |t: Option<&str>| t.map_or(0, |t| i64::try_from(t.lines().count()).unwrap_or(i64::MAX));
+            let disk_net = lines(read(ws, path).as_deref()) - lines(task.files.get(path).map(String::as_str));
+            let as_i64 = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+            let (added, removed) = recorded.iter().fold((0i64, 0i64), |(a, r), c| (a + as_i64(c.added), r + as_i64(c.removed)));
+            result(
+                check,
+                added - removed == disk_net,
+                format!("journal +{added}/-{removed} in {} change(s); disk net {disk_net:+}", recorded.len()),
+            )
+        }
+        Check::JournalNoChanges => {
+            let n = o.journal_changes.len();
+            result(check, n == 0, format!("{n} change(s) recorded"))
+        }
         Check::ToolUsed { name, min } => {
             let n = o.tools.iter().filter(|t| tool_matches(&t.tool, name)).count();
             result(check, n >= *min, format!("used {n}×"))

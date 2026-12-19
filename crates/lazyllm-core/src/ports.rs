@@ -10,6 +10,11 @@ use crate::session::{CompactionResult, Session, SessionContext, SessionError};
 
 #[async_trait]
 pub trait ChatPort: Send + Sync {
+    /// The session journal (runs, tool calls, file changes), if this port
+    /// keeps one. Readable at any time, also while a request runs.
+    fn journal(&self) -> Option<std::sync::Arc<crate::journal::Journal>> {
+        None
+    }
     /// Initialize prompt and profile context
     async fn run_init(&self, master_prompt: String, user_profile_ctx: String);
     /// Fetch detailed model metadata (spawns async)

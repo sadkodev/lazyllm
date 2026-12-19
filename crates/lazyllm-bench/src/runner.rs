@@ -44,6 +44,15 @@ pub struct ToolCall {
     pub duration_ms: u64,
 }
 
+/// A file change as the session journal recorded it.
+#[derive(Debug, Clone, Serialize)]
+pub struct JournalChange {
+    pub path: String,
+    pub created: bool,
+    pub added: u64,
+    pub removed: u64,
+}
+
 /// Everything observed about one run.
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct RunOutcome {
@@ -67,6 +76,10 @@ pub struct RunOutcome {
     /// summed over the measured model calls, and the bytes measured.
     pub prompt_reused: u64,
     pub prompt_measured: u64,
+    /// `file_changed` events of the run's journal.
+    pub journal_changes: Vec<JournalChange>,
+    /// Journal events seen (any type).
+    pub journal_events: usize,
 }
 
 impl RunOutcome {
@@ -175,6 +188,19 @@ fn parse_trace(path: &Path) -> RunOutcome {
                 }
             }
             "llm_end" => o.thinking_chars += num("thinking_chars"),
+            "journal" => {
+                o.journal_events += 1;
+                let e = &v["event"];
+                if e.get("type").and_then(Value::as_str) == Some("file_changed") {
+                    let c = &e["change"];
+                    o.journal_changes.push(JournalChange {
+                        path: c.get("path").and_then(Value::as_str).unwrap_or("").to_string(),
+                        created: c.get("before").is_none_or(Value::is_null),
+                        added: c.get("added").and_then(Value::as_u64).unwrap_or(0),
+                        removed: c.get("removed").and_then(Value::as_u64).unwrap_or(0),
+                    });
+                }
+            }
             "tool_result" => o.tools.push(ToolCall {
                 tool: v.get("tool").and_then(Value::as_str).unwrap_or("").to_string(),
                 is_error: v.get("is_error").and_then(Value::as_bool).unwrap_or(false),

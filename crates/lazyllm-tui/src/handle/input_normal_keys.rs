@@ -8,7 +8,7 @@ use crate::components::header::CallStatus;
 use crate::components::{TuiMode, View};
 use crate::tui::Tui;
 use crate::window::PaneKind;
-use crate::window::panes::{ActionsPane, ActivityPane, TextPane};
+use crate::window::panes::{ActionsPane, ActivityPane, ChangesPane, TextPane};
 
 /// Visual mode = the chat as a read-only, vim-navigable buffer. Every key
 /// goes to the chat's navigation engine; none leaks into the prompt.
@@ -145,14 +145,20 @@ pub(crate) fn handle_quit_confirm_keys(tui: &mut Tui, key: event::KeyEvent) -> O
     Some(Ok(false))
 }
 
-/// `T` (Normal mode, no popup) opens the activity window; inside it, `T`
-/// closes it again (see `window::panes::ActivityPane`).
+/// Normal mode, no popup: `T` opens the activity window, `C` the changes
+/// window (inside them the same key closes them). Uppercase letters may
+/// arrive with SHIFT set, so only Ctrl/Alt disqualify the key.
 pub(crate) fn handle_activity_keys(tui: &mut Tui, key: event::KeyEvent) -> Option<io::Result<bool>> {
-    let is_t = key.code == event::KeyCode::Char('T')
-        && !key.modifiers.intersects(event::KeyModifiers::CONTROL | event::KeyModifiers::ALT);
-    if is_t && tui.current_view == View::Normal && tui.input_area.input_mode() == TuiMode::Normal {
-        tui.open_window(ActivityPane::default());
-        return Some(Ok(false));
+    if key.modifiers.intersects(event::KeyModifiers::CONTROL | event::KeyModifiers::ALT)
+        || tui.current_view != View::Normal
+        || tui.input_area.input_mode() != TuiMode::Normal
+    {
+        return None;
     }
-    None
+    match key.code {
+        event::KeyCode::Char('T') => tui.open_window(ActivityPane::default()),
+        event::KeyCode::Char('C') => tui.toggle_window(PaneKind::Changes, ChangesPane::default),
+        _ => return None,
+    }
+    Some(Ok(false))
 }

@@ -8,7 +8,7 @@ use crate::event::AppEvent;
 use crate::components::chat::{ChatMessageType, ContentFormat};
 use crate::components::{PermissionBar, TuiMode, View};
 use crate::icons::{ICON_SUCCESS, ICON_WARNING};
-use crate::window::panes::{TextPane, record_tool_result};
+use crate::window::panes::TextPane;
 use crate::tui::Tui;
 use crate::handle;
 
@@ -337,7 +337,7 @@ fn handle_tool_result(
     diff: Option<String>,
 ) {
     let is_first = tui.agent_actions.is_empty();
-    record_tool_result(&mut tui.agent_actions, &tool_name, &output, is_error, duration_ms, diff.as_deref());
+    tui.agent_actions.record(&tool_name, &output, is_error, duration_ms, diff.as_deref());
     if is_first {
         tui.chat_area.push_message(
             ChatMessageType::System,

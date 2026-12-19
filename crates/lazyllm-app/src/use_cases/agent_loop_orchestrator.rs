@@ -77,7 +77,11 @@ pub async fn run_agent_loop(
         // .with_critic(2) once CriticAgent is updated to handle the new prompt style.
         // .with_critic(2)
         .with_token_budget(100_000)
-        .with_prefix_meter(std::sync::Arc::clone(&svc.prefix_meter));
+        .with_prefix_meter(std::sync::Arc::clone(&svc.prefix_meter))
+        .with_journal(std::sync::Arc::clone(&svc.journal));
+    // The journal follows the active chat: its saved history is loaded the
+    // first time a run happens in it.
+    svc.journal.open_session(&active_id);
     if let Some(token) = cancel_token {
         agent_loop = agent_loop.with_cancel_token(token);
     }

@@ -113,11 +113,12 @@ mod tests {
     fn shows_three_sections_and_moves_focus() {
         let theme = Theme::default();
         let empty = LineBuffer::default();
+        let no_actions = crate::window::panes::ActionLog::default();
         let mut log = ActivityLog::new();
         log.begin("qwen3:4b", None);
         log.on_reasoning("step one\nstep two");
         log.on_agent(AgentActivity::ToolCalls(vec![("grep".into(), "pattern=foo".into())]));
-        let cx = PaneCx { theme: &theme, activity: &log, actions: &empty, explanation: &empty };
+        let cx = PaneCx { theme: &theme, activity: &log, actions: &no_actions, explanation: &empty, journal: None };
 
         let mut pane = ActivityPane::default();
         let screen = draw(&mut pane, &cx);
@@ -143,10 +144,11 @@ mod tests {
     fn zoom_then_esc_unzooms_then_closes() {
         let theme = Theme::default();
         let empty = LineBuffer::default();
+        let no_actions = crate::window::panes::ActionLog::default();
         let mut log = ActivityLog::new();
         log.begin("m", None);
         log.on_reasoning("thinking");
-        let cx = PaneCx { theme: &theme, activity: &log, actions: &empty, explanation: &empty };
+        let cx = PaneCx { theme: &theme, activity: &log, actions: &no_actions, explanation: &empty, journal: None };
 
         let mut pane = ActivityPane::default();
         pane.handle_key(key(KeyCode::Char('z')), &cx);
@@ -163,9 +165,10 @@ mod tests {
     fn hidden_reasoning_is_skipped_by_focus() {
         let theme = Theme::default();
         let empty = LineBuffer::default();
+        let no_actions = crate::window::panes::ActionLog::default();
         let mut log = ActivityLog::new();
         log.begin("m", None);
-        let cx = PaneCx { theme: &theme, activity: &log, actions: &empty, explanation: &empty };
+        let cx = PaneCx { theme: &theme, activity: &log, actions: &no_actions, explanation: &empty, journal: None };
         let mut pane = ActivityPane::default();
         pane.handle_key(key(KeyCode::Tab), &cx);
         assert_eq!(pane.sections.focus(), SUMMARY);

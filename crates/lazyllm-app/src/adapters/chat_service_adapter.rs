@@ -18,6 +18,8 @@ pub struct ChatServiceAdapter {
     config: GlobalConfig,
     /// Last model seen, answered while the service is busy.
     model: std::sync::RwLock<Option<Model>>,
+    /// Shared with the service; readable while a request holds the lock.
+    journal: Arc<lazyllm_core::journal::Journal>,
 }
 
 /// Returned when the service is held by a running request.
@@ -31,7 +33,9 @@ const UI_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl ChatServiceAdapter {
     pub fn new(svc: Arc<Mutex<ChatService>>, config: &GlobalConfig) -> Self {
-        Self { svc, config: config.clone(), model: std::sync::RwLock::new(None) }
+        // Nothing holds the service yet at construction.
+        let journal = svc.try_lock().map_or_else(|_| Arc::default(), |s| s.journal());
+        Self { svc, config: config.clone(), model: std::sync::RwLock::new(None), journal }
     }
 
     /// The service, unless a running request holds it.
@@ -49,6 +53,10 @@ impl ChatServiceAdapter {
 
 #[async_trait]
 impl ChatPort for ChatServiceAdapter {
+    fn journal(&self) -> Option<Arc<lazyllm_core::journal::Journal>> {
+        Some(Arc::clone(&self.journal))
+    }
+
     async fn run_init(&self, master_prompt: String, user_profile_ctx: String) {
         let mut guard = self.svc.lock().await;
         guard.set_master_prompt(master_prompt);

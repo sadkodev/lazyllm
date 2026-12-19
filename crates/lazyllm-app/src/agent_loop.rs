@@ -8,6 +8,7 @@ use lazyllm_core::llm::{LlmError, LlmMessage, LlmRequest, NativeToolCall, ToolDe
 use lazyllm_core::message::MessageRole;
 use lazyllm_core::security::RiskLevel;
 use lazyllm_core::events::{AgentActivity, AppEvent, PermissionResponse};
+use lazyllm_core::journal::{CallId, EventKind, FileChange, Journal, RunId};
 use lazyllm_core::mode::AgentMode;
 use lazyllm_core::permissions::ToolPermissions;
 use crate::agent_hook::{AgentHook, HookAction, ChunkHookAction, ToolHookAction, ResultHookAction};
@@ -101,7 +102,33 @@ struct ToolCtx<'a> {
     policy: HarnessPolicy,
     /// Plan/Explore modes and sub-agents: shell limited to read-only commands.
     read_only: bool,
+    /// Journal run this call belongs to (when the loop has a journal).
+    run: Option<RunId>,
 }
+
+/// Tools whose effect on a file is captured as a journal `FileChanged`.
+const FILE_WRITE_TOOLS: &[&str] = &["write_file", "replace_in_file"];
+
+/// A file's state just before a write tool ran.
+struct Snapshot {
+    /// Workspace-relative when inside the workspace.
+    rel: std::path::PathBuf,
+    abs: std::path::PathBuf,
+    content: Option<Vec<u8>>,
+}
+
+/// Bookkeeping that travels with one tool call from start to result.
+#[derive(Default)]
+struct CallRecord {
+    id: Option<CallId>,
+    /// Files the call may change, as they were before it ran.
+    before: Vec<Snapshot>,
+}
+
+/// Files a mutating shell command may touch are snapshotted up to these
+/// limits (count, bytes each); larger files are skipped, not truncated.
+const SHELL_SNAPSHOT_MAX_FILES: usize = 16;
+const SHELL_SNAPSHOT_MAX_BYTES: u64 = 1024 * 1024;
 
 /// Old tool output (chars) this turn may accumulate before it is compacted:
 /// about a third of the context window (~4 chars per token), at least 12K.
@@ -164,6 +191,11 @@ pub struct AgentLoop {
     seen_files: Mutex<std::collections::HashSet<std::path::PathBuf>>,
     /// Per-run tool result size limit, set from the model policy.
     tool_result_max_chars: AtomicUsize,
+    /// Session journal: runs, tool calls and file changes are recorded here.
+    journal: Option<Arc<Journal>>,
+    /// For a sub-agent: the parent's run (no run of its own is recorded)
+    /// and the sub-agent's number.
+    parent_run: Option<(RunId, u8)>,
 }
 
 impl AgentLoop {
@@ -186,7 +218,24 @@ impl AgentLoop {
             loop_strikes: AtomicUsize::new(0),
             seen_files: Mutex::new(std::collections::HashSet::new()),
             tool_result_max_chars: AtomicUsize::new(TOOL_RESULT_MAX_CHARS),
+            journal: None,
+            parent_run: None,
         }
+    }
+
+    /// Record runs, tool calls and file changes in `journal`.
+    #[must_use]
+    pub fn with_journal(mut self, journal: Arc<Journal>) -> Self {
+        self.journal = Some(journal);
+        self
+    }
+
+    /// Sub-agent `label` working inside the parent's `run`.
+    #[must_use]
+    fn inside_run(mut self, journal: Option<Arc<Journal>>, run: Option<RunId>, label: u8) -> Self {
+        self.journal = journal;
+        self.parent_run = run.map(|r| (r, label));
+        self
     }
 
     /// Measure prompt-cache reuse of every request with this meter.
@@ -396,6 +445,7 @@ impl AgentLoop {
         if let Ok(mut seen) = self.seen_files.lock() {
             seen.clear();
         }
+        let run_id = self.journal_run_start(&profile.name, agent_mode, chat_history);
 
         for iteration in 0..self.max_iterations {
             // Check cancellation token at the start of each iteration (Riesgo #1)
@@ -754,6 +804,7 @@ impl AgentLoop {
                 profile: &profile,
                 policy,
                 read_only: agent_mode.is_read_only() || self.read_only,
+                run: run_id,
             };
             let tool_budget_exceeded = self
                 .execute_tool_calls(&iteration_tool_calls, &mut outcomes, &mut read_cache, &mut guidance, ctx)
@@ -886,6 +937,15 @@ impl AgentLoop {
                 }
             }
             let _ = critic_feedback; // suppress unused warning
+        }
+
+        if let (Some(journal), Some(run), None) = (&self.journal, run_id, self.parent_run) {
+            journal.append(EventKind::RunFinished {
+                run,
+                reason: terminated_reason.clone(),
+                input_tokens: u32::try_from(total_input_tokens).unwrap_or(u32::MAX),
+                output_tokens: u32::try_from(total_output_tokens).unwrap_or(u32::MAX),
+            });
         }
 
         if let Some(ref hook) = self.hook {
@@ -1270,7 +1330,8 @@ impl AgentLoop {
                 // Re-reading unchanged content is a loop signal too.
                 let _ = self.guard_tool_execution(call, content, guidance);
                 let content = self.truncate_tool_result(content);
-                self.emit_tool_result(ctx, &call.name, &content, false, 0, None).await;
+                let rec = self.begin_call(call, ctx).await;
+                self.emit_tool_result(ctx, call, rec, &content, false, 0).await;
                 outcomes[i] = Some(ToolOutcome::ok(content));
                 continue;
             }
@@ -1278,14 +1339,16 @@ impl AgentLoop {
 
             if let Some(msg) = self.blind_overwrite(call, &root, &seen_in_batch) {
                 warn!("AGENT_BLIND_OVERWRITE_BLOCK | {}", msg);
-                self.emit_tool_result(ctx, &call.name, &msg, true, 0, None).await;
+                let rec = self.begin_call(call, ctx).await;
+                self.emit_tool_result(ctx, call, rec, &msg, true, 0).await;
                 outcomes[i] = Some(ToolOutcome::error(msg));
                 continue;
             }
 
             if let Some(msg) = Self::read_only_violation(call, ctx.read_only) {
                 warn!("AGENT_READ_ONLY_BLOCK | {}", msg);
-                self.emit_tool_result(ctx, &call.name, &msg, true, 0, None).await;
+                let rec = self.begin_call(call, ctx).await;
+                self.emit_tool_result(ctx, call, rec, &msg, true, 0).await;
                 outcomes[i] = Some(ToolOutcome::error(msg));
                 continue;
             }
@@ -1294,7 +1357,8 @@ impl AgentLoop {
             if PERMISSION_TOOLS.contains(&call.name.as_str())
                 && let Some(denied) = self.request_permission(call, tool_risk, ctx.event_tx, ctx.tool_permissions).await
             {
-                self.emit_tool_result(ctx, &call.name, &denied.content, true, 0, None).await;
+                let rec = self.begin_call(call, ctx).await;
+                self.emit_tool_result(ctx, call, rec, &denied.content, true, 0).await;
                 outcomes[i] = Some(denied);
                 continue;
             }
@@ -1306,7 +1370,8 @@ impl AgentLoop {
                 };
                 if let Some(msg) = blocked {
                     warn!("AGENT_LOOP | hook blocked {}: {}", call.name, msg);
-                    self.emit_tool_result(ctx, &call.name, &msg, true, 0, None).await;
+                    let rec = self.begin_call(call, ctx).await;
+                    self.emit_tool_result(ctx, call, rec, &msg, true, 0).await;
                     outcomes[i] = Some(ToolOutcome::error(msg));
                 }
             }
@@ -1321,19 +1386,22 @@ impl AgentLoop {
                 wave.iter().map(|&i| calls[i].name.as_str()).collect::<Vec<_>>()
             );
             let _ = ctx.event_tx.send(AppEvent::SetToolActive(true)).await;
-            let results: Vec<(usize, Option<ToolResult>, u64)> = futures::stream::iter(wave)
+            let results: Vec<(usize, Option<ToolResult>, u64, CallRecord)> = futures::stream::iter(wave)
                 .map(|i| async move {
+                    // Snapshot right before the call: waves never hold two
+                    // writes to the same file, so this is the state it sees.
+                    let rec = self.begin_call(&calls[i], ctx).await;
                     let started = std::time::Instant::now();
                     let result = self.execute_call(&calls[i], ctx).await;
-                    (i, result, u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
+                    (i, result, u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), rec)
                 })
                 .buffered(ctx.policy.max_parallel_tools.max(1))
                 .collect()
                 .await;
             let _ = ctx.event_tx.send(AppEvent::SetToolActive(false)).await;
 
-            for (i, result, duration_ms) in results {
-                let (outcome, exceeded) = self.finish_call(&calls[i], result, duration_ms, read_cache, guidance, ctx).await;
+            for (i, result, duration_ms, rec) in results {
+                let (outcome, exceeded) = self.finish_call(&calls[i], result, duration_ms, rec, read_cache, guidance, ctx).await;
                 outcomes[i] = Some(outcome);
                 budget_exceeded |= exceeded;
             }
@@ -1351,11 +1419,13 @@ impl AgentLoop {
 
     /// Post-processes one executed call: cache, UI event, loop guard, result
     /// hook. Returns the outcome and whether the tool budget ran out.
+    #[allow(clippy::too_many_arguments)]
     async fn finish_call(
         &self,
         call: &NativeToolCall,
         result: Option<ToolResult>,
         duration_ms: u64,
+        rec: CallRecord,
         read_cache: &mut std::collections::HashMap<String, String>,
         guidance: &mut Vec<String>,
         ctx: ToolCtx<'_>,
@@ -1385,12 +1455,7 @@ impl AgentLoop {
         }
 
         let content = self.truncate_tool_result(&full_output);
-        let diff = if (call.name == "write_file" || call.name == "replace_in_file") && !is_error {
-            Self::git_diff(ctx.tool_executor.root_path(), call).await
-        } else {
-            None
-        };
-        self.emit_tool_result(ctx, &call.name, &content, is_error, duration_ms, diff).await;
+        self.emit_tool_result(ctx, call, rec, &content, is_error, duration_ms).await;
 
         let budget_exceeded = self.guard_tool_execution(call, &full_output, guidance);
 
@@ -1402,22 +1467,141 @@ impl AgentLoop {
         (ToolOutcome { content, is_error }, budget_exceeded)
     }
 
+    /// Start of one tool call: journal id + `ToolStarted`, and for a file
+    /// write, the file as it is before the call.
+    async fn begin_call(&self, call: &NativeToolCall, ctx: ToolCtx<'_>) -> CallRecord {
+        let root = ctx.tool_executor.root_path();
+        let targets: Vec<std::path::PathBuf> = if FILE_WRITE_TOOLS.contains(&call.name.as_str()) {
+            Self::call_path(call, root).into_iter().collect()
+        } else if call.name == "shell_command" {
+            Self::shell_targets(call, root)
+        } else {
+            Vec::new()
+        };
+        let mut before = Vec::with_capacity(targets.len());
+        for abs in targets {
+            let content = match tokio::fs::metadata(&abs).await {
+                Ok(m) if m.len() > SHELL_SNAPSHOT_MAX_BYTES => continue,
+                Ok(_) => tokio::fs::read(&abs).await.ok(),
+                Err(_) => None,
+            };
+            before.push(Snapshot { rel: Self::relative_to(&abs, root), abs, content });
+        }
+        let id = match (&self.journal, ctx.run) {
+            (Some(journal), Some(run)) => {
+                let id = journal.new_call();
+                journal.append(EventKind::ToolStarted {
+                    run,
+                    call: id,
+                    agent: self.parent_run.map(|(_, label)| label),
+                    tool: call.name.clone(),
+                    args: call.arguments.clone(),
+                });
+                Some(id)
+            }
+            _ => None,
+        };
+        CallRecord { id, before }
+    }
+
+    /// Result of one tool call: journal `ToolFinished` (+ `FileChanged`
+    /// when a write changed a file) and the UI event with the exact diff.
     async fn emit_tool_result(
         &self,
         ctx: ToolCtx<'_>,
-        tool_name: &str,
+        call: &NativeToolCall,
+        rec: CallRecord,
         output: &str,
         is_error: bool,
         duration_ms: u64,
-        diff: Option<String>,
     ) {
+        // A failed write changed nothing; a failed shell command may still
+        // have written files, so its targets are always compared.
+        let mut changes: Vec<FileChange> = Vec::new();
+        if !is_error || call.name == "shell_command" {
+            for snap in rec.before {
+                let after = tokio::fs::read(&snap.abs).await.ok();
+                if let Some(c) = FileChange::compute(snap.rel, snap.content.as_deref(), after.as_deref()) {
+                    changes.push(c);
+                }
+            }
+        }
+        if let (Some(journal), Some(run), Some(id)) = (&self.journal, ctx.run, rec.id) {
+            journal.append(EventKind::ToolFinished {
+                run,
+                call: id,
+                agent: self.parent_run.map(|(_, label)| label),
+                tool: call.name.clone(),
+                ok: !is_error,
+                duration_ms,
+                output: output.to_string(),
+            });
+            for change in &changes {
+                journal.append(EventKind::FileChanged { run, call: id, change: change.clone() });
+            }
+        }
         let _ = ctx.event_tx.send(AppEvent::AgentLoopToolResult {
-            tool_name: tool_name.to_string(),
+            tool_name: call.name.clone(),
             output: output.to_string(),
             is_error,
             duration_ms,
-            diff,
+            diff: (!changes.is_empty()).then(|| changes.iter().map(FileChange::unified).collect::<String>()),
         }).await;
+    }
+
+    /// Workspace files a mutating shell command names (existing files, or
+    /// new files in an existing directory): what it may create or change.
+    /// Read-only commands touch nothing.
+    fn shell_targets(call: &NativeToolCall, root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let cmd = call.arguments.get("command").and_then(Value::as_str).unwrap_or("");
+        if cmd.trim().is_empty() || lazyllm_core::shell_effect::is_read_only_command(cmd) {
+            return Vec::new();
+        }
+        let mut out: Vec<std::path::PathBuf> = Vec::new();
+        for word in cmd.split(|c: char| c.is_whitespace() || "'\"|;&<>()`".contains(c)) {
+            if out.len() >= SHELL_SNAPSHOT_MAX_FILES {
+                break;
+            }
+            if word.is_empty() || word.starts_with('-') || word.contains(['*', '?', '$', '=']) {
+                continue;
+            }
+            let Ok(abs) = lazyllm_core::sandbox::Sandbox::resolve_safe_path(root, word) else { continue };
+            let candidate = abs.is_file() || (!abs.exists() && abs.parent().is_some_and(std::path::Path::is_dir) && word.contains('.'));
+            if candidate && !out.contains(&abs) {
+                out.push(abs);
+            }
+        }
+        out
+    }
+
+    /// `abs` relative to the workspace root (as given or canonical), else
+    /// unchanged.
+    fn relative_to(abs: &std::path::Path, root: &std::path::Path) -> std::path::PathBuf {
+        if let Ok(rel) = abs.strip_prefix(root) {
+            return rel.to_path_buf();
+        }
+        root.canonicalize()
+            .ok()
+            .and_then(|r| abs.strip_prefix(r).ok().map(std::path::Path::to_path_buf))
+            .unwrap_or_else(|| abs.to_path_buf())
+    }
+
+    /// Records the start of a run (unless this loop is a sub-agent, which
+    /// works inside its parent's run).
+    fn journal_run_start(&self, model: &str, mode: AgentMode, history: &[LlmMessage]) -> Option<RunId> {
+        let journal = self.journal.as_ref()?;
+        if let Some((run, _)) = self.parent_run {
+            return Some(run);
+        }
+        let run = journal.new_run();
+        let prompt = history
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::User)
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        journal.append(EventKind::RunStarted { run, model: model.to_string(), mode: format!("{mode:?}"), prompt });
+        Some(run)
     }
 
     /// Runs each delegated task as an independent read-only sub-agent, all
@@ -1467,7 +1651,8 @@ impl AgentLoop {
                         .with_permission_timeout(self.permission_timeout)
                         .with_profile(ctx.profile.clone())
                         .with_delegation(false)
-                        .with_read_only(true);
+                        .with_read_only(true)
+                        .inside_run(self.journal.clone(), ctx.run, u8::try_from(i + 1).unwrap_or(u8::MAX));
                     if let Some(token) = &self.cancel_token {
                         sub = sub.with_cancel_token(token.child_token());
                     }
@@ -1532,19 +1717,6 @@ impl AgentLoop {
                 ToolResult::success(report)
             }
         })
-    }
-
-    /// `git diff` for the file a write tool touched, for the UI.
-    async fn git_diff(root: &std::path::Path, call: &NativeToolCall) -> Option<String> {
-        let path = call.arguments.get("path").or_else(|| call.arguments.get("file"))?.as_str()?;
-        let output = tokio::process::Command::new("git")
-            .arg("-C").arg(root)
-            .args(["diff", "--no-color", "--", path])
-            .output()
-            .await
-            .ok()?;
-        let diff = String::from_utf8_lossy(&output.stdout).to_string();
-        (!diff.trim().is_empty()).then_some(diff)
     }
 
     /// Compact the work history if it grows beyond `COMPACT_THRESHOLD`.

@@ -132,20 +132,20 @@ fn content_windows_render_inside_the_overlay_region() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use lazyllm_tui::components::activity::ActivityLog;
     use lazyllm_tui::window::lines::{LineBuffer, LineStyle};
-    use lazyllm_tui::window::panes::{ActionsPane, ActivityPane, TextPane, record_tool_result};
+    use lazyllm_tui::window::panes::{ActionLog, ActionsPane, ActivityPane, ChangesPane, TextPane};
     use lazyllm_tui::window::{Pane, PaneCx};
 
     let theme = Theme::default();
     let text = (0..200).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
-    let mut actions = LineBuffer::default();
+    let mut actions = ActionLog::default();
     for i in 0..30 {
-        record_tool_result(&mut actions, &format!("tool{i}"), "ok", false, 3, None);
+        actions.record(&format!("tool{i}"), "ok", false, 3, None);
     }
     let explanation = LineBuffer::from_text("streamed", LineStyle::Normal);
     let mut activity = ActivityLog::new();
     activity.begin("m", None);
     activity.on_reasoning("thinking hard");
-    let cx = PaneCx { theme: &theme, activity: &activity, actions: &actions, explanation: &explanation };
+    let cx = PaneCx { theme: &theme, activity: &activity, actions: &actions, explanation: &explanation, journal: None };
 
     // A document opens at the top and scrolls with the cursor.
     let mut help = TextPane::help("Help", &text);
@@ -173,6 +173,8 @@ fn content_windows_render_inside_the_overlay_region() {
         let out = screen(w, h, |f, r| ActivityPane::default().render(f, r, &cx));
         bottom_rows_untouched(&out, h);
         let out = screen(w, h, |f, r| TextPane::explanation().render(f, r, &cx));
+        bottom_rows_untouched(&out, h);
+        let out = screen(w, h, |f, r| ChangesPane::default().render(f, r, &cx));
         bottom_rows_untouched(&out, h);
     }
 }
